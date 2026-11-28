@@ -16,6 +16,7 @@ import com.music.musica.R
 import com.music.musica.core.model.AlbumRef
 import com.music.musica.core.model.ArtistRef
 import com.music.musica.core.model.LyricsSourceId
+import com.music.musica.core.model.NerdStats
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.ThemeMode
 import com.music.musica.core.model.UiState
@@ -154,7 +155,6 @@ class NowPlayingAndLyricsUiTest {
                     onRemoveQueueItem = {},
                     onOpenMoreActions = {},
                     onOpenAudioOutput = { audioOutputClicks++ },
-                    onOpenStatsForNerds = {},
                 )
             }
         }
@@ -259,7 +259,6 @@ class NowPlayingAndLyricsUiTest {
                     onRemoveQueueItem = {},
                     onOpenMoreActions = {},
                     onOpenLyricsProviders = { providerSheetOpened = true },
-                    onOpenStatsForNerds = {},
                 )
             }
         }
@@ -318,5 +317,56 @@ class NowPlayingAndLyricsUiTest {
         composeRule.onNodeWithText("This phone").assertIsDisplayed()
         composeRule.onNodeWithText("This phone").performClick()
         assertEquals(2, selectedId)
+    }
+
+    @Test
+    fun nowPlayingSheet_hidesOpusAndShowsHighQualityAt256Kbps() {
+        var nerdStats by mutableStateOf(
+            NerdStats(mimeType = "audio/opus", codecs = "opus", bitrateKbps = 144, sampleRateHz = 48_000),
+        )
+        val progress = PlaybackProgress(positionMs = 62_000L, durationMs = 224_000L)
+
+        composeRule.setContent {
+            MusicaTheme(themeMode = ThemeMode.DARK) {
+                NowPlayingSheet(
+                    playerState = PlayerUiState(
+                        currentSong = sampleSong,
+                        queue = listOf(sampleSong),
+                        currentIndex = 0,
+                        isPlaying = true,
+                        nerdStats = nerdStats,
+                    ),
+                    progress = progress,
+                    isLiked = false,
+                    fullBleedCoverArt = true,
+                    reduceAnimation = true,
+                    lyricsContent = { _, _ -> },
+                    onDismiss = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekTo = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onToggleLike = {},
+                    onToggleAutoplay = {},
+                    onSelectQueueIndex = {},
+                    onMoveQueueItem = { _, _ -> },
+                    onRemoveQueueItem = {},
+                    onOpenMoreActions = {},
+                )
+            }
+        }
+
+        // Standard YouTube Opus 144 kbps shows nothing between timestamps
+        composeRule.onNodeWithText("OPUS", substring = true, ignoreCase = true).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.player_quality_high_quality)).assertDoesNotExist()
+
+        // >= 256 kbps stream shows borderless High Quality label
+        composeRule.runOnIdle {
+            nerdStats = NerdStats(mimeType = "audio/mp4a-latm", bitrateKbps = 256, sampleRateHz = 44_100)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.player_quality_high_quality)).assertIsDisplayed()
     }
 }

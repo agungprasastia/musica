@@ -695,7 +695,6 @@ internal fun MusicaAppRoot(
                     }
                     showAudioOutputSheet = true
                 },
-                onOpenStatsForNerds = { showStatsDialog = true },
             )
         }
 
@@ -1492,7 +1491,6 @@ private fun NowPlayingOverlayHost(
     onOpenLyricsOffset: () -> Unit,
     onOpenLyricsShare: (Song, List<LyricsShareLine>, Bitmap?) -> Unit,
     onOpenAudioOutput: () -> Unit,
-    onOpenStatsForNerds: () -> Unit,
 ) {
     val progress by vm.playbackProgress.collectAsStateWithLifecycle()
     val lyricsState by vm.lyricsState.collectAsStateWithLifecycle()
@@ -1575,6 +1573,5 @@ private fun NowPlayingOverlayHost(
         onOpenMoreActions = onOpenMoreActions,
         onOpenLyricsProviders = onOpenLyricsProviders,
         onOpenAudioOutput = onOpenAudioOutput,
-        onOpenStatsForNerds = onOpenStatsForNerds,
     )
 }

@@ -55,6 +55,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Repeat
@@ -230,7 +231,6 @@ fun NowPlayingSheet(
     onOpenMoreActions: (Song) -> Unit,
     onOpenLyricsProviders: () -> Unit = {},
     onOpenAudioOutput: () -> Unit = {},
-    onOpenStatsForNerds: () -> Unit,
 ) {
     val song = playerState.currentSong ?: return
     val palette = rememberArtworkPalette(
@@ -896,9 +896,7 @@ fun NowPlayingSheet(
             (progress.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
         }
         val remainingMs = (durationMs - displayPosMs).coerceAtLeast(0L)
-        val qualityBadge = remember(playerState.nerdStats.mimeType, playerState.nerdStats.bitrateKbps) {
-            buildQualityPillLabel(playerState.nerdStats.mimeType, playerState.nerdStats.bitrateKbps)
-        }
+        val isHighQuality = playerState.nerdStats.isHighQuality
 
         Column(
             modifier = Modifier
@@ -926,7 +924,7 @@ fun NowPlayingSheet(
                 onOpenProviders = onOpenLyricsProviders,
             )
 
-            // Scrubber + Lifted Timestamps + Audio Quality Pill
+            // Scrubber + Lifted Timestamps + Borderless High Quality Label (>= 256 kbps only)
             ThinSlider(
                 value = sliderFraction,
                 onValueChange = {
@@ -945,50 +943,46 @@ fun NowPlayingSheet(
                 dragHeight = 12.dp,
             )
 
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .offset(y = (-6).dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .offset(y = (-7).dp),
             ) {
-                Text(
-                    text = formatDuration(displayPosMs),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                    color = Color.White.copy(alpha = 0.70f),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = formatDuration(displayPosMs),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = Color.White.copy(alpha = 0.70f),
+                    )
 
-                if (qualityBadge != null) {
-                    Box(
+                    Text(
+                        text = if (showRemainingTime) "-${formatDuration(remainingMs)}" else formatDuration(progress.durationMs),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = Color.White.copy(alpha = 0.70f),
                         modifier = Modifier
-                            .lightweightGlass(RoundedCornerShape(percent = 50), onDarkBackdrop = true)
-                            .clickable(onClick = onOpenStatsForNerds)
-                            .padding(horizontal = 9.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = qualityBadge,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.4.sp,
-                            ),
-                            color = Color.White.copy(alpha = 0.88f),
-                        )
-                    }
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                lyricsDeckInteractionTick++
+                                onToggleRemainingTime()
+                            }
+                            .padding(horizontal = 2.dp),
+                    )
                 }
 
-                Text(
-                    text = if (showRemainingTime) "-${formatDuration(remainingMs)}" else formatDuration(progress.durationMs),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                    color = Color.White.copy(alpha = 0.70f),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable {
-                            lyricsDeckInteractionTick++
-                            onToggleRemainingTime()
-                        }
-                        .padding(horizontal = 2.dp),
-                )
+                if (isHighQuality) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .padding(horizontal = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        HighQualityCenterLabel()
+                    }
+                }
             }
 
             // Tactile Transport Row: Conveyor SkipPrev | Cross-Blur Play/Pause | Conveyor SkipNext
@@ -1804,20 +1798,38 @@ internal fun VolumeControlRow(
     }
 }
 
-private fun buildQualityPillLabel(mimeType: String, bitrateKbps: Int): String? {
-    val codec = when {
-        mimeType.contains("opus", ignoreCase = true) -> "OPUS"
-        mimeType.contains("mp4a", ignoreCase = true) || mimeType.contains("aac", ignoreCase = true) -> "AAC"
-        mimeType.contains("flac", ignoreCase = true) -> "FLAC"
-        mimeType.isNotBlank() -> mimeType.substringAfter('/').uppercase().take(6)
-        else -> ""
-    }
-    if (codec.isBlank() && bitrateKbps <= 0) return null
-    return buildString {
-        if (codec.isNotBlank()) append(codec)
-        if (bitrateKbps > 0) {
-            if (isNotEmpty()) append(" · ")
-            append("$bitrateKbps kbps")
-        }
+private const val QUALITY_BADGE_SIZE_BUMP_SP = 0.5f
+
+/**
+ * Borderless inline High Quality label centered beneath the scrubber bar.
+ * Shown only for measured >= 256 kbps streams (e.g. YouTube Music Premium 256 kbps AAC).
+ */
+@Composable
+private fun HighQualityCenterLabel(
+    modifier: Modifier = Modifier,
+) {
+    val tint = Color.White.copy(alpha = 0.56f)
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Headphones,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(13.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = stringResource(R.string.player_quality_high_quality),
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.Medium,
+                fontSize = (MaterialTheme.typography.labelMedium.fontSize.value + QUALITY_BADGE_SIZE_BUMP_SP).sp,
+            ),
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

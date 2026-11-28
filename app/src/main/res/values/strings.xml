@@ -393,6 +393,7 @@
     <string name="player_audio_output_bt_hint">Allow Bluetooth access to see connected headphones and speakers by name.</string>
     <string name="player_audio_output_allow_bt">Allow Bluetooth</string>
     <string name="player_repeat">Repeat</string>
+    <string name="player_quality_high_quality">High Quality</string>
     <string name="player_lyrics_by">Lyrics by %1$s</string>
     <string name="player_lyrics_not_available">Lyrics not available</string>
     <string name="player_lyrics_open">Open lyrics</string>

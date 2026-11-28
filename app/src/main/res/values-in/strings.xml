@@ -387,6 +387,7 @@
     <string name="player_audio_output_bt_hint">Izinkan akses Bluetooth untuk melihat nama headphone dan speaker yang terhubung.</string>
     <string name="player_audio_output_allow_bt">Izinkan Bluetooth</string>
     <string name="player_repeat">Ulangi</string>
+    <string name="player_quality_high_quality">Kualitas Tinggi</string>
     <string name="player_lyrics_by">Lirik oleh %1$s</string>
     <string name="player_lyrics_not_available">Lirik tidak tersedia</string>
     <string name="player_lyrics_open">Buka lirik</string>

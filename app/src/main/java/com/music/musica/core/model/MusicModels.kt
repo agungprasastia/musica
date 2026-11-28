@@ -348,7 +348,19 @@ data class NerdStats(
     val sourceClient: String = "",
     val sourceMode: PlaybackSourceMode = PlaybackSourceMode.STREAMING,
     val bufferedMs: Long = 0L,
-)
+) {
+    /**
+     * True when the decoded stream reaches top-tier lossy quality (>= 256 kbps,
+     * e.g. YouTube Music Premium 256 kbps AAC). Standard Opus (~128-160 kbps)
+     * and lower streams stay false so the area beneath the scrubber remains clean.
+     */
+    val isHighQuality: Boolean
+        get() = bitrateKbps >= HIGH_QUALITY_MIN_KBPS
+
+    companion object {
+        const val HIGH_QUALITY_MIN_KBPS = 256
+    }
+}
 
 enum class DownloadState {
     NOT_DOWNLOADED,
