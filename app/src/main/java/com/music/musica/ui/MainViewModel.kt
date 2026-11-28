@@ -1396,6 +1396,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setPreferWordLyrics(prefer: Boolean) = viewModelScope.launch { container.settingsStore.setPreferWordSyncedLyrics(prefer) }
     fun setTranslationLanguage(languageCode: String) = viewModelScope.launch { container.settingsStore.setTranslationLanguage(languageCode) }
     fun setShowLyricsCardLogo(show: Boolean) = viewModelScope.launch { container.settingsStore.setShowLyricsCardLogo(show) }
+    fun setEqualizerEnabled(enabled: Boolean) = viewModelScope.launch { container.settingsStore.setEqualizerEnabled(enabled) }
+    fun setEqualizerMode(mode: com.music.musica.playback.EqualizerMode) = viewModelScope.launch { container.settingsStore.setEqualizerMode(mode) }
+    fun setEqualizerTone(x: Int, y: Int) = viewModelScope.launch { container.settingsStore.setEqualizerTone(x, y) }
+    fun setEqualizerFocused(focused: Boolean) = viewModelScope.launch { container.settingsStore.setEqualizerFocused(focused) }
+    fun setEqualizerBalance(balance: Float) = viewModelScope.launch { container.settingsStore.setEqualizerBalance(balance) }
+    fun setEqualizerBands(bands: List<Float>) = viewModelScope.launch { container.settingsStore.setEqualizerBands(bands) }
+    fun setEqualizerPreset(preset: com.music.musica.playback.EqualizerPreset) = viewModelScope.launch { container.settingsStore.setEqualizerPreset(preset) }
     fun toggleLyricsSource(src: LyricsSourceId, enabled: Boolean) = viewModelScope.launch {
         container.settingsStore.toggleLyricsSource(src, enabled)
     }

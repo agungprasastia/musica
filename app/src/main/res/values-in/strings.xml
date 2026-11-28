@@ -162,6 +162,7 @@
     <string name="player_sleep_remaining">Berhenti dalam %1$s</string>
     <string name="player_equalizer">Equalizer</string>
     <string name="player_equalizer_unavailable">Equalizer sistem tidak tersedia di perangkat ini</string>
+    <string name="player_equalizer_play_first">Putar lagu terlebih dahulu untuk membuka equalizer sistem</string>
 
     <!-- Lyrics -->
     <string name="lyrics_unavailable">Lirik tidak tersedia untuk lagu ini</string>
@@ -270,6 +271,44 @@
     <string name="settings_autoplay_desc">Tambahkan lagu serupa otomatis saat antrean habis</string>
     <string name="settings_equalizer">Equalizer Sistem</string>
     <string name="settings_equalizer_desc">Buka panel efek audio Android</string>
+    <string name="equalizer_title">Equalizer</string>
+    <string name="equalizer_status_off">Nonaktif</string>
+    <string name="equalizer_footer">Membentuk karakter suara langsung di dalam Musica dengan transisi halus dan limiter otomatis.</string>
+    <string name="equalizer_dynamic">Dinamis</string>
+    <string name="equalizer_manual">Manual</string>
+    <string name="equalizer_tone">Nada</string>
+    <string name="equalizer_tilt">Hangat / Cerah</string>
+    <string name="equalizer_contour">Kontur Mid</string>
+    <string name="equalizer_broad">Lebar</string>
+    <string name="equalizer_focused">Fokus</string>
+    <string name="equalizer_broad_footer">Rentang frekuensi lebih lebar untuk perubahan nada yang hangat dan halus.</string>
+    <string name="equalizer_focused_footer">Rentang frekuensi lebih sempit untuk penyesuaian nada yang lebih presisi.</string>
+    <string name="equalizer_preset">Preset</string>
+    <string name="equalizer_bands">Pita Frekuensi</string>
+    <string name="equalizer_bands_footer">Geser vertikal untuk mengatur tiap pita (±12 dB). Titik 0 dB memiliki tahanan halus.</string>
+    <string name="equalizer_reset">Atur Ulang ke Flat</string>
+    <string name="equalizer_balance">Keseimbangan</string>
+    <string name="equalizer_balance_left">L</string>
+    <string name="equalizer_balance_right">R</string>
+    <string name="equalizer_balance_footer">Mengatur keseimbangan volume saluran stereo kiri dan kanan.</string>
+    <string name="equalizer_system_footer">Membuka panel efek audio bawaan perangkat untuk sesi pemutaran yang sedang aktif.</string>
+    <string name="eq_preset_flat">Flat</string>
+    <string name="eq_preset_acoustic">Akustik</string>
+    <string name="eq_preset_bass_boost">Bass Boost</string>
+    <string name="eq_preset_bass_cut">Kurangi Bass</string>
+    <string name="eq_preset_vocal">Vokal</string>
+    <string name="eq_preset_treble_boost">Treble Boost</string>
+    <string name="eq_preset_treble_cut">Kurangi Treble</string>
+    <string name="eq_preset_loudness">Loudness</string>
+    <string name="eq_preset_spoken_word">Podcast / Suara</string>
+    <string name="eq_preset_electronic">Elektronik</string>
+    <string name="eq_preset_rock">Rock</string>
+    <string name="eq_preset_hip_hop">Hip-Hop</string>
+    <string name="eq_preset_jazz">Jazz</string>
+    <string name="eq_preset_classical">Klasik</string>
+    <string name="eq_preset_small_speakers">Speaker Kecil</string>
+    <string name="eq_preset_late_night">Larut Malam</string>
+    <string name="eq_preset_custom">Kustom</string>
 
     <string name="settings_wifi_quality">Kualitas Audio Wi-Fi</string>
     <string name="settings_cellular_quality">Kualitas Data Seluler</string>

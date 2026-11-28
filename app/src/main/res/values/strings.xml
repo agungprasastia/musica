@@ -164,6 +164,7 @@
     <string name="player_sleep_remaining">Sleep in %1$s</string>
     <string name="player_equalizer">Equalizer</string>
     <string name="player_equalizer_unavailable">No system equalizer available on this device</string>
+    <string name="player_equalizer_play_first">Play a song first to open the system equalizer</string>
 
     <!-- Lyrics -->
     <string name="lyrics_unavailable">No lyrics available for this track</string>
@@ -276,6 +277,44 @@
     <string name="settings_autoplay_desc">Automatically queue similar songs when playback ends</string>
     <string name="settings_equalizer">System Equalizer</string>
     <string name="settings_equalizer_desc">Open Android audio effects panel</string>
+    <string name="equalizer_title">Equalizer</string>
+    <string name="equalizer_status_off">Off</string>
+    <string name="equalizer_footer">Shapes the audio inside Musica with smooth transitions and automatic peak limiting.</string>
+    <string name="equalizer_dynamic">Dynamic</string>
+    <string name="equalizer_manual">Manual</string>
+    <string name="equalizer_tone">Tone</string>
+    <string name="equalizer_tilt">Warmth / Brightness</string>
+    <string name="equalizer_contour">Midrange Contour</string>
+    <string name="equalizer_broad">Broad</string>
+    <string name="equalizer_focused">Focused</string>
+    <string name="equalizer_broad_footer">Wider frequency bands for a fuller, gentler tonal shift.</string>
+    <string name="equalizer_focused_footer">Narrower bands targeting specific tonal ranges with more precision.</string>
+    <string name="equalizer_preset">Preset</string>
+    <string name="equalizer_bands">Bands</string>
+    <string name="equalizer_bands_footer">Drag vertically to adjust each band (±12 dB). Zero includes a gentle snap detent.</string>
+    <string name="equalizer_reset">Reset to Flat</string>
+    <string name="equalizer_balance">Balance</string>
+    <string name="equalizer_balance_left">L</string>
+    <string name="equalizer_balance_right">R</string>
+    <string name="equalizer_balance_footer">Adjusts left and right stereo output level.</string>
+    <string name="equalizer_system_footer">Opens your device’s built-in audio effects panel for the active playback session.</string>
+    <string name="eq_preset_flat">Flat</string>
+    <string name="eq_preset_acoustic">Acoustic</string>
+    <string name="eq_preset_bass_boost">Bass Boost</string>
+    <string name="eq_preset_bass_cut">Bass Cut</string>
+    <string name="eq_preset_vocal">Vocal</string>
+    <string name="eq_preset_treble_boost">Treble Boost</string>
+    <string name="eq_preset_treble_cut">Treble Cut</string>
+    <string name="eq_preset_loudness">Loudness</string>
+    <string name="eq_preset_spoken_word">Spoken Word</string>
+    <string name="eq_preset_electronic">Electronic</string>
+    <string name="eq_preset_rock">Rock</string>
+    <string name="eq_preset_hip_hop">Hip-Hop</string>
+    <string name="eq_preset_jazz">Jazz</string>
+    <string name="eq_preset_classical">Classical</string>
+    <string name="eq_preset_small_speakers">Small Speakers</string>
+    <string name="eq_preset_late_night">Late Night</string>
+    <string name="eq_preset_custom">Custom</string>
 
     <string name="settings_wifi_quality">Wi-Fi Audio Quality</string>
     <string name="settings_cellular_quality">Mobile Data Quality</string>

@@ -37,6 +37,10 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { /* optional notification permission on Android 13+ */ }
 
+    private val systemEqualizerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { /* Android MusicFX requires startActivityForResult so getCallingPackage() is non-null */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -78,12 +82,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openSystemEqualizer(audioSessionId: Int) {
+        if (audioSessionId <= 0) {
+            Toast.makeText(this, getString(R.string.player_equalizer_play_first), Toast.LENGTH_SHORT).show()
+            return
+        }
         val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
             putExtra(AudioEffect.EXTRA_AUDIO_SESSION, audioSessionId)
             putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
             putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
         }
-        runCatching { startActivity(intent) }.onFailure {
+        runCatching { systemEqualizerLauncher.launch(intent) }.onFailure {
             Toast.makeText(this, getString(R.string.player_equalizer_unavailable), Toast.LENGTH_SHORT).show()
         }
     }

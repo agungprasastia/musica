@@ -292,7 +292,7 @@ fun SettingsScreen(
             }
 
             // 2. Playback
-            if (matches("playback", "pemutaran", "crossfade", "silence", "hening", "autoplay", "equalizer", "eq")) {
+            if (matches("playback", "pemutaran", "crossfade", "silence", "hening", "autoplay", "equalizer", "eq", "bass", "treble", "tone", "balance")) {
                 item(key = "sec_playback") {
                     SettingsGroup(title = stringResource(R.string.settings_section_playback)) {
                         var draftCrossfade by remember(settings.crossfadeSeconds) {
@@ -367,8 +367,8 @@ fun SettingsScreen(
                         GroupDivider()
                         SettingsValueRow(
                             icon = Icons.Rounded.Equalizer,
-                            title = stringResource(R.string.settings_equalizer),
-                            subtitle = stringResource(R.string.settings_equalizer_desc),
+                            title = stringResource(R.string.equalizer_title),
+                            subtitle = equalizerSummarySubtitle(settings),
                             value = "",
                             showChevron = true,
                             onClick = onOpenEqualizer,
