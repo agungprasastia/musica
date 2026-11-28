@@ -94,6 +94,8 @@ import kotlin.math.abs
 import com.music.musica.ui.screens.CreatePlaylistDialog
 import com.music.musica.ui.screens.DetailScreen
 import com.music.musica.ui.screens.DownloadsScreen
+import com.music.musica.ui.screens.EqualizerPresetScreen
+import com.music.musica.ui.screens.EqualizerScreen
 import com.music.musica.ui.screens.ExploreScreen
 import com.music.musica.ui.screens.HistoryScreen
 import com.music.musica.ui.screens.HomeScreen
@@ -400,17 +402,45 @@ internal fun MusicaAppRoot(
                     vm = vm,
                     settings = settings,
                     authSession = authSession,
-                    audioSessionId = playerState.audioSessionId,
                     hazeState = hazeState,
                     bottomPadding = chromeBottomPadding,
                     onBack = { navigator.pop() },
                     onSignIn = { navigator.push(AppRoute.YtLogin) },
-                    onOpenEqualizer = onOpenEqualizer,
+                    onOpenEqualizer = { navigator.push(AppRoute.Equalizer) },
                     onOpenDownloads = { navigator.push(AppRoute.Downloads) },
                     onExportBackup = { exportBackupLauncher.launch("musica-backup.json") },
                     onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain")) },
                     onApplyLanguage = onApplyLanguage,
                     onOpenModal = { settingsModal = it },
+                )
+
+                visibleRoute == AppRoute.Equalizer -> EqualizerScreen(
+                    settings = settings,
+                    hazeState = hazeState,
+                    frostedGlassEnabled = settings.frostedGlassEnabled,
+                    bottomPadding = chromeBottomPadding,
+                    onBack = { navigator.pop() },
+                    onSetEnabled = vm::setEqualizerEnabled,
+                    onSetMode = vm::setEqualizerMode,
+                    onSetTone = vm::setEqualizerTone,
+                    onSetFocused = vm::setEqualizerFocused,
+                    onSetBands = vm::setEqualizerBands,
+                    onResetFlat = { vm.setEqualizerPreset(com.music.musica.playback.EqualizerPreset.FLAT) },
+                    onSetBalance = vm::setEqualizerBalance,
+                    onOpenPresets = { navigator.push(AppRoute.EqualizerPresets) },
+                    onOpenSystemEqualizer = { onOpenEqualizer(playerState.audioSessionId) },
+                )
+
+                visibleRoute == AppRoute.EqualizerPresets -> EqualizerPresetScreen(
+                    selectedPreset = settings.equalizerPreset,
+                    hazeState = hazeState,
+                    frostedGlassEnabled = settings.frostedGlassEnabled,
+                    bottomPadding = chromeBottomPadding,
+                    onBack = { navigator.pop() },
+                    onSelectPreset = { preset ->
+                        vm.setEqualizerPreset(preset)
+                        navigator.pop()
+                    },
                 )
 
                 visibleRoute == AppRoute.History -> HistoryOverlayHost(
@@ -762,7 +792,12 @@ internal fun MusicaAppRoot(
                 onShowStats = { showStatsDialog = true },
                 onOpenSleepTimer = if (actionMenuFromPlayer) ({ showSleepSheet = true }) else null,
                 onOpenPlaybackSpeed = if (actionMenuFromPlayer) ({ showSpeedSheet = true }) else null,
-                onOpenEqualizer = if (actionMenuFromPlayer) ({ onOpenEqualizer(playerState.audioSessionId) }) else null,
+                onOpenEqualizer = if (actionMenuFromPlayer) {
+                    {
+                        nowPlayingExpanded = false
+                        navigator.push(AppRoute.Equalizer)
+                    }
+                } else null,
                 onOpenLyricsOffset = if (actionMenuFromPlayer) ({ showLyricsOffsetSheet = true }) else null,
             )
         }
@@ -1317,12 +1352,11 @@ private fun SettingsOverlayHost(
     vm: MainViewModel,
     settings: UserSettings,
     authSession: GoogleSession?,
-    audioSessionId: Int,
     hazeState: HazeState,
     bottomPadding: Dp,
     onBack: () -> Unit,
     onSignIn: () -> Unit,
-    onOpenEqualizer: (Int) -> Unit,
+    onOpenEqualizer: () -> Unit,
     onOpenDownloads: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -1349,7 +1383,7 @@ private fun SettingsOverlayHost(
         onSetCrossfade = vm::setCrossfadeSeconds,
         onSetSkipSilence = vm::setSkipSilence,
         onSetAutoplay = vm::setAutoplay,
-        onOpenEqualizer = { onOpenEqualizer(audioSessionId) },
+        onOpenEqualizer = onOpenEqualizer,
         onSetWifiQuality = vm::setWifiQuality,
         onSetCellularQuality = vm::setCellularQuality,
         onSetDownloadQuality = vm::setDownloadQuality,

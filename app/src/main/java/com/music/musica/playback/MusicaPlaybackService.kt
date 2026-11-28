@@ -26,8 +26,11 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -107,6 +110,7 @@ class MusicaPlaybackService : MediaSessionService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var activePlayer: ExoPlayer
     private var standbyPlayer: ExoPlayer? = null
+    private val eqProcessors = mutableListOf<EqualizerProcessor>()
     private var mediaSession: MediaSession? = null
 
     private val queueManager = QueueManager()
@@ -778,6 +782,14 @@ class MusicaPlaybackService : MediaSessionService() {
                 standbyPlayer?.playbackParameters = PlaybackParameters(settings.playbackSpeed)
                 activePlayer.skipSilenceEnabled = settings.skipSilence
                 standbyPlayer?.skipSilenceEnabled = settings.skipSilence
+                val eqCurve = settings.toEqCurve()
+                eqProcessors.forEach { processor ->
+                    processor.setTuning(
+                        enabled = settings.equalizerEnabled,
+                        curve = eqCurve,
+                        balance = settings.equalizerBalance,
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         playbackSpeed = settings.playbackSpeed,
@@ -840,7 +852,20 @@ class MusicaPlaybackService : MediaSessionService() {
             .setBufferDurationsMs(15_000, 60_000, 1_500, 3_000)
             .build()
 
-        return ExoPlayer.Builder(this)
+        val eqProcessor = EqualizerProcessor()
+        eqProcessors += eqProcessor
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setAudioProcessors(arrayOf(eqProcessor))
+                .build()
+        }
+
+        return ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(cachedDataSourceFactory))
             .setLoadControl(loadControl)
             .setAudioAttributes(mediaAudioAttributes, handleAudioFocus)

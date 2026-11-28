@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateListOf
 
 sealed interface AppRoute {
     data object Settings : AppRoute
+    data object Equalizer : AppRoute
+    data object EqualizerPresets : AppRoute
     data object History : AppRoute
     data object Replay : AppRoute
     data object Downloads : AppRoute

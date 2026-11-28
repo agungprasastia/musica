@@ -15,6 +15,12 @@ import com.music.musica.core.model.AudioQuality
 import com.music.musica.core.model.LyricsSourceId
 import com.music.musica.core.model.PlayerTheme
 import com.music.musica.core.model.ThemeMode
+import com.music.musica.playback.EqCurve
+import com.music.musica.playback.EqLayout
+import com.music.musica.playback.EqualizerMode
+import com.music.musica.playback.EqualizerPreset
+import com.music.musica.playback.manualCurve
+import com.music.musica.playback.toneCurve
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
@@ -52,7 +58,22 @@ data class UserSettings(
     val lyricsSourceOrder: List<LyricsSourceId> = LyricsSourceId.entries.toList(),
     val translationLanguage: String = "",
     val showLyricsCardLogo: Boolean = true,
-)
+    val equalizerEnabled: Boolean = false,
+    val equalizerMode: EqualizerMode = EqualizerMode.DYNAMIC,
+    val equalizerToneX: Int = 0,
+    val equalizerToneY: Int = 0,
+    val equalizerFocused: Boolean = false,
+    val equalizerBalance: Float = 0f,
+    val equalizerBands: List<Float> = EqualizerPreset.FLAT.bands,
+) {
+    val equalizerPreset: EqualizerPreset
+        get() = EqualizerPreset.matching(equalizerBands)
+
+    fun toEqCurve(): EqCurve = when (equalizerMode) {
+        EqualizerMode.DYNAMIC -> toneCurve(equalizerToneX, equalizerToneY, equalizerFocused)
+        EqualizerMode.MANUAL -> manualCurve(equalizerBands)
+    }
+}
 
 class SettingsStore internal constructor(
     private val dataStore: DataStore<Preferences>,
@@ -89,6 +110,13 @@ class SettingsStore internal constructor(
         val TRANSLATION_LANGUAGE = stringPreferencesKey("translation_language")
         val SHOW_LYRICS_CARD_LOGO = booleanPreferencesKey("show_lyrics_card_logo")
         val LYRICS_SOURCES_MIGRATED_V2 = booleanPreferencesKey("lyrics_sources_v2")
+        val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
+        val EQ_MODE = stringPreferencesKey("eq_mode")
+        val EQ_TONE_X = intPreferencesKey("eq_tone_x")
+        val EQ_TONE_Y = intPreferencesKey("eq_tone_y")
+        val EQ_FOCUSED = booleanPreferencesKey("eq_focused")
+        val EQ_BALANCE = floatPreferencesKey("eq_balance")
+        val EQ_BANDS = stringPreferencesKey("eq_bands")
     }
 
     val settings: Flow<UserSettings> = dataStore.data.map { prefs ->
@@ -158,6 +186,14 @@ class SettingsStore internal constructor(
             lyricsSourceOrder = fullOrder,
             translationLanguage = prefs[Keys.TRANSLATION_LANGUAGE] ?: "",
             showLyricsCardLogo = prefs[Keys.SHOW_LYRICS_CARD_LOGO] ?: true,
+            equalizerEnabled = prefs[Keys.EQ_ENABLED] ?: false,
+            equalizerMode = prefs[Keys.EQ_MODE]?.let { runCatching { EqualizerMode.valueOf(it) }.getOrNull() }
+                ?: EqualizerMode.DYNAMIC,
+            equalizerToneX = (prefs[Keys.EQ_TONE_X] ?: 0).coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS),
+            equalizerToneY = (prefs[Keys.EQ_TONE_Y] ?: 0).coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS),
+            equalizerFocused = prefs[Keys.EQ_FOCUSED] ?: false,
+            equalizerBalance = (prefs[Keys.EQ_BALANCE] ?: 0f).coerceIn(-1f, 1f),
+            equalizerBands = parseEqualizerBands(prefs[Keys.EQ_BANDS]),
         )
     }
 
@@ -294,6 +330,56 @@ class SettingsStore internal constructor(
         dataStore.edit { it[Keys.SHOW_LYRICS_CARD_LOGO] = show }
     }
 
+    suspend fun setEqualizerEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.EQ_ENABLED] = enabled }
+    }
+
+    suspend fun setEqualizerMode(mode: EqualizerMode) {
+        dataStore.edit { it[Keys.EQ_MODE] = mode.name }
+    }
+
+    suspend fun setEqualizerTone(x: Int, y: Int) {
+        val clampedX = x.coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS)
+        val clampedY = y.coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS)
+        dataStore.edit {
+            it[Keys.EQ_TONE_X] = clampedX
+            it[Keys.EQ_TONE_Y] = clampedY
+        }
+    }
+
+    suspend fun setEqualizerFocused(focused: Boolean) {
+        dataStore.edit { it[Keys.EQ_FOCUSED] = focused }
+    }
+
+    suspend fun setEqualizerBalance(balance: Float) {
+        dataStore.edit { it[Keys.EQ_BALANCE] = balance.coerceIn(-1f, 1f) }
+    }
+
+    suspend fun setEqualizerBands(bands: List<Float>) {
+        val normalized = normalizeEqualizerBands(bands)
+        dataStore.edit { it[Keys.EQ_BANDS] = normalized.joinToString(",") }
+    }
+
+    suspend fun setEqualizerPreset(preset: EqualizerPreset) {
+        if (preset == EqualizerPreset.CUSTOM) return
+        setEqualizerBands(preset.bands)
+    }
+
+    private fun parseEqualizerBands(raw: String?): List<Float> {
+        if (raw.isNullOrBlank()) return EqualizerPreset.FLAT.bands
+        val parsed = raw.split(",").mapNotNull { it.trim().toFloatOrNull() }
+        return if (parsed.size == EqLayout.MANUAL_COUNT) {
+            normalizeEqualizerBands(parsed)
+        } else {
+            EqualizerPreset.FLAT.bands
+        }
+    }
+
+    private fun normalizeEqualizerBands(bands: List<Float>): List<Float> =
+        List(EqLayout.MANUAL_COUNT) { idx ->
+            bands.getOrElse(idx) { 0f }.coerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB)
+        }
+
     suspend fun restoreFrom(restored: UserSettings) {
         dataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = restored.themeMode.name
@@ -324,6 +410,13 @@ class SettingsStore internal constructor(
             prefs[Keys.TRANSLATION_LANGUAGE] = restored.translationLanguage
             prefs[Keys.SHOW_LYRICS_CARD_LOGO] = restored.showLyricsCardLogo
             prefs[Keys.LYRICS_SOURCES_MIGRATED_V2] = true
+            prefs[Keys.EQ_ENABLED] = restored.equalizerEnabled
+            prefs[Keys.EQ_MODE] = restored.equalizerMode.name
+            prefs[Keys.EQ_TONE_X] = restored.equalizerToneX.coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS)
+            prefs[Keys.EQ_TONE_Y] = restored.equalizerToneY.coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS)
+            prefs[Keys.EQ_FOCUSED] = restored.equalizerFocused
+            prefs[Keys.EQ_BALANCE] = restored.equalizerBalance.coerceIn(-1f, 1f)
+            prefs[Keys.EQ_BANDS] = normalizeEqualizerBands(restored.equalizerBands).joinToString(",")
         }
     }
 }
