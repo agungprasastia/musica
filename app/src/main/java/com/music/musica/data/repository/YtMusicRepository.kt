@@ -12,6 +12,7 @@ import com.music.musica.core.model.SearchFilter
 import com.music.musica.core.model.SearchPage
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.WatchTarget
+import com.music.musica.data.innertube.InnertubeParsers
 import com.music.musica.data.innertube.MusicaInnertubeClient
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -184,7 +185,11 @@ class YtMusicRepository(
         }
 
     suspend fun suggestions(query: String): List<String> =
-        runCatching { client.searchSuggestions(query) }.getOrDefault(emptyList())
+        suggestionBundle(query).queries
+
+    suspend fun suggestionBundle(query: String): InnertubeParsers.SearchSuggestionBundle =
+        runCatching { client.searchSuggestionBundle(query) }
+            .getOrDefault(InnertubeParsers.SearchSuggestionBundle())
 
     suspend fun upNext(videoId: String, playlistId: String? = null): List<Song> =
         runCatching { client.upNext(videoId, playlistId) }.getOrDefault(emptyList())

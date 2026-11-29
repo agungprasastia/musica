@@ -340,19 +340,76 @@ object InnertubeParsers {
         return SearchPage(items = items.distinctBy { it.id + it::class.simpleName }, continuation = continuation)
     }
 
-    fun parseSearchSuggestions(root: JsonObject): List<String> {
-        val results = mutableListOf<String>()
+    data class SearchSuggestionBundle(
+        val queries: List<String> = emptyList(),
+        val entities: List<ShelfItem> = emptyList(),
+    )
+
+    fun parseSearchSuggestions(root: JsonObject): List<String> =
+        parseSearchSuggestionBundle(root).queries
+
+    fun parseSearchSuggestionBundle(root: JsonObject): SearchSuggestionBundle {
+        val queries = mutableListOf<String>()
+        val entities = mutableListOf<ShelfItem>()
+        val seenIds = HashSet<String>()
+
         root.arr("contents")?.forEach { section ->
             section.asObj()?.obj("searchSuggestionsSectionRenderer")?.arr("contents")?.forEach { entry ->
-                val text = entry.asObj()
-                    ?.obj("searchSuggestionRenderer")
+                val obj = entry.asObj() ?: return@forEach
+                val text = obj.obj("searchSuggestionRenderer")
                     ?.obj("suggestion")
                     ?.runsText()
                     ?.trim()
-                if (!text.isNullOrBlank()) results += text
+                if (!text.isNullOrBlank()) {
+                    queries += text
+                    return@forEach
+                }
+
+                obj.obj("musicResponsiveListItemRenderer")?.let { renderer ->
+                    if (isVideoSuggestionRenderer(renderer)) return@forEach
+                    val parsed = parseResponsiveListItem(
+                        renderer = renderer,
+                        fallbackCover = null,
+                        fallbackAlbum = null,
+                        fallbackArtist = null,
+                    )
+                    if (parsed != null && seenIds.add(parsed.id + parsed::class.simpleName)) {
+                        entities += parsed
+                    }
+                }
             }
         }
-        return results.distinct()
+        return SearchSuggestionBundle(
+            queries = queries.distinct(),
+            entities = entities,
+        )
+    }
+
+    private fun isVideoSuggestionRenderer(renderer: JsonObject): Boolean {
+        val thumbs = renderer.obj("thumbnail")
+            ?.obj("musicThumbnailRenderer")
+            ?.obj("thumbnail")
+            ?.arr("thumbnails")
+        val hasWideThumb = thumbs?.any { el ->
+            val t = el.asObj()
+            val w = t?.str("width")?.toIntOrNull() ?: 0
+            val h = t?.str("height")?.toIntOrNull() ?: 0
+            w > 0 && h > 0 && w.toFloat() / h.toFloat() > 1.3f
+        } == true
+        if (hasWideThumb) return true
+
+        val subtitle = renderer.arr("flexColumns")
+            ?.getOrNull(1)
+            ?.asObj()
+            ?.obj("musicResponsiveListItemFlexColumnRenderer")
+            ?.obj("text")
+            ?.runsText()
+            ?.trim()
+            .orEmpty()
+        val firstSegment = subtitle.substringBefore("•").substringBefore("·").trim()
+        return firstSegment.equals("Video", ignoreCase = true) ||
+            firstSegment.equals("Videos", ignoreCase = true) ||
+            firstSegment.equals("Music video", ignoreCase = true)
     }
 
     /**
@@ -700,6 +757,7 @@ object InnertubeParsers {
         val thumb = extractBestThumbnail(renderer.obj("thumbnail")) ?: fallbackCover
 
         val videoId = renderer.obj("playlistItemData")?.str("videoId")
+            ?: renderer.obj("navigationEndpoint")?.obj("watchEndpoint")?.str("videoId")
             ?: firstRuns?.firstOrNull()?.asObj()?.obj("navigationEndpoint")?.obj("watchEndpoint")?.str("videoId")
             ?: renderer.obj("overlay")?.obj("musicItemThumbnailOverlayRenderer")
                 ?.obj("content")?.obj("musicPlayButtonRenderer")

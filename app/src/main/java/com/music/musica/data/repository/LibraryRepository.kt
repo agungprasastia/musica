@@ -57,7 +57,7 @@ class LibraryRepository(
         }
     }
 
-    val recentSearchQueries: Flow<List<String>> = db.searchHistoryDao().observeRecentQueries()
+    val recentSearchEntities: Flow<List<SearchHistoryEntity>> = db.searchHistoryDao().observeRecentEntities()
 
     val subscribedArtistIds: Flow<Set<String>> = db.subscribedArtistDao().observeIds().map { it.toSet() }
 
@@ -385,15 +385,21 @@ class LibraryRepository(
         db.historyDao().clearAll()
     }
 
-    suspend fun recordSearchQuery(query: String) {
-        val clean = query.trim()
-        if (clean.isNotEmpty()) {
-            db.searchHistoryDao().upsert(SearchHistoryEntity(query = clean))
+    suspend fun recordSearchEntity(item: com.music.musica.core.model.ShelfItem) {
+        val entity = SearchHistoryEntity.fromShelfItem(item)
+        if (entity.id.isNotBlank() && entity.title.isNotBlank()) {
+            db.searchHistoryDao().upsert(entity)
         }
     }
 
-    suspend fun deleteSearchQuery(query: String) {
-        db.searchHistoryDao().delete(query)
+    suspend fun recordSearchEntity(entity: SearchHistoryEntity) {
+        if (entity.id.isNotBlank() && entity.title.isNotBlank()) {
+            db.searchHistoryDao().upsert(entity.copy(searchedAtMs = System.currentTimeMillis()))
+        }
+    }
+
+    suspend fun deleteRecentSearch(id: String) {
+        db.searchHistoryDao().deleteById(id)
     }
 
     suspend fun clearSearchHistory() {

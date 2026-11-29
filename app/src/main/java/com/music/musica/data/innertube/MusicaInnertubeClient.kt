@@ -151,12 +151,15 @@ class MusicaInnertubeClient(
         return InnertubeParsers.parseSearchPage(root)
     }
 
-    suspend fun searchSuggestions(query: String): List<String> {
-        if (query.isBlank()) return emptyList()
+    suspend fun searchSuggestions(query: String): List<String> =
+        searchSuggestionBundle(query).queries
+
+    suspend fun searchSuggestionBundle(query: String): InnertubeParsers.SearchSuggestionBundle {
+        if (query.isBlank()) return InnertubeParsers.SearchSuggestionBundle()
         val root = postMusic("music/get_search_suggestions") {
             put("input", query)
-        } ?: return emptyList()
-        return InnertubeParsers.parseSearchSuggestions(root)
+        } ?: return InnertubeParsers.SearchSuggestionBundle()
+        return InnertubeParsers.parseSearchSuggestionBundle(root)
     }
 
     suspend fun upNext(videoId: String, playlistId: String? = null): List<Song> =

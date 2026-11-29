@@ -165,11 +165,11 @@ interface SearchHistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: SearchHistoryEntity)
 
-    @Query("SELECT query FROM search_history ORDER BY searchedAtMs DESC LIMIT 20")
-    fun observeRecentQueries(): Flow<List<String>>
+    @Query("SELECT * FROM search_history ORDER BY searchedAtMs DESC LIMIT 20")
+    fun observeRecentEntities(): Flow<List<SearchHistoryEntity>>
 
-    @Query("DELETE FROM search_history WHERE query = :query")
-    suspend fun delete(query: String)
+    @Query("DELETE FROM search_history WHERE id = :id")
+    suspend fun deleteById(id: String)
 
     @Query("DELETE FROM search_history")
     suspend fun clearAll()

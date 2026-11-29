@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -34,6 +35,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -71,15 +73,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.music.musica.R
+import com.music.musica.core.database.SearchHistoryEntity
+import com.music.musica.core.database.SearchHistoryKind
 import com.music.musica.core.model.SearchFilter
 import com.music.musica.core.model.ShelfItem
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.UiState
+import com.music.musica.ui.components.AnimatedPlayingBars
 import com.music.musica.ui.components.ArtworkImage
 import com.music.musica.ui.components.PillSegmentedControl
 import com.music.musica.ui.components.ROW_DIVIDER_INSET
 import com.music.musica.ui.components.SongListSkeleton
 import com.music.musica.ui.components.SongRow
+import com.music.musica.ui.components.SwipeToQueueBox
 import com.music.musica.ui.components.glassCard
 import com.music.musica.ui.components.glassContentColor
 import com.music.musica.ui.components.lightweightGlass
@@ -99,11 +105,13 @@ fun SearchScreen(
     query: String,
     filter: SearchFilter,
     suggestions: List<String>,
-    recentQueries: List<String>,
+    typeaheadItems: List<ShelfItem> = emptyList(),
+    recentItems: List<SearchHistoryEntity>,
     results: UiState<List<ShelfItem>>?,
     hasMore: Boolean = false,
     isLoadingMore: Boolean = false,
     activeVideoId: String?,
+    isPlaying: Boolean = false,
     downloadedIds: Set<String>,
     @Suppress("UNUSED_PARAMETER") hazeState: HazeState,
     @Suppress("UNUSED_PARAMETER") frostedGlassEnabled: Boolean,
@@ -116,6 +124,7 @@ fun SearchScreen(
     onFilterSelect: (SearchFilter) -> Unit,
     onClearRecent: () -> Unit,
     onDeleteRecent: (String) -> Unit,
+    onRecentClick: (SearchHistoryEntity) -> Unit,
     onItemClick: (ShelfItem) -> Unit,
     onBrowseLongClick: ((ShelfItem) -> Unit)? = null,
     onSongMore: (Song) -> Unit,
@@ -262,8 +271,9 @@ fun SearchScreen(
                 contentPadding = PaddingValues(top = 6.dp, bottom = bottomPadding + 22.dp),
             ) {
                 if (results == null) {
-                    if (query.isNotBlank() && suggestions.isNotEmpty()) {
-                        itemsIndexed(suggestions, key = { idx, s -> "sug_${idx}_$s" }) { idx, suggestion ->
+                    if (query.isNotBlank() && (suggestions.isNotEmpty() || typeaheadItems.isNotEmpty())) {
+                        val compactSuggestions = suggestions.take(3)
+                        itemsIndexed(compactSuggestions, key = { idx, s -> "sug_${idx}_$s" }) { idx, suggestion ->
                             Column {
                                 Row(
                                     modifier = Modifier
@@ -289,7 +299,6 @@ fun SearchScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    // Clickable NorthWest arrow fills query into search bar without dismissing keyboard
                                     IconButton(onClick = { onQueryChange(suggestion) }) {
                                         Icon(
                                             imageVector = Icons.Rounded.NorthWest,
@@ -299,7 +308,7 @@ fun SearchScreen(
                                         )
                                     }
                                 }
-                                if (idx < suggestions.lastIndex) {
+                                if (idx < compactSuggestions.lastIndex || typeaheadItems.isNotEmpty()) {
                                     HorizontalDivider(
                                         modifier = Modifier.padding(start = 50.dp, end = 16.dp),
                                         thickness = 0.5.dp,
@@ -308,16 +317,51 @@ fun SearchScreen(
                                 }
                             }
                         }
-                    } else if (recentQueries.isNotEmpty()) {
+
+                        if (typeaheadItems.isNotEmpty()) {
+                            itemsIndexed(
+                                typeaheadItems,
+                                key = { idx, item -> "typeahead_${idx}_${item.id}_${item::class.simpleName}" },
+                            ) { idx, item ->
+                                when (item) {
+                                    is ShelfItem.Track -> TypeaheadTrackRow(
+                                        song = item.song,
+                                        isActive = item.song.videoId == activeVideoId,
+                                        isPlaying = isPlaying,
+                                        reduceAnimation = reduceAnimation,
+                                        showDivider = idx < typeaheadItems.lastIndex,
+                                        onClick = {
+                                            keyboard?.hide()
+                                            onItemClick(item)
+                                        },
+                                        onLongClick = { onSongMore(item.song) },
+                                        onPlayNext = { onPlayNext(item.song) },
+                                        onAddToQueue = { onAddToQueue(item.song) },
+                                    )
+                                    else -> SearchBrowseRow(
+                                        item = item,
+                                        showDivider = idx < typeaheadItems.lastIndex,
+                                        onClick = {
+                                            keyboard?.hide()
+                                            onItemClick(item)
+                                        },
+                                        onLongClick = onBrowseLongClick?.let { menu -> { menu(item) } },
+                                    )
+                                }
+                            }
+                        }
+                    } else if (query.isBlank() && recentItems.isNotEmpty()) {
                         item(key = "recent_header") {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = stringResource(R.string.search_recent),
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 TextButton(onClick = onClearRecent) {
@@ -328,48 +372,72 @@ fun SearchScreen(
                                 }
                             }
                         }
-                        itemsIndexed(recentQueries, key = { idx, r -> "hist_${idx}_$r" }) { idx, recent ->
-                            Column {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            keyboard?.hide()
-                                            onSubmitQuery(recent)
-                                        }
-                                        .padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.History,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(14.dp))
-                                    Text(
-                                        text = recent,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    IconButton(onClick = { onDeleteRecent(recent) }) {
+                        itemsIndexed(recentItems, key = { _, entity -> "recent_${entity.id}" }) { idx, entity ->
+                            if (entity.kind == SearchHistoryKind.QUERY) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                keyboard?.hide()
+                                                onRecentClick(entity)
+                                            }
+                                            .padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = stringResource(R.string.action_delete),
+                                            imageVector = Icons.Rounded.History,
+                                            contentDescription = null,
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp),
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(14.dp))
+                                        Text(
+                                            text = entity.title,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(onClick = { onDeleteRecent(entity.id) }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = stringResource(R.string.action_delete),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    if (idx < recentItems.lastIndex) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(start = 50.dp, end = 16.dp),
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
                                         )
                                     }
                                 }
-                                if (idx < recentQueries.lastIndex) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 50.dp, end = 16.dp),
-                                        thickness = 0.5.dp,
-                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                                    )
-                                }
+                            } else {
+                                val song = remember(entity) { entity.toSongOrNull() }
+                                val shelfItem = remember(entity) { entity.toShelfItemOrNull() }
+                                RecentSearchEntityRow(
+                                    entity = entity,
+                                    isCurrent = entity.kind == SearchHistoryKind.TRACK && entity.id == activeVideoId,
+                                    isPlaying = isPlaying,
+                                    reduceAnimation = reduceAnimation,
+                                    showDivider = idx < recentItems.lastIndex,
+                                    onClick = {
+                                        keyboard?.hide()
+                                        onRecentClick(entity)
+                                    },
+                                    onLongClick = when {
+                                        song != null -> ({ onSongMore(song) })
+                                        shelfItem != null && onBrowseLongClick != null -> ({ onBrowseLongClick(shelfItem) })
+                                        else -> null
+                                    },
+                                    onRemove = { onDeleteRecent(entity.id) },
+                                    onPlayNext = song?.let { s -> { onPlayNext(s) } },
+                                    onAddToQueue = song?.let { s -> { onAddToQueue(s) } },
+                                )
                             }
                         }
                     }
@@ -723,6 +791,244 @@ private fun SearchBrowseRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = ROW_DIVIDER_INSET, end = 16.dp),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+            )
+        }
+    }
+}
+
+/**
+ * Live typeahead track row shown beneath compact text suggestions while typing.
+ * Tap plays immediately and saves the track to Recent Searches; swipe queues it.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TypeaheadTrackRow(
+    song: Song,
+    isActive: Boolean,
+    isPlaying: Boolean,
+    reduceAnimation: Boolean,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SwipeToQueueBox(
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .combinedClickable(
+                        onClick = onClick,
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongClick()
+                        },
+                    )
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.size(54.dp), contentAlignment = Alignment.Center) {
+                    ArtworkImage(
+                        url = song.thumbnailUrl,
+                        contentDescription = song.title,
+                        size = 54.dp,
+                        cornerRadius = 10.dp,
+                    )
+                    if (isActive) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.42f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isPlaying && !reduceAnimation) {
+                                AnimatedPlayingBars(
+                                    modifier = Modifier.size(20.dp),
+                                    isPlaying = true,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = song.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val subtitle = buildString {
+                        append(stringResource(R.string.search_entity_song))
+                        if (song.artistText.isNotBlank()) {
+                            append(" · ")
+                            append(song.artistText)
+                        }
+                    }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = ROW_DIVIDER_INSET, end = 16.dp),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+            )
+        }
+    }
+}
+
+/**
+ * Rich entity row in Recent Searches: real cover art (circular for Artists, rounded square
+ * for Tracks/Albums/Playlists), title, localized subtitle, swipe-to-queue for tracks,
+ * long-press context menu, and a crisp trailing remove button.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RecentSearchEntityRow(
+    entity: SearchHistoryEntity,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    reduceAnimation: Boolean,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+    onRemove: () -> Unit,
+    onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
+) {
+    val haptics = LocalHapticFeedback.current
+    val isArtist = entity.kind == SearchHistoryKind.ARTIST
+    val subtitleText = when (entity.kind) {
+        SearchHistoryKind.TRACK -> {
+            val typeLabel = stringResource(R.string.search_entity_song)
+            if (entity.subtitle.isNotBlank()) "$typeLabel · ${entity.subtitle}" else typeLabel
+        }
+        SearchHistoryKind.ALBUM -> entity.subtitle.ifBlank { stringResource(R.string.search_entity_album) }
+        SearchHistoryKind.ARTIST -> entity.subtitle.ifBlank { stringResource(R.string.search_entity_artist) }
+        SearchHistoryKind.PLAYLIST -> entity.subtitle.ifBlank { stringResource(R.string.search_entity_playlist) }
+        SearchHistoryKind.QUERY -> entity.subtitle
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SwipeToQueueBox(
+            enabled = onPlayNext != null || onAddToQueue != null,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .combinedClickable(
+                        onClick = onClick,
+                        onLongClick = onLongClick?.let { menu ->
+                            {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                menu()
+                            }
+                        },
+                    )
+                    .padding(start = 16.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.size(54.dp), contentAlignment = Alignment.Center) {
+                    ArtworkImage(
+                        url = entity.thumbnailUrl,
+                        contentDescription = entity.title,
+                        size = 54.dp,
+                        cornerRadius = 10.dp,
+                        circle = isArtist,
+                    )
+                    if (isCurrent) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clip(if (isArtist) CircleShape else RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.42f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isPlaying && !reduceAnimation) {
+                                AnimatedPlayingBars(
+                                    modifier = Modifier.size(20.dp),
+                                    isPlaying = true,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = entity.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitleText.isNotBlank()) {
+                        Spacer(Modifier.height(1.dp))
+                        Text(
+                            text = subtitleText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onRemove),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.action_delete),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }

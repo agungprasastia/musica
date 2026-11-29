@@ -605,6 +605,7 @@ internal fun MusicaAppRoot(
                     else -> SearchTabHost(
                         vm = vm,
                         activeVideoId = activeVideoId,
+                        isPlaying = playerState.isPlaying,
                         downloadedIds = downloadedIds,
                         hazeState = hazeState,
                         settings = settings,
@@ -1301,6 +1302,7 @@ private fun LibraryTabHost(
 private fun SearchTabHost(
     vm: MainViewModel,
     activeVideoId: String?,
+    isPlaying: Boolean,
     downloadedIds: Set<String>,
     hazeState: HazeState,
     settings: UserSettings,
@@ -1314,6 +1316,7 @@ private fun SearchTabHost(
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val searchFilter by vm.searchFilter.collectAsStateWithLifecycle()
     val searchSuggestions by vm.searchSuggestions.collectAsStateWithLifecycle()
+    val searchTypeaheadItems by vm.searchTypeaheadItems.collectAsStateWithLifecycle()
     val recentSearches by vm.recentSearches.collectAsStateWithLifecycle()
     val searchResults by vm.searchResults.collectAsStateWithLifecycle()
     val searchHasMore by vm.searchHasMore.collectAsStateWithLifecycle()
@@ -1322,11 +1325,13 @@ private fun SearchTabHost(
         query = searchQuery,
         filter = searchFilter,
         suggestions = searchSuggestions,
-        recentQueries = recentSearches,
+        typeaheadItems = searchTypeaheadItems,
+        recentItems = recentSearches,
         results = searchResults,
         hasMore = searchHasMore,
         isLoadingMore = searchLoadingMore,
         activeVideoId = activeVideoId,
+        isPlaying = isPlaying,
         downloadedIds = downloadedIds,
         hazeState = hazeState,
         frostedGlassEnabled = settings.frostedGlassEnabled,
@@ -1339,7 +1344,8 @@ private fun SearchTabHost(
         onFilterSelect = vm::selectSearchFilter,
         onClearRecent = vm::clearRecentSearches,
         onDeleteRecent = vm::deleteRecentSearch,
-        onItemClick = { vm.handleShelfItemClick(it) },
+        onRecentClick = vm::handleRecentSearchClick,
+        onItemClick = vm::handleSearchResultClick,
         onBrowseLongClick = onBrowseLongClick,
         onSongMore = onSongMore,
         onPlayNext = onPlayNext,

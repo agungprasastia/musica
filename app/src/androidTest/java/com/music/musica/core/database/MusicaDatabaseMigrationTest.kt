@@ -76,6 +76,12 @@ class MusicaDatabaseMigrationTest {
                                 VALUES ('vid_mig_1', 'COMPLETED', 100, 3500000, 256, 9000)
                                 """.trimIndent(),
                             )
+                            db.execSQL(
+                                """
+                                INSERT INTO search_history (query, searchedAtMs)
+                                VALUES ('radiohead', 9500)
+                                """.trimIndent(),
+                            )
                         }
 
                         override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
@@ -86,9 +92,9 @@ class MusicaDatabaseMigrationTest {
         v1Helper.writableDatabase.close()
         v1Helper.close()
 
-        // 2. Open with Room at version 2 using MIGRATION_1_2 (Room validates full schema equality!)
+        // 2. Open with Room at version 3 using MIGRATION_1_2 + MIGRATION_2_3 (Room validates full schema equality!)
         val migratedDb = Room.databaseBuilder(context, MusicaDatabase::class.java, dbName)
-            .addMigrations(MusicaDatabase.MIGRATION_1_2)
+            .addMigrations(MusicaDatabase.MIGRATION_1_2, MusicaDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
 
@@ -132,6 +138,30 @@ class MusicaDatabaseMigrationTest {
                 ),
             )
             assertEquals(listOf("MPRE_M"), migratedDb.savedCollectionDao().observeIds().first())
+
+            // Verify legacy v1/v2 search_history query migrated cleanly to v3 entity schema
+            val migratedSearches = migratedDb.searchHistoryDao().observeRecentEntities().first()
+            assertEquals(1, migratedSearches.size)
+            assertEquals("q:radiohead", migratedSearches.first().id)
+            assertEquals("radiohead", migratedSearches.first().title)
+            assertEquals(SearchHistoryKind.QUERY, migratedSearches.first().kind)
+            assertEquals(9500L, migratedSearches.first().searchedAtMs)
+
+            // Verify new v3 media entity rows upsert cleanly alongside migrated legacy rows
+            migratedDb.searchHistoryDao().upsert(
+                SearchHistoryEntity(
+                    id = "vid_mig_1",
+                    title = "Migrated Song",
+                    subtitle = "Artist M",
+                    thumbnailUrl = "https://img/m.jpg",
+                    entityType = SearchHistoryKind.TRACK.name,
+                    searchedAtMs = 15_000L,
+                ),
+            )
+            assertEquals(
+                listOf("vid_mig_1", "q:radiohead"),
+                migratedDb.searchHistoryDao().observeRecentEntities().first().map { it.id },
+            )
         } finally {
             migratedDb.close()
         }

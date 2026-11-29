@@ -99,6 +99,10 @@
     <string name="search_filter_albums">Albums</string>
     <string name="search_filter_artists">Artists</string>
     <string name="search_filter_playlists">Playlists</string>
+    <string name="search_entity_song">Song</string>
+    <string name="search_entity_album">Album</string>
+    <string name="search_entity_artist">Artist</string>
+    <string name="search_entity_playlist">Playlist</string>
     <string name="search_no_results">No results found for \"%1$s\"</string>
 
     <!-- Library -->

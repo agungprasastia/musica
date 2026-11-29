@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SubscribedArtistEntity::class,
         SavedCollectionEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class MusicaDatabase : RoomDatabase() {
@@ -67,12 +67,49 @@ abstract class MusicaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `search_history_v3` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `subtitle` TEXT NOT NULL,
+                        `thumbnailUrl` TEXT,
+                        `entityType` TEXT NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `isExplicit` INTEGER NOT NULL,
+                        `artistId` TEXT,
+                        `albumId` TEXT,
+                        `albumName` TEXT,
+                        `searchedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO `search_history_v3` (
+                        `id`, `title`, `subtitle`, `thumbnailUrl`, `entityType`,
+                        `durationMs`, `isExplicit`, `artistId`, `albumId`, `albumName`, `searchedAtMs`
+                    )
+                    SELECT
+                        'q:' || `query`, `query`, '', NULL, 'QUERY',
+                        0, 0, NULL, NULL, NULL, `searchedAtMs`
+                    FROM `search_history`
+                    """.trimIndent(),
+                )
+                db.execSQL("DROP TABLE `search_history`")
+                db.execSQL("ALTER TABLE `search_history_v3` RENAME TO `search_history`")
+            }
+        }
+
         fun build(context: Context): MusicaDatabase = Room.databaseBuilder(
             context.applicationContext,
             MusicaDatabase::class.java,
             "musica.db",
         )
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .build()
     }
 }
