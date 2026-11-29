@@ -448,6 +448,7 @@ fun PagedTrackCarousel(
             pageSize = PageSize.Fixed(pageWidth),
             contentPadding = PaddingValues(horizontal = 16.dp),
             pageSpacing = 14.dp,
+            verticalAlignment = Alignment.Top,
             snapPosition = SnapPosition.Start,
             beyondViewportPageCount = 1,
             flingBehavior = fling,
@@ -675,6 +676,7 @@ fun ShelfSection(
                     pageSize = PageSize.Fixed(248.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     pageSpacing = 14.dp,
+                    verticalAlignment = Alignment.Top,
                     snapPosition = SnapPosition.Start,
                     beyondViewportPageCount = 1,
                     flingBehavior = PagerDefaults.flingBehavior(

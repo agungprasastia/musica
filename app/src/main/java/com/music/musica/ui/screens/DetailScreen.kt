@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -73,6 +74,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -157,8 +159,9 @@ fun DetailScreen(
             listState.scrollToItem(0)
         }
     }
-    val showStickyTitle by remember {
-        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 280 }
+    val stickyThresholdPx = with(LocalDensity.current) { 200.dp.roundToPx() }
+    val showStickyTitle by remember(stickyThresholdPx) {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > stickyThresholdPx }
     }
 
     var searchOpen by remember(page?.browseId) { mutableStateOf(false) }
@@ -243,6 +246,17 @@ fun DetailScreen(
                     else detail.sections
                         .flatMap { it.items }
                         .firstOrNull { it is ShelfItem.Album }
+                }
+
+                val topSongsSection = remember(isArtist, detail.tracks, detail.sections) {
+                    if (isArtist && detail.tracks.isNotEmpty()) {
+                        detail.sections.firstOrNull { sec ->
+                            sec.items.all { it is ShelfItem.Track } &&
+                                sec.items.firstOrNull()?.id == detail.tracks.firstOrNull()?.videoId
+                        }
+                    } else {
+                        null
+                    }
                 }
 
                 LazyColumn(
@@ -397,13 +411,37 @@ fun DetailScreen(
                     // Tracks: Artist uses 4-row snapping Top Songs carousel; Album/Playlist uses numbered track list
                     if (isArtist && detail.tracks.isNotEmpty()) {
                         item(key = "artist_top_songs") {
+                            val topSongsSeeAllId = topSongsSection?.browseId?.takeIf { it.isNotBlank() }
                             Column(modifier = Modifier.padding(top = 8.dp, bottom = 10.dp)) {
-                                Text(
-                                    text = stringResource(R.string.detail_top_songs),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = palette.onBackground,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (topSongsSeeAllId != null) {
+                                                Modifier.clickable { onOpenSeeAll(topSongsSeeAllId, topSongsSection.params) }
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.detail_top_songs),
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = palette.onBackground,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (topSongsSeeAllId != null) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = stringResource(R.string.action_show_all),
+                                            tint = palette.onBackgroundVariant,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                    }
+                                }
                                 PagedTrackCarousel(
                                     tracks = detail.tracks.take(20),
                                     activeVideoId = activeVideoId,
@@ -468,12 +506,9 @@ fun DetailScreen(
 
                     // Related shelves (Albums, Singles, Related Artists, Category Playlists)
                     if (detail.sections.isNotEmpty()) {
-                        val filteredSections = if (isArtist && detail.tracks.isNotEmpty()) {
+                        val filteredSections = if (topSongsSection != null) {
                             // Avoid repeating the top songs list that's already displayed in the 4-row carousel
-                            detail.sections.filterNot { sec ->
-                                sec.items.all { it is ShelfItem.Track } &&
-                                    sec.items.firstOrNull()?.id == detail.tracks.firstOrNull()?.videoId
-                            }
+                            detail.sections.filterNot { it === topSongsSection }
                         } else {
                             detail.sections
                         }
@@ -547,7 +582,7 @@ fun DetailScreen(
             }
         }
 
-        // ---- Soft Top Fade Scrim when scrolled so floating bar & status bar never collide with tracks ----
+        // ---- Soft Top Fade Scrim when scrolled (inside hazeSource so frosted top bar never refracts ghost hero buttons) ----
         AnimatedVisibility(
             visible = showStickyTitle,
             enter = fadeIn(),
@@ -562,16 +597,18 @@ fun DetailScreen(
                     .background(
                         Brush.verticalGradient(
                             0.00f to palette.background,
-                            0.74f to palette.background.copy(alpha = 0.94f),
+                            0.74f to palette.background,
+                            0.88f to palette.background.copy(alpha = 0.65f),
                             1.00f to Color.Transparent,
                         ),
                     )
                     .statusBarsPadding()
-                    .height(84.dp),
+                    .height(82.dp),
             )
         }
+    }
 
-        // ---- Floating Circular Liquid Glass Top Bar with Collapsing Sticky Title ----
+        // ---- Floating Circular Liquid Glass Top Bar (sibling outside hazeSource so Haze samples cleanly) ----
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -600,7 +637,6 @@ fun DetailScreen(
                 Box(
                     modifier = Modifier
                         .clip(pillShape)
-                        .background(palette.background.copy(alpha = 0.72f))
                         .frostedGlass(
                             hazeState = detailHazeState,
                             shape = pillShape,
@@ -647,7 +683,6 @@ fun DetailScreen(
                 Spacer(Modifier.size(44.dp))
             }
         }
-    }
     }
 }
 
