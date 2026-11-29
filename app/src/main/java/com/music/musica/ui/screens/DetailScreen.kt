@@ -195,7 +195,7 @@ fun DetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .hazeSource(detailHazeState)
+            .then(if (frostedGlassEnabled) Modifier.hazeSource(detailHazeState) else Modifier)
             .background(
                 Brush.verticalGradient(
                     colors = listOf(palette.wash, palette.background, palette.background),
