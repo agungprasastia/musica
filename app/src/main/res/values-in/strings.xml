@@ -54,6 +54,9 @@
     <string name="action_show_all">Lihat Semua</string>
     <string name="musica_empty_state">Belum ada konten</string>
     <string name="state_error_generic">Terjadi kesalahan. Silakan coba lagi.</string>
+    <string name="error_no_internet">Tidak ada koneksi internet</string>
+    <string name="error_connection_timeout">Waktu koneksi habis. Silakan coba lagi.</string>
+    <string name="error_request_rejected">Permintaan ditolak oleh YouTube Music. Coba masuk kembali.</string>
 
     <!-- Home / Explore / Mixes -->
     <string name="home_top_picks">Pilihan Utama untuk Kamu</string>

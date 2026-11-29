@@ -54,6 +54,9 @@
     <string name="action_show_all">See All</string>
     <string name="musica_empty_state">Nothing here yet</string>
     <string name="state_error_generic">Something went wrong. Please try again.</string>
+    <string name="error_no_internet">No internet connection</string>
+    <string name="error_connection_timeout">Connection timed out. Please try again.</string>
+    <string name="error_request_rejected">YouTube Music rejected the request. Try signing in again.</string>
 
     <!-- Home / Explore / Mixes -->
     <string name="home_top_picks">Top Picks for You</string>

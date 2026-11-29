@@ -48,6 +48,7 @@ import com.music.musica.core.model.NerdStats
 import com.music.musica.core.model.PlaybackSourceMode
 import com.music.musica.core.model.RepeatMode
 import com.music.musica.core.model.Song
+import com.music.musica.core.network.toFriendlyMessage
 import com.music.musica.data.stream.ResolvedStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1129,7 +1130,7 @@ class MusicaPlaybackService : MediaSessionService() {
             _uiState.update { it.copy(errorMessage = "Skipped unavailable track: ${song.title}") }
             skipNext(manual = false, resetAutoSkip = false)
         } else {
-            _uiState.update { it.copy(errorMessage = error.localizedMessage ?: "Playback error") }
+            _uiState.update { it.copy(errorMessage = error.toFriendlyMessage(this)) }
         }
     }
 
