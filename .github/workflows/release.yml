@@ -62,11 +62,34 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Configure Release Signing Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            KS_FILE="${RUNNER_TEMP}/musica-release.jks"
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n[:space:]' | base64 --decode > "$KS_FILE"
+            echo "RELEASE_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "RELEASE_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "Configured release signing keystore."
+          else
+            echo "::warning::Release keystore secrets are not set — falling back to debug signing. Configure RELEASE_KEYSTORE_* secrets for consistent in-place auto-updates."
+          fi
+
       - name: Run unit tests and Android Lint
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug --console=plain
 
       - name: Build R8 Release APK
         run: ./gradlew :app:assembleRelease --console=plain
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/musica-release.jks"
 
       - name: Package release APK
         run: |

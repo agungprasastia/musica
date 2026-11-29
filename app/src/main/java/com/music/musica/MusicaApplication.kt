@@ -54,6 +54,7 @@ import com.music.musica.data.stream.InnerTubeXSource
 import com.music.musica.data.stream.NewPipeFallbackSource
 import com.music.musica.data.stream.PoTokenWebViewProvider
 import com.music.musica.data.stream.StreamResolver
+import com.music.musica.data.update.AppUpdateChecker
 import com.music.musica.playback.AutoplayController
 import com.music.musica.playback.LastPlayedStore
 import com.music.musica.playback.MusicaPlaybackService
@@ -97,6 +98,7 @@ class AppContainer(context: Context) {
 
     val authStore: KeystoreAuthStore = KeystoreAuthStore(appContext)
     val networkMonitor: NetworkMonitor = NetworkMonitor(appContext)
+    val updateChecker: AppUpdateChecker = AppUpdateChecker()
     val database: MusicaDatabase = MusicaDatabase.build(appContext)
     val audioCacheProvider: AudioCacheProvider = AudioCacheProvider(appContext)
 

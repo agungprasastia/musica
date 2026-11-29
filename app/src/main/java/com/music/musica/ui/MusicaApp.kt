@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -86,6 +87,7 @@ import com.music.musica.ui.components.LocalLiquidGlassEnabled
 import com.music.musica.ui.components.MiniPlayer
 import com.music.musica.ui.components.NavTabItem
 import com.music.musica.ui.components.SongActionsSheet
+import com.music.musica.ui.components.UpdateAvailableDialog
 import com.music.musica.ui.components.glassContentColor
 import com.music.musica.ui.navigation.AppRoute
 import com.music.musica.ui.onboarding.OnboardingScreen
@@ -162,6 +164,9 @@ internal fun MusicaAppRoot(
     val subscribedArtistIds by vm.subscribedArtistIds.collectAsStateWithLifecycle()
     val savedCollectionIds by vm.savedCollectionIds.collectAsStateWithLifecycle()
     val downloadedIds by vm.downloadedIds.collectAsStateWithLifecycle()
+    val availableUpdate by vm.availableUpdate.collectAsStateWithLifecycle()
+    val updateDownloadState by vm.updateDownloadState.collectAsStateWithLifecycle()
+    val showUpdateDialog by vm.showUpdateDialog.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var nowPlayingExpanded by rememberSaveable { mutableStateOf(false) }
@@ -707,7 +712,8 @@ internal fun MusicaAppRoot(
             showCreatePlaylistDialog ||
             showClearHistoryConfirm ||
             detailSortMenu != null ||
-            lyricsShareRequest != null
+            lyricsShareRequest != null ||
+            (showUpdateDialog && availableUpdate != null)
         val activeOverlayHazeState = if (nowPlayingExpanded && playerState.currentSong != null) {
             playerHazeState
         } else {
@@ -1171,6 +1177,45 @@ internal fun MusicaAppRoot(
             }
         }
 
+        if (showUpdateDialog && availableUpdate != null) {
+            val info = availableUpdate!!
+            UpdateAvailableDialog(
+                info = info,
+                downloadState = updateDownloadState,
+                hazeState = activeOverlayHazeState,
+                onDismiss = vm::dismissUpdateDialog,
+                onDownload = vm::downloadAvailableUpdate,
+                onCancelDownload = vm::cancelUpdateDownload,
+                onInstall = {
+                    vm.installDownloadedUpdate(
+                        onPermissionNeeded = {
+                            Toast.makeText(
+                                context,
+                                resources.getString(R.string.update_permission_needed),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        },
+                        onFailed = {
+                            Toast.makeText(
+                                context,
+                                resources.getString(R.string.update_install_failed),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                    )
+                },
+                onOpenReleasePage = {
+                    vm.dismissUpdateDialog()
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, info.releaseUrl.toUri())
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                },
+            )
+        }
+
         detailSortMenu?.let { menu ->
             LiquidGlassPopoverMenu(
                 hazeState = activeOverlayHazeState,
@@ -1274,6 +1319,8 @@ private fun HomeTabHost(
         onOpenDownloads = onOpenDownloads,
         onOpenSettings = onOpenSettings,
         onOpenLogin = onOpenLogin,
+        hasUpdate = vm.availableUpdate.collectAsStateWithLifecycle().value != null,
+        onOpenUpdate = vm::openUpdateDialog,
     )
 }
 
@@ -1495,6 +1542,8 @@ private fun SettingsOverlayHost(
     val resources = LocalResources.current
     val networkType by vm.networkType.collectAsStateWithLifecycle()
     val audioCacheBytes by vm.audioCacheBytes.collectAsStateWithLifecycle()
+    val availableUpdate by vm.availableUpdate.collectAsStateWithLifecycle()
+    val checkingUpdate by vm.checkingUpdate.collectAsStateWithLifecycle()
     SettingsScreen(
         settings = settings,
         profile = authSession?.profile,
@@ -1547,6 +1596,17 @@ private fun SettingsOverlayHost(
             onApplyLanguage(lang)
         },
         onOpenModal = onOpenModal,
+        availableUpdateVersion = availableUpdate?.version,
+        checkingUpdate = checkingUpdate,
+        onCheckUpdates = {
+            if (availableUpdate != null) {
+                vm.openUpdateDialog()
+            } else {
+                vm.checkForUpdatesManually { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        },
     )
 }
 

@@ -356,6 +356,24 @@
 
     <string name="settings_version">Versi %1$s</string>
     <string name="settings_about_disclaimer">Musica adalah klien YouTube Music open-source independen dan tidak berafiliasi dengan Google LLC maupun YouTube.</string>
+    <string name="update_available_title">Pembaruan Tersedia</string>
+    <string name="update_available_body">Musica v%1$s siap diunduh.</string>
+    <string name="update_whats_new">Yang Baru</string>
+    <string name="update_download_now">Unduh Sekarang</string>
+    <string name="update_downloading">Mengunduh v%1$s…</string>
+    <string name="update_verifying">Memverifikasi integritas…</string>
+    <string name="update_ready_body">Musica v%1$s selesai diunduh dan terverifikasi.</string>
+    <string name="update_install_now">Pasang Sekarang</string>
+    <string name="update_open_releases">Lihat di GitHub</string>
+    <string name="update_later">Nanti</string>
+    <string name="update_failed_download">Gagal mengunduh pembaruan.</string>
+    <string name="update_checksum_failed">Verifikasi integritas gagal. Silakan unduh ulang.</string>
+    <string name="update_permission_needed">Izinkan Musica memasang pembaruan, lalu ketuk Pasang Sekarang lagi.</string>
+    <string name="update_install_failed">Tidak dapat membuka pemasang aplikasi.</string>
+    <string name="update_check_title">Periksa Pembaruan</string>
+    <string name="update_checking">Memeriksa…</string>
+    <string name="update_up_to_date">Musica sudah versi terbaru (v%1$s)</string>
+    <string name="update_badge_desc">Pembaruan tersedia</string>
 
     <!-- Extended Player & UI Strings -->
     <string name="player_autoplay_off_hint">Putar otomatis dimatikan</string>

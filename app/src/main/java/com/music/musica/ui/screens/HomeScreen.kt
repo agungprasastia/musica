@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -104,6 +105,8 @@ fun HomeScreen(
     onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLogin: () -> Unit,
+    hasUpdate: Boolean = false,
+    onOpenUpdate: () -> Unit = {},
 ) {
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -166,6 +169,14 @@ fun HomeScreen(
                                     tint = glassTint,
                                     onClick = onOpenSettings,
                                 )
+                                if (hasUpdate) {
+                                    TopPillIcon(
+                                        icon = Icons.Rounded.SystemUpdateAlt,
+                                        contentDescription = stringResource(R.string.update_badge_desc),
+                                        tint = MusicaAccentRed,
+                                        onClick = onOpenUpdate,
+                                    )
+                                }
                             }
 
                             // Standalone circular frosted Profile Avatar button (zero live Haze capture)
