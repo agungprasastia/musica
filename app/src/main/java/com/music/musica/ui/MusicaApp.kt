@@ -430,13 +430,17 @@ internal fun MusicaAppRoot(
         )
     }
 
+    val appHazeSourceActive = settings.frostedGlassEnabled &&
+        visibleRoute != AppRoute.YtLogin &&
+        !(nowPlayingExpanded && playerState.currentSong != null)
+
     CompositionLocalProvider(LocalLiquidGlassEnabled provides settings.frostedGlassEnabled) {
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(hideBehindPlayer)
-                .hazeSource(state = hazeState),
+                .then(if (appHazeSourceActive) Modifier.hazeSource(state = hazeState) else Modifier),
         ) {
             when {
                 visibleRoute == AppRoute.YtLogin -> YtMusicLoginWebView(
@@ -783,7 +787,7 @@ internal fun MusicaAppRoot(
                 likedIds = likedIds,
                 settings = settings,
                 audioOutputSnapshot = audioOutputSnapshot,
-                playerHazeState = playerHazeState,
+                playerHazeState = if (settings.frostedGlassEnabled && hasModalOverlay) playerHazeState else null,
                 onDismiss = { nowPlayingExpanded = false },
                 onOpenMoreActions = onOpenPlayerSongMore,
                 onOpenLyricsProviders = { showLyricsProviderSheet = true },
@@ -1643,7 +1647,7 @@ private fun NowPlayingOverlayHost(
     likedIds: Set<String>,
     settings: UserSettings,
     audioOutputSnapshot: AudioOutputSnapshot,
-    playerHazeState: HazeState,
+    playerHazeState: HazeState?,
     onDismiss: () -> Unit,
     onOpenMoreActions: (Song) -> Unit,
     onOpenLyricsProviders: () -> Unit,

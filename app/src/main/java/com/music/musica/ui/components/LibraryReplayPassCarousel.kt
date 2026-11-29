@@ -450,7 +450,6 @@ private fun MusicaListeningPassCard(
             driftKey = "${card.section.name}:${card.artworkUrl.orEmpty()}",
             reduceAnimation = true,
             initialPhase = card.meshPhase,
-            blurRadius = 28.dp,
             scrimAlpha = 0f,
             modifier = Modifier.matchParentSize(),
         )

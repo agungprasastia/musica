@@ -1,7 +1,6 @@
 package com.music.musica.ui.components
 
 import android.graphics.Bitmap
-import android.os.Build
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -25,7 +24,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -36,10 +34,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
@@ -531,7 +527,6 @@ fun MeshGradientBackground(
     initialPhase: Float = 0.35f,
     driftMillis: Int = 8_000,
     colorFadeMillis: Int = 1_400,
-    blurRadius: Dp = 56.dp,
     scrimAlpha: Float = 0.24f,
 ) {
     val tuned = remember(colors) {
@@ -571,13 +566,9 @@ fun MeshGradientBackground(
         }
     }
 
-    val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurRadius > 0.dp) {
-        Modifier.blur(blurRadius)
-    } else {
-        Modifier
-    }
-
     Box(modifier = modifier.fillMaxSize().clipToBounds().background(Color.Black)) {
+        // 7-stop C2-continuous smootherstep radial gradients are already organically soft —
+        // skip expensive full-resolution RenderEffect blur passes on mid-range GPUs.
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -585,13 +576,12 @@ fun MeshGradientBackground(
                     scaleX = 1.28f
                     scaleY = 1.28f
                 }
-                .background(baseColor)
-                .then(blurModifier),
+                .background(baseColor),
         ) {
             val w = size.width
             val h = size.height
             val phase = drift.value
-            val radius = maxOf(w, h) * 0.68f
+            val radius = maxOf(w, h) * 0.78f
 
             animatedColors.forEachIndexed { idx, colorState ->
                 val anchor = MESH_ANCHORS[idx]

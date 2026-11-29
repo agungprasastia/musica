@@ -399,12 +399,12 @@ fun NowPlayingSheet(
             maxOf(collapseAnim.value, queuePullAnim.value).coerceIn(0f, 1f)
         }
 
-        // ---- 1. Seamless Backdrop (recorded into GraphicsLayer only while Lyrics tab is active) ----
+        // ---- 1. Seamless Backdrop (recorded into GraphicsLayer only while Lyrics share picking is active) ----
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .drawWithContent {
-                    if (activeTab == NowPlayingTab.LYRICS) {
+                    if (activeTab == NowPlayingTab.LYRICS && lyricsPickingActive) {
                         backdropLayer.record {
                             this@drawWithContent.drawContent()
                         }
