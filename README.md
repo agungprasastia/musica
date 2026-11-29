@@ -20,6 +20,7 @@
   </p>
 
   <p>
+    <a href="#screenshots">Screenshots</a> ·
     <a href="#features">Features</a> ·
     <a href="#performance">Performance</a> ·
     <a href="#tech-stack">Tech Stack</a> ·
@@ -31,16 +32,53 @@
 
 ---
 
+## Screenshots
+
+<div align="center">
+  <table>
+    <tr>
+      <td align="center">
+        <img src="docs/screenshots/home.webp" alt="Musica Home screen with Top Picks, Recently Played, MiniPlayer, and Liquid Glass navigation bar" width="240" /><br />
+        <sub><b>Home &amp; Liquid Glass Nav</b></sub>
+      </td>
+      <td align="center">
+        <img src="docs/screenshots/now-playing.webp" alt="Musica Now Playing screen with full-bleed album art and live word-synced lyric preview" width="240" /><br />
+        <sub><b>Now Playing</b></sub>
+      </td>
+      <td align="center">
+        <img src="docs/screenshots/lyrics.webp" alt="Musica fullscreen synced lyrics view with progressive blur and dynamic backdrop" width="240" /><br />
+        <sub><b>Synced Lyrics</b></sub>
+      </td>
+    </tr>
+    <tr>
+      <td align="center">
+        <img src="docs/screenshots/explore.webp" alt="Musica Explore screen with Moods, Genres, and Charts cards" width="240" /><br />
+        <sub><b>Explore &amp; Moods</b></sub>
+      </td>
+      <td align="center">
+        <img src="docs/screenshots/library.webp" alt="Musica Library screen with Listening Pass stats, Downloads, History, Liked Songs, and Playlists" width="240" /><br />
+        <sub><b>Library &amp; Listening Pass</b></sub>
+      </td>
+      <td align="center">
+        <img src="docs/screenshots/equalizer.webp" alt="Musica in-app 7-band Manual and Dynamic DSP Equalizer" width="240" /><br />
+        <sub><b>In-App DSP Equalizer</b></sub>
+      </td>
+    </tr>
+  </table>
+</div>
+
+---
+
 ## Features
 
 | Area | Highlights |
 | :--- | :--- |
 | **3-Tier Liquid Glass UI** | Downscaled refractive floating navigation bar, MiniPlayer, detached modal sheets & popover menus, specular capsule controls, Light/Dark/System themes, and a single Settings toggle for **Frosted Glass** or **Reduce Animation**. |
-| **Playback & In-App DSP Equalizer** | Media3 ExoPlayer gapless playback, dual-player equal-power crossfade, in-app **Dynamic & 5-Band Manual DSP Equalizer** with presets, auto-limiter, L/R balance & System Equalizer (`MusicFX`) bridge, skip silence, playback speed (`0.5×`–`2.0×`), sleep timer with fade-out, drag-to-reorder queue, autoplay, and audio output picker. |
+| **Playback & In-App DSP Equalizer** | Media3 ExoPlayer gapless playback, dual-player equal-power crossfade, in-app **Dynamic & 7-Band Manual DSP Equalizer** with presets, auto-limiter, L/R balance & System Equalizer (`MusicFX`) bridge, skip silence, playback speed (`0.5×`–`2.0×`), sleep timer with fade-out, drag-to-reorder queue, autoplay, and audio output picker. |
 | **Now Playing & Synced Lyrics** | Full-bleed Now Playing with shared-element artwork collapse, selectable backdrops (`Artwork`, `Mesh`, `Blur`), live lyric preview strip, and a **12-provider word & syllable-synced lyrics engine** with 60fps highlighting, progressive blur, timing offset, live translation/romanization, and PNG lyric share cards. |
 | **Discovery & Rich Search** | Editorial *Top Picks* & instant station carousel, Explore category directory, personalized & guest Mixes, live media typeahead suggestions, rich entity recent searches (songs, artists, albums, playlists), filter chips, and infinite pagination. |
 | **Library & 2-Way YTM Sync** | `FLAG_SECURE`-protected Google sign-in with Android Keystore (`AES-256-GCM`) encrypted credentials, 4-card *Listening Pass* Replay stats, Liked Songs, Listening History, local & remote playlists with pin-to-top, **Saved Albums & Playlists**, **Subscribed Artists**, and full-bleed Detail pages with in-page search and sorting. |
-| **Offline, Backup & Localization** | Foreground `MusicaDownloadService` with quality & Wi-Fi guards, dynamic LRU audio cache, full v2 JSON local backup/restore (`musica-backup.json`) via Storage Access Framework, and live **English** / **Bahasa Indonesia** switching. |
+| **Offline, Auto-Update & Backup** | Foreground `MusicaDownloadService` with quality & Wi-Fi guards, dynamic LRU audio cache, built-in **GitHub Releases Auto-Updater** with SHA-256 verification, full v2 JSON local backup/restore (`musica-backup.json`) via Storage Access Framework, and live **English** / **Bahasa Indonesia** switching. |
 
 ---
 
@@ -51,7 +89,7 @@ Musica is engineered for fluid scrolling and low GPU overhead even on mid-range 
 - **~9.5 MB** R8-minified release APK with **~475 ms** cold startup.
 - **Conditional GPU Layers:** Haze backdrop capture and offscreen layers attach only when visible and needed, keeping mesh gradients blur-free with `smootherstep` radial math.
 - **Verified Smoothness (90 Hz Release):** ~2% Home scroll jank with Frosted Glass enabled and ~1.1% jank across Now Playing, Synced Lyrics, and Queue.
-- **Quality Gate:** 140 JVM unit tests, 41 Android instrumentation tests, and zero Kotlin compiler or actionable Android Lint warnings.
+- **Quality Gate:** 150 JVM unit tests, 45 Android instrumentation tests, and zero Kotlin compiler or actionable Android Lint warnings.
 
 ---
 
@@ -89,13 +127,13 @@ app/src/main/java/com/music/musica/
 ### Gradle Commands
 
 ```bash
-# Run JVM unit tests (140 tests)
+# Run JVM unit tests (150 tests)
 ./gradlew :app:testDebugUnitTest
 
 # Run Android Lint
 ./gradlew :app:lintDebug
 
-# Run on-device instrumentation tests (41 tests)
+# Run on-device instrumentation tests (45 tests)
 ./gradlew :app:connectedDebugAndroidTest
 
 # Build fast Debug APK (R8 disabled for rapid development)
@@ -113,6 +151,7 @@ Download the latest APK and verify its SHA-256 checksum from **[GitHub Releases]
 
 - Requires **Android 8.0 (API 26)** or higher.
 - Release builds are optimized with **R8 Full Mode** and resource shrinking (**~9.5 MB** APK).
+- Built-in **Auto-Update** notifies you inside Musica when a new release is published and verifies the APK's SHA-256 checksum before installing.
 - See [CHANGELOG.md](CHANGELOG.md) for the complete version history.
 
 ---
