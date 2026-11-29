@@ -99,6 +99,10 @@
     <string name="search_filter_albums">Album</string>
     <string name="search_filter_artists">Artis</string>
     <string name="search_filter_playlists">Playlist</string>
+    <string name="search_entity_song">Lagu</string>
+    <string name="search_entity_album">Album</string>
+    <string name="search_entity_artist">Artis</string>
+    <string name="search_entity_playlist">Playlist</string>
     <string name="search_no_results">Tidak ada hasil untuk \"%1$s\"</string>
 
     <!-- Library -->

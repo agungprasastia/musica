@@ -220,23 +220,58 @@ class MusicaDatabaseDaoTest {
 
     @Test
     fun searchHistoryDao_upsertOrdersBySearchedAtDescendingAndDeletes() = runTest {
-        searchHistoryDao.upsert(SearchHistoryEntity(query = "ambient", searchedAtMs = 1_000L))
-        searchHistoryDao.upsert(SearchHistoryEntity(query = "jazz", searchedAtMs = 2_000L))
-        searchHistoryDao.upsert(SearchHistoryEntity(query = "lofi", searchedAtMs = 3_000L))
-
-        // Re-searching an existing query replaces its timestamp and moves it to the top
-        searchHistoryDao.upsert(SearchHistoryEntity(query = "ambient", searchedAtMs = 4_000L))
-
-        assertEquals(
-            listOf("ambient", "lofi", "jazz"),
-            searchHistoryDao.observeRecentQueries().first(),
+        searchHistoryDao.upsert(
+            SearchHistoryEntity(
+                id = "vid_ambient",
+                title = "Ambient Dreams",
+                subtitle = "Brian Eno",
+                entityType = SearchHistoryKind.TRACK.name,
+                searchedAtMs = 1_000L,
+            ),
+        )
+        searchHistoryDao.upsert(
+            SearchHistoryEntity(
+                id = "UC_jazz",
+                title = "Miles Davis",
+                subtitle = "Artist",
+                entityType = SearchHistoryKind.ARTIST.name,
+                searchedAtMs = 2_000L,
+            ),
+        )
+        searchHistoryDao.upsert(
+            SearchHistoryEntity(
+                id = "MPREb_lofi",
+                title = "Lofi Nights",
+                subtitle = "Album",
+                entityType = SearchHistoryKind.ALBUM.name,
+                searchedAtMs = 3_000L,
+            ),
         )
 
-        searchHistoryDao.delete("lofi")
-        assertEquals(listOf("ambient", "jazz"), searchHistoryDao.observeRecentQueries().first())
+        // Re-tapping an existing entity updates its timestamp and moves it to the top
+        searchHistoryDao.upsert(
+            SearchHistoryEntity(
+                id = "vid_ambient",
+                title = "Ambient Dreams",
+                subtitle = "Brian Eno",
+                entityType = SearchHistoryKind.TRACK.name,
+                searchedAtMs = 4_000L,
+            ),
+        )
+
+        assertEquals(
+            listOf("vid_ambient", "MPREb_lofi", "UC_jazz"),
+            searchHistoryDao.observeRecentEntities().first().map { it.id },
+        )
+
+        searchHistoryDao.deleteById("MPREb_lofi")
+        assertEquals(
+            listOf("vid_ambient", "UC_jazz"),
+            searchHistoryDao.observeRecentEntities().first().map { it.id },
+        )
 
         searchHistoryDao.clearAll()
-        assertTrue(searchHistoryDao.observeRecentQueries().first().isEmpty())
+        assertTrue(searchHistoryDao.observeRecentEntities().first().isEmpty())
     }
 
     @Test

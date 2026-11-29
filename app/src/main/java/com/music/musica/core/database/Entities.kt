@@ -112,11 +112,126 @@ data class PlayHistoryEntity(
     val listenedDurationMs: Long,
 )
 
+enum class SearchHistoryKind {
+    TRACK,
+    ALBUM,
+    ARTIST,
+    PLAYLIST,
+    QUERY,
+}
+
 @Entity(tableName = "search_history")
 data class SearchHistoryEntity(
-    @PrimaryKey val query: String,
+    /** Stable key: videoId (TRACK), browseId (ALBUM/ARTIST/PLAYLIST), or "q:<query>" (legacy QUERY). */
+    @PrimaryKey val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val thumbnailUrl: String? = null,
+    val entityType: String = SearchHistoryKind.QUERY.name,
+    val durationMs: Long = 0L,
+    val isExplicit: Boolean = false,
+    val artistId: String? = null,
+    val albumId: String? = null,
+    val albumName: String? = null,
     val searchedAtMs: Long = System.currentTimeMillis(),
-)
+) {
+    val kind: SearchHistoryKind
+        get() = runCatching { SearchHistoryKind.valueOf(entityType) }.getOrDefault(SearchHistoryKind.QUERY)
+
+    fun toSongOrNull(): Song? {
+        if (kind != SearchHistoryKind.TRACK || id.isBlank() || id.startsWith("q:")) return null
+        val artistNames = subtitle
+            .split("•", "·")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals("Song", true) && !it.equals("Lagu", true) }
+            .ifEmpty { listOf(subtitle.trim()).filter { it.isNotEmpty() } }
+        val artists = if (artistNames.isEmpty()) {
+            emptyList()
+        } else {
+            artistNames.mapIndexed { idx, name ->
+                ArtistRef(name = name, browseId = if (idx == 0) artistId else null)
+            }
+        }
+        val albumRef = albumName?.takeIf { it.isNotBlank() }?.let { AlbumRef(name = it, browseId = albumId) }
+        return Song(
+            videoId = id,
+            title = title,
+            artists = artists,
+            album = albumRef,
+            durationMs = durationMs,
+            thumbnailUrl = thumbnailUrl,
+            isExplicit = isExplicit,
+        )
+    }
+
+    fun toShelfItemOrNull(): com.music.musica.core.model.ShelfItem? = when (kind) {
+        SearchHistoryKind.TRACK -> toSongOrNull()?.let { com.music.musica.core.model.ShelfItem.Track(it) }
+        SearchHistoryKind.ALBUM -> com.music.musica.core.model.ShelfItem.Album(
+            browseId = id,
+            title = title,
+            subtitle = subtitle.takeIf { it.isNotBlank() },
+            thumbnailUrl = thumbnailUrl,
+        )
+        SearchHistoryKind.ARTIST -> com.music.musica.core.model.ShelfItem.Artist(
+            browseId = id,
+            title = title,
+            subtitle = subtitle.takeIf { it.isNotBlank() },
+            thumbnailUrl = thumbnailUrl,
+        )
+        SearchHistoryKind.PLAYLIST -> com.music.musica.core.model.ShelfItem.Playlist(
+            browseId = id,
+            title = title,
+            subtitle = subtitle.takeIf { it.isNotBlank() },
+            thumbnailUrl = thumbnailUrl,
+        )
+        SearchHistoryKind.QUERY -> null
+    }
+
+    companion object {
+        fun fromShelfItem(
+            item: com.music.musica.core.model.ShelfItem,
+            searchedAtMs: Long = System.currentTimeMillis(),
+        ): SearchHistoryEntity = when (item) {
+            is com.music.musica.core.model.ShelfItem.Track -> SearchHistoryEntity(
+                id = item.song.videoId,
+                title = item.song.title,
+                subtitle = item.song.artistText,
+                thumbnailUrl = item.song.thumbnailUrl,
+                entityType = SearchHistoryKind.TRACK.name,
+                durationMs = item.song.durationMs,
+                isExplicit = item.song.isExplicit,
+                artistId = item.song.primaryArtistId,
+                albumId = item.song.album?.browseId,
+                albumName = item.song.album?.name,
+                searchedAtMs = searchedAtMs,
+            )
+            is com.music.musica.core.model.ShelfItem.Album -> SearchHistoryEntity(
+                id = item.browseId,
+                title = item.title,
+                subtitle = item.subtitle.orEmpty(),
+                thumbnailUrl = item.thumbnailUrl,
+                entityType = SearchHistoryKind.ALBUM.name,
+                searchedAtMs = searchedAtMs,
+            )
+            is com.music.musica.core.model.ShelfItem.Artist -> SearchHistoryEntity(
+                id = item.browseId,
+                title = item.title,
+                subtitle = item.subtitle.orEmpty(),
+                thumbnailUrl = item.thumbnailUrl,
+                entityType = SearchHistoryKind.ARTIST.name,
+                searchedAtMs = searchedAtMs,
+            )
+            is com.music.musica.core.model.ShelfItem.Playlist -> SearchHistoryEntity(
+                id = item.browseId,
+                title = item.title,
+                subtitle = item.subtitle.orEmpty(),
+                thumbnailUrl = item.thumbnailUrl,
+                entityType = SearchHistoryKind.PLAYLIST.name,
+                searchedAtMs = searchedAtMs,
+            )
+        }
+    }
+}
 
 @Entity(tableName = "cached_lyrics")
 data class CachedLyricsEntity(

@@ -97,7 +97,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val savedCollectionIds = container.libraryRepository.savedCollectionIds.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
     val recentHistory = container.libraryRepository.recentHistory.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
     val recentlyPlayedSongs = container.libraryRepository.recentlyPlayedSongs.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val recentSearches = container.libraryRepository.recentSearchQueries.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val recentSearches = container.libraryRepository.recentSearchEntities.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val downloads = container.downloadRepository.downloads.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val downloadedIds = container.downloadRepository.downloadedIds.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
@@ -146,6 +146,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _searchSuggestions = MutableStateFlow<List<String>>(emptyList())
     val searchSuggestions: StateFlow<List<String>> = _searchSuggestions.asStateFlow()
+
+    private val _searchTypeaheadItems = MutableStateFlow<List<ShelfItem>>(emptyList())
+    val searchTypeaheadItems: StateFlow<List<ShelfItem>> = _searchTypeaheadItems.asStateFlow()
 
     private val _searchResults = MutableStateFlow<UiState<List<ShelfItem>>?>(null)
     val searchResults: StateFlow<UiState<List<ShelfItem>>?> = _searchResults.asStateFlow()
@@ -279,8 +282,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .collect { q ->
                     if (q.isBlank()) {
                         _searchSuggestions.value = emptyList()
+                        _searchTypeaheadItems.value = emptyList()
                     } else if (_searchResults.value == null) {
-                        _searchSuggestions.value = container.ytMusicRepository.suggestions(q)
+                        val bundle = container.ytMusicRepository.suggestionBundle(q)
+                        if (_searchQuery.value != q || _searchResults.value != null) return@collect
+                        _searchSuggestions.value = bundle.queries
+                        _searchTypeaheadItems.value = bundle.entities
+
+                        // Enrich live typeahead media cards if suggestions returned sparse entities
+                        val trimmed = q.trim()
+                        if (bundle.entities.size < 2 && trimmed.length >= 2) {
+                            val fallback = container.ytMusicRepository.search(trimmed, SearchFilter.ALL)
+                                .getOrNull()?.items.orEmpty()
+                            if (_searchQuery.value != q || _searchResults.value != null) return@collect
+                            if (fallback.isNotEmpty()) {
+                                val seen = bundle.entities.mapTo(HashSet()) { it.id + it::class.simpleName }
+                                val merged = bundle.entities + fallback.filter { seen.add(it.id + it::class.simpleName) }
+                                _searchTypeaheadItems.value = merged.take(10)
+                            }
+                        }
                     }
                 }
         }
@@ -596,6 +616,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (clean.isEmpty()) return
         _searchQuery.value = clean
         _searchFilter.value = filter
+        _searchSuggestions.value = emptyList()
+        _searchTypeaheadItems.value = emptyList()
         _searchResults.value = UiState.Loading
         searchContinuation = null
         failedSearchContinuation = null
@@ -604,7 +626,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         searchLoadMoreJob?.cancel()
         searchJob = viewModelScope.launch {
-            container.libraryRepository.recordSearchQuery(clean)
             container.ytMusicRepository.search(clean, filter)
                 .onSuccess { page ->
                     searchContinuation = page.continuation
@@ -654,8 +675,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteRecentSearch(query: String) {
-        viewModelScope.launch { container.libraryRepository.deleteSearchQuery(query) }
+    fun handleSearchResultClick(item: ShelfItem) {
+        viewModelScope.launch { container.libraryRepository.recordSearchEntity(item) }
+        handleShelfItemClick(item)
+    }
+
+    fun handleRecentSearchClick(entity: com.music.musica.core.database.SearchHistoryEntity) {
+        if (entity.kind == com.music.musica.core.database.SearchHistoryKind.QUERY) {
+            submitSearch(entity.title)
+            return
+        }
+        viewModelScope.launch { container.libraryRepository.recordSearchEntity(entity) }
+        entity.toShelfItemOrNull()?.let { handleShelfItemClick(it) }
+    }
+
+    fun deleteRecentSearch(id: String) {
+        viewModelScope.launch { container.libraryRepository.deleteRecentSearch(id) }
     }
 
     fun clearRecentSearches() {
