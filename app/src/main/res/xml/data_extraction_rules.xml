@@ -2,8 +2,10 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="musica_secure_auth.xml" />
+        <exclude domain="file" path="last_played.json" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="musica_secure_auth.xml" />
+        <exclude domain="file" path="last_played.json" />
     </device-transfer>
 </data-extraction-rules>

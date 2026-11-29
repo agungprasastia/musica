@@ -410,6 +410,7 @@ private fun MixFeatureCarousel(
             pageSize = PageSize.Fixed(FEATURE_CARD_WIDTH),
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
             pageSpacing = 14.dp,
+            verticalAlignment = Alignment.Top,
             snapPosition = SnapPosition.Start,
             beyondViewportPageCount = 1,
             flingBehavior = fling,
