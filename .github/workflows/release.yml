@@ -1,4 +1,4 @@
-name: Release APK
+name: Release
 
 on:
   push:
@@ -6,14 +6,49 @@ on:
       - "v*"
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
-  release:
-    name: Build & Publish Release APK
+  validate:
+    name: Validate Version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version-check.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
 
+      - name: Validate Git tag matches app/build.gradle.kts
+        id: version-check
+        run: |
+          GRADLE_VERSION=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)
+          if [ -z "$GRADLE_VERSION" ]; then
+            echo "::error::Could not extract versionName from app/build.gradle.kts"
+            exit 1
+          fi
+          echo "app/build.gradle.kts versionName: $GRADLE_VERSION"
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            echo "Git tag version: $TAG_VERSION"
+            if [ "$TAG_VERSION" != "$GRADLE_VERSION" ]; then
+              echo "::error::Git tag version '$TAG_VERSION' does not match app/build.gradle.kts versionName '$GRADLE_VERSION'"
+              exit 1
+            fi
+            echo "version=$TAG_VERSION" >> "$GITHUB_OUTPUT"
+          else
+            echo "Manual dispatch — using versionName: $GRADLE_VERSION"
+            echo "version=$GRADLE_VERSION" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build Release APK
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -27,27 +62,71 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --console=plain
+      - name: Run unit tests and Android Lint
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug --console=plain
 
       - name: Build R8 Release APK
         run: ./gradlew :app:assembleRelease --console=plain
 
-      - name: Rename release APK
+      - name: Package release APK
         run: |
-          TAG="${GITHUB_REF_NAME:-release}"
-          SRC=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
-          cp "$SRC" "musica-${TAG}.apk"
+          mkdir -p dist
+          APK_FILE=$(find app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "::error::Release APK not found in app/build/outputs/apk/release"
+            exit 1
+          fi
+          VERSION="${{ needs.validate.outputs.version }}"
+          OUT_APK="dist/musica-v${VERSION}.apk"
+          cp "$APK_FILE" "$OUT_APK"
+          echo "Packaged release APK: $OUT_APK"
 
-      - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
-        with:
-          generate_release_notes: true
-          files: musica-*.apk
-
-      - name: Upload workflow artifact
+      - name: Upload distribution artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: musica-release-${{ github.ref_name }}
-          path: musica-*.apk
+          name: musica-release-apk
+          path: dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [validate, build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Extract Release Notes from CHANGELOG
+        id: extract-release-notes
+        uses: ffurrer2/extract-release-notes@v3
+        continue-on-error: true
+        with:
+          changelog_file: CHANGELOG.md
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate Checksums
+        run: |
+          cd release-assets
+          sha256sum * > ../checksums.txt
+          mv ../checksums.txt ./checksums.txt
+          echo "Generated SHA256 checksums:"
+          cat checksums.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: ${{ github.ref_name }}
+          body: ${{ steps.extract-release-notes.outputs.release_notes }}
+          generate_release_notes: true
+          files: |
+            release-assets/*
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
