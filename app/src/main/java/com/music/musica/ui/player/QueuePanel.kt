@@ -81,6 +81,7 @@ fun QueuePanel(
     onMoveItem: (Int, Int) -> Unit,
     onRemoveItem: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    isPlaying: Boolean = true,
     onClearUpcoming: () -> Unit = {},
 ) {
     val hasUpcoming = currentIndex >= 0 && currentIndex < queue.lastIndex
@@ -176,6 +177,7 @@ fun QueuePanel(
                     index = index,
                     totalCount = queue.size,
                     isCurrent = index == currentIndex,
+                    isPlaying = isPlaying,
                     onClick = { onSelectIndex(index) },
                     onMove = { from, to -> onMoveItem(from, to) },
                     onRemove = { onRemoveItem(index) },
@@ -191,6 +193,7 @@ private fun QueueSwipeDragRow(
     index: Int,
     totalCount: Int,
     isCurrent: Boolean,
+    isPlaying: Boolean,
     onClick: () -> Unit,
     onMove: (Int, Int) -> Unit,
     onRemove: () -> Unit,
@@ -220,6 +223,7 @@ private fun QueueSwipeDragRow(
                         onDragEnd = {
                             if (swipeX.value <= -removeThresholdPx) {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                scope.launch { swipeX.snapTo(0f) }
                                 currentOnRemove()
                             } else {
                                 scope.launch {
@@ -286,7 +290,11 @@ private fun QueueSwipeDragRow(
                             .background(Color.Black.copy(alpha = 0.36f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AnimatedPlayingBars(color = Color.White, modifier = Modifier.size(16.dp))
+                        AnimatedPlayingBars(
+                            isPlaying = isPlaying,
+                            color = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
                     }
                 }
             }
@@ -314,7 +322,7 @@ private fun QueueSwipeDragRow(
             // Drag handle for vertical slot reordering
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(44.dp)
                     .pointerInput(Unit) {
                         try {
                             detectVerticalDragGestures(

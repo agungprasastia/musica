@@ -87,6 +87,7 @@ fun MixesScreen(
     state: UiState<MixesFeed>,
     isSignedIn: Boolean,
     activeVideoId: String?,
+    isPlaying: Boolean = false,
     downloadedIds: Set<String>,
     isRefreshing: Boolean,
     hazeState: HazeState,
@@ -153,16 +154,10 @@ fun MixesScreen(
                                         reduceAnimation = reduceAnimation,
                                     )
                                 } else {
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 80.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.mixes_empty),
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
+                                    ErrorStateCard(
+                                        message = stringResource(R.string.mixes_empty),
+                                        onRetry = onRefresh,
+                                    )
                                 }
                             }
                         } else {
@@ -200,6 +195,7 @@ fun MixesScreen(
                                 ShelfSection(
                                     shelf = HomeShelf(title = shelf.title, items = shelf.items),
                                     activeVideoId = activeVideoId,
+                                    isPlaying = isPlaying,
                                     downloadedIds = downloadedIds,
                                     onItemClick = onItemClick,
                                     onSongMore = onSongMore,

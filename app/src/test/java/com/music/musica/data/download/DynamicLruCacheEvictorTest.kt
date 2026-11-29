@@ -134,4 +134,40 @@ class DynamicLruCacheEvictorTest {
         evictor.onSpanAdded(stubbornCache, span("stuck", position = 0L, length = 30L, touchedAt = 1L))
         assertEquals(1, calls)
     }
+
+    @Test
+    fun lockedSpanSkippedDuringEvictionRemainsTrackedOnceUnlocked() {
+        val evictor = DynamicLruCacheEvictor(
+            maxBytes = 25L,
+            headBytes = 0L,
+            headBudgetBytes = 0L,
+        )
+        var locked = true
+        val removed = mutableListOf<CacheSpan>()
+        lateinit var proxy: Cache
+        proxy = Proxy.newProxyInstance(
+            Cache::class.java.classLoader,
+            arrayOf(Cache::class.java),
+        ) { _, method, args ->
+            if (method.name == "removeSpan") {
+                val s = args[0] as CacheSpan
+                if (!locked) {
+                    removed.add(s)
+                    evictor.onSpanRemoved(proxy, s)
+                }
+                null
+            } else {
+                throw UnsupportedOperationException("Unexpected Cache method: ${method.name}")
+            }
+        } as Cache
+
+        val s1 = span("locked_track", position = 0L, length = 30L, touchedAt = 1L)
+        evictor.onSpanAdded(proxy, s1)
+        assertTrue(removed.isEmpty())
+
+        // Once unlocked, subsequent applyNow must still know about s1 and evict it
+        locked = false
+        evictor.applyNow(proxy)
+        assertEquals(listOf(s1), removed)
+    }
 }

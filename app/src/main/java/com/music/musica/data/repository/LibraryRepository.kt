@@ -1,5 +1,6 @@
 package com.music.musica.data.repository
 
+import androidx.room.withTransaction
 import com.music.musica.core.database.MusicaDatabase
 import com.music.musica.core.database.PlayHistoryEntity
 import com.music.musica.core.database.PlaylistEntity
@@ -61,7 +62,37 @@ class LibraryRepository(
 
     val subscribedArtistIds: Flow<Set<String>> = db.subscribedArtistDao().observeIds().map { it.toSet() }
 
+    val subscribedArtists: Flow<List<ShelfItem.Artist>> = db.subscribedArtistDao().observeAll().map { rows ->
+        rows.map { row ->
+            ShelfItem.Artist(
+                browseId = row.browseId,
+                title = row.name,
+                subtitle = null,
+                thumbnailUrl = row.thumbnailUrl,
+            )
+        }
+    }
+
     val savedCollectionIds: Flow<Set<String>> = db.savedCollectionDao().observeIds().map { it.toSet() }
+
+    val savedCollections: Flow<List<ShelfItem>> = db.savedCollectionDao().observeAll().map { rows ->
+        rows.map { row ->
+            when (runCatching { BrowseType.valueOf(row.type) }.getOrDefault(BrowseType.ALBUM)) {
+                BrowseType.PLAYLIST -> ShelfItem.Playlist(
+                    browseId = row.browseId,
+                    title = row.title,
+                    subtitle = row.subtitle,
+                    thumbnailUrl = row.thumbnailUrl,
+                )
+                else -> ShelfItem.Album(
+                    browseId = row.browseId,
+                    title = row.title,
+                    subtitle = row.subtitle,
+                    thumbnailUrl = row.thumbnailUrl,
+                )
+            }
+        }
+    }
 
     suspend fun togglePlaylistPin(playlistId: String) {
         val current = db.playlistDao().getPlaylist(playlistId) ?: return
@@ -195,13 +226,15 @@ class LibraryRepository(
             } while (!cont.isNullOrBlank() && pages < 2)
 
             val now = System.currentTimeMillis()
-            liked.forEachIndexed { idx, song ->
-                upsertSongMetadata(song)
-                db.songDao().setLiked(
-                    videoId = song.videoId,
-                    liked = true,
-                    likedAtMs = now - idx * 1_000L,
-                )
+            db.withTransaction {
+                liked.forEachIndexed { idx, song ->
+                    upsertSongMetadata(song)
+                    db.songDao().setLiked(
+                        videoId = song.videoId,
+                        liked = true,
+                        likedAtMs = now - idx * 1_000L,
+                    )
+                }
             }
         }
 
@@ -209,17 +242,19 @@ class LibraryRepository(
         runCatching {
             val albums = ytMusicRepository.loadRemoteSavedAlbums().getOrDefault(emptyList())
             val now = System.currentTimeMillis()
-            albums.forEachIndexed { idx, album ->
-                db.savedCollectionDao().upsert(
-                    SavedCollectionEntity(
-                        browseId = album.browseId,
-                        type = BrowseType.ALBUM.name,
-                        title = album.title,
-                        subtitle = album.subtitle,
-                        thumbnailUrl = album.thumbnailUrl,
-                        savedAtMs = now - idx * 1_000L,
-                    ),
-                )
+            db.withTransaction {
+                albums.forEachIndexed { idx, album ->
+                    db.savedCollectionDao().upsert(
+                        SavedCollectionEntity(
+                            browseId = album.browseId,
+                            type = BrowseType.ALBUM.name,
+                            title = album.title,
+                            subtitle = album.subtitle,
+                            thumbnailUrl = album.thumbnailUrl,
+                            savedAtMs = now - idx * 1_000L,
+                        ),
+                    )
+                }
             }
         }
 
@@ -227,15 +262,17 @@ class LibraryRepository(
         runCatching {
             val artists = ytMusicRepository.loadRemoteSubscribedArtists().getOrDefault(emptyList())
             val now = System.currentTimeMillis()
-            artists.forEachIndexed { idx, artist ->
-                db.subscribedArtistDao().upsert(
-                    SubscribedArtistEntity(
-                        browseId = artist.browseId,
-                        name = artist.title,
-                        thumbnailUrl = artist.thumbnailUrl,
-                        subscribedAtMs = now - idx * 1_000L,
-                    ),
-                )
+            db.withTransaction {
+                artists.forEachIndexed { idx, artist ->
+                    db.subscribedArtistDao().upsert(
+                        SubscribedArtistEntity(
+                            browseId = artist.browseId,
+                            name = artist.title,
+                            thumbnailUrl = artist.thumbnailUrl,
+                            subscribedAtMs = now - idx * 1_000L,
+                        ),
+                    )
+                }
             }
         }
 
@@ -249,23 +286,29 @@ class LibraryRepository(
                     raw.isNotBlank() && raw != "LM" && raw != "LL" && raw != "SE" && !raw.startsWith("RD")
                 }
             val now = System.currentTimeMillis()
-            remotePlaylists.forEachIndexed { idx, pl ->
-                val cleanId = pl.browseId.removePrefix("VL")
-                val existing = db.playlistDao().getPlaylist(cleanId)
-                db.playlistDao().upsertPlaylist(
-                    PlaylistEntity(
-                        playlistId = cleanId,
-                        title = pl.title,
-                        description = existing?.description.orEmpty(),
-                        thumbnailUrl = pl.thumbnailUrl ?: existing?.thumbnailUrl,
-                        isRemoteYtm = true,
-                        updatedAtMs = existing?.updatedAtMs ?: (now - idx * 1_000L),
-                        isPinned = existing?.isPinned ?: false,
-                        pinnedAtMs = existing?.pinnedAtMs ?: 0L,
-                    ),
-                )
+            db.withTransaction {
+                remotePlaylists.forEachIndexed { idx, pl ->
+                    val cleanId = pl.browseId.removePrefix("VL")
+                    val existing = db.playlistDao().getPlaylist(cleanId)
+                    db.playlistDao().upsertPlaylist(
+                        PlaylistEntity(
+                            playlistId = cleanId,
+                            title = pl.title,
+                            description = existing?.description.orEmpty(),
+                            thumbnailUrl = pl.thumbnailUrl ?: existing?.thumbnailUrl,
+                            isRemoteYtm = true,
+                            updatedAtMs = existing?.updatedAtMs ?: (now - idx * 1_000L),
+                            isPinned = existing?.isPinned ?: false,
+                            pinnedAtMs = existing?.pinnedAtMs ?: 0L,
+                        ),
+                    )
+                }
             }
         }
+    }
+
+    suspend fun clearRemoteYtmPlaylists() {
+        db.playlistDao().deleteRemoteYtmPlaylists()
     }
 
     suspend fun upsertSongMetadata(song: Song) {
@@ -321,26 +364,27 @@ class LibraryRepository(
     }
 
     suspend fun addSongToPlaylist(playlistId: String, song: Song) {
-        upsertSongMetadata(song)
-        val nextPos = db.playlistDao().nextPosition(playlistId)
-        db.playlistDao().addSongToPlaylist(
-            PlaylistSongCrossRef(
-                playlistId = playlistId,
-                videoId = song.videoId,
-                position = nextPos,
-            ),
-        )
-        val playlist = db.playlistDao().getPlaylist(playlistId)
-        if (playlist != null) {
+        val remoteTarget = db.withTransaction {
+            val playlist = db.playlistDao().getPlaylist(playlistId) ?: return@withTransaction null
+            upsertSongMetadata(song)
+            val nextPos = db.playlistDao().nextPosition(playlistId)
+            db.playlistDao().addSongToPlaylist(
+                PlaylistSongCrossRef(
+                    playlistId = playlistId,
+                    videoId = song.videoId,
+                    position = nextPos,
+                ),
+            )
             db.playlistDao().upsertPlaylist(
                 playlist.copy(
                     thumbnailUrl = playlist.thumbnailUrl ?: song.thumbnailUrl,
                     updatedAtMs = System.currentTimeMillis(),
                 ),
             )
-            if (playlist.isRemoteYtm && isSignedIn()) {
-                ytMusicRepository.addSongToRemotePlaylist(playlistId, song.videoId)
-            }
+            playlist.takeIf { it.isRemoteYtm }
+        }
+        if (remoteTarget != null && isSignedIn()) {
+            ytMusicRepository.addSongToRemotePlaylist(playlistId, song.videoId)
         }
     }
 

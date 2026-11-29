@@ -74,7 +74,7 @@ fun MiniPlayer(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     modifier: Modifier = Modifier,
-    isInline: Boolean = false,
+    onDarkBackdrop: Boolean = false,
 ) {
     val song = playerState.currentSong ?: return
     val shape = RoundedCornerShape(percent = 50)
@@ -98,12 +98,16 @@ fun MiniPlayer(
         label = "mini_player_press",
     )
 
-    val contentColor = if (frostedGlassEnabled) glassContentColor() else MaterialTheme.colorScheme.onSurface
+    val contentColor = when {
+        onDarkBackdrop -> Color.White
+        frostedGlassEnabled -> glassContentColor()
+        else -> MaterialTheme.colorScheme.onSurface
+    }
     val secondaryColor = contentColor.copy(alpha = 0.68f)
-    val barHeight = if (isInline) 48.dp else 50.dp
-    val artSize = if (isInline) 30.dp else 32.dp
-    val glyphSlot = if (isInline) 38.dp else 40.dp
-    val playGlyphSize = if (isInline) 24.dp else 28.dp
+    val barHeight = 50.dp
+    val artSize = 32.dp
+    val glyphSlot = 40.dp
+    val playGlyphSize = 28.dp
 
     val titleStyle = MaterialTheme.typography.titleMedium.copy(
         fontSize = 13.5.sp,
@@ -117,21 +121,16 @@ fun MiniPlayer(
         letterSpacing = 0.25.sp,
     )
 
-    val containerModifier = if (isInline) {
-        modifier
-    } else {
-        modifier
-            .fillMaxWidth()
-            .padding(horizontal = FLOATING_BAR_GUTTER)
-    }
-
     Box(
-        modifier = containerModifier,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = FLOATING_BAR_GUTTER),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .then(if (isInline) Modifier.fillMaxWidth() else Modifier.widthIn(max = FLOATING_BAR_MAX_WIDTH).fillMaxWidth())
+                .widthIn(max = FLOATING_BAR_MAX_WIDTH)
+                .fillMaxWidth()
                 .height(barHeight)
                 .offset { IntOffset(dragOffsetX.value.roundToInt(), dragOffsetY.value.roundToInt()) }
                 .graphicsLayer {
@@ -154,6 +153,7 @@ fun MiniPlayer(
                     hazeState = hazeState,
                     shape = shape,
                     enabled = frostedGlassEnabled,
+                    onDarkBackdrop = onDarkBackdrop,
                 )
                 .pointerInput(Unit) {
                     var axisLocked = 0 // 0 = undecided, 1 = horizontal, 2 = vertical
@@ -212,10 +212,7 @@ fun MiniPlayer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(
-                        start = if (isInline) 12.dp else 14.dp,
-                        end = if (isInline) 8.dp else 10.dp,
-                    ),
+                    .padding(start = 14.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ArtworkImage(
@@ -232,7 +229,6 @@ fun MiniPlayer(
                         style = titleStyle,
                         color = contentColor,
                         badgeTint = secondaryColor,
-                        fadeOverflow = false,
                     )
                     Text(
                         text = song.artistText,
@@ -257,7 +253,7 @@ fun MiniPlayer(
                 ) {
                     if (playerState.isBuffering) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(if (isInline) 18.dp else 20.dp),
+                            modifier = Modifier.size(20.dp),
                             strokeWidth = 2.dp,
                             color = contentColor,
                         )
@@ -273,25 +269,23 @@ fun MiniPlayer(
                     }
                 }
 
-                if (!isInline) {
-                    Spacer(Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(glyphSlot)
-                            .clip(CircleShape)
-                            .clickable {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSkipNext()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FastForward,
-                            contentDescription = stringResource(R.string.action_next),
-                            tint = contentColor,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(glyphSlot)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSkipNext()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastForward,
+                        contentDescription = stringResource(R.string.action_next),
+                        tint = contentColor,
+                        modifier = Modifier.size(26.dp),
+                    )
                 }
             }
         }

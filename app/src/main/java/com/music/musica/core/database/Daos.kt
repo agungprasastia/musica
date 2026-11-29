@@ -35,8 +35,10 @@ interface SongDao {
     @Query(
         """
         UPDATE songs
-        SET title = :title, artistsJson = :artistsJson, albumName = :albumName,
-            albumBrowseId = :albumBrowseId, durationMs = :durationMs,
+        SET title = :title, artistsJson = :artistsJson,
+            albumName = COALESCE(:albumName, albumName),
+            albumBrowseId = COALESCE(:albumBrowseId, albumBrowseId),
+            durationMs = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END,
             thumbnailUrl = COALESCE(:thumbnailUrl, thumbnailUrl), isExplicit = :isExplicit
         WHERE videoId = :videoId
         """,
@@ -85,6 +87,9 @@ interface PlaylistDao {
     @Query("DELETE FROM playlists WHERE playlistId = :playlistId")
     suspend fun deletePlaylist(playlistId: String)
 
+    @Query("DELETE FROM playlists WHERE isRemoteYtm = 1")
+    suspend fun deleteRemoteYtmPlaylists()
+
     @Query(
         """
         SELECT p.*, COUNT(ps.videoId) AS songCount
@@ -132,9 +137,6 @@ interface PlaylistDao {
 
     @Query("SELECT * FROM playlist_songs ORDER BY playlistId ASC, position ASC")
     suspend fun getAllCrossRefs(): List<PlaylistSongCrossRef>
-
-    @Query("SELECT * FROM playlist_songs WHERE playlistId = :playlistId ORDER BY position ASC")
-    suspend fun getCrossRefsForPlaylist(playlistId: String): List<PlaylistSongCrossRef>
 }
 
 @Dao

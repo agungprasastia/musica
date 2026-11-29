@@ -75,31 +75,42 @@ class DynamicLruCacheEvictor(
     private fun evictCache(cache: Cache, requiredSpace: Long) {
         val limit = maxBytes.coerceAtLeast(0L)
         var maxIterations = 2_048
-        while (maxIterations-- > 0) {
-            val candidate: CacheSpan = synchronized(lock) {
-                if (currentSize + requiredSpace <= limit) return
-                if (leastRecentlyUsed.isNotEmpty()) {
-                    leastRecentlyUsed.first()
-                } else {
-                    val oldestHead = protectedHeads.pollFirst() ?: return
-                    protectedSize = (protectedSize - oldestHead.length).coerceAtLeast(0L)
-                    leastRecentlyUsed.add(oldestHead)
-                    oldestHead
+        val skippedLocked = ArrayList<CacheSpan>()
+        try {
+            while (maxIterations-- > 0) {
+                val candidate: CacheSpan = synchronized(lock) {
+                    if (currentSize + requiredSpace <= limit) return
+                    if (leastRecentlyUsed.isNotEmpty()) {
+                        leastRecentlyUsed.first()
+                    } else {
+                        val oldestHead = protectedHeads.pollFirst() ?: return
+                        protectedSize = (protectedSize - oldestHead.length).coerceAtLeast(0L)
+                        leastRecentlyUsed.add(oldestHead)
+                        oldestHead
+                    }
+                }
+                val sizeBefore = synchronized(lock) { currentSize }
+                cache.removeSpan(candidate)
+                val progressed = synchronized(lock) {
+                    if (currentSize < sizeBefore) {
+                        true
+                    } else {
+                        // Temporarily set aside locked spans for this pass without losing size tracking
+                        if (leastRecentlyUsed.remove(candidate)) {
+                            skippedLocked.add(candidate)
+                        }
+                        false
+                    }
+                }
+                if (!progressed && synchronized(lock) { leastRecentlyUsed.isEmpty() && protectedHeads.isEmpty() }) {
+                    return
                 }
             }
-            val sizeBefore = synchronized(lock) { currentSize }
-            cache.removeSpan(candidate)
-            val progressed = synchronized(lock) {
-                if (currentSize < sizeBefore) {
-                    true
-                } else {
-                    // Guard against zero-progress loops if SimpleCache skipped removing a locked/missing span
-                    leastRecentlyUsed.remove(candidate)
-                    false
+        } finally {
+            if (skippedLocked.isNotEmpty()) {
+                synchronized(lock) {
+                    leastRecentlyUsed.addAll(skippedLocked)
                 }
-            }
-            if (!progressed && synchronized(lock) { leastRecentlyUsed.isEmpty() && protectedHeads.isEmpty() }) {
-                return
             }
         }
     }

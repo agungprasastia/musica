@@ -104,8 +104,6 @@ import com.music.musica.ui.components.glassContentColor
 import com.music.musica.ui.components.lightweightGlass
 import com.music.musica.ui.theme.MusicaAccentRed
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import kotlin.math.roundToInt
 
 sealed interface SettingsModalRequest {
@@ -167,25 +165,123 @@ fun SettingsScreen(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onSetLanguage: (AppLanguage) -> Unit,
-    onOpenModal: ((SettingsModalRequest) -> Unit)? = null,
+    onOpenModal: (SettingsModalRequest) -> Unit,
 ) {
     val searchState = rememberTextFieldState()
     val searchQuery = searchState.text.toString()
-    var localModal by remember { mutableStateOf<SettingsModalRequest?>(null) }
-    val screenHazeState = rememberHazeState()
-    fun openModal(req: SettingsModalRequest) {
-        if (onOpenModal != null) onOpenModal(req) else localModal = req
-    }
+    fun openModal(req: SettingsModalRequest) = onOpenModal(req)
 
-    val q = searchQuery.trim().lowercase()
-    fun matches(vararg keywords: String): Boolean =
-        q.isBlank() || keywords.any { it.contains(q, ignoreCase = true) }
+    val showAccount = matchesSettingsQuery(
+        searchQuery,
+        listOf(
+            stringResource(R.string.settings_section_account),
+            stringResource(R.string.auth_guest_mode),
+            stringResource(R.string.auth_sign_in),
+            stringResource(R.string.auth_sign_out),
+            stringResource(R.string.settings_sync_ytm_history),
+            stringResource(R.string.settings_sync_ytm_history_desc),
+            "account akun sign in sign out keluar masuk google guest tamu login history riwayat sync sinkron privacy privasi",
+        ),
+    )
+    val showPlayback = matchesSettingsQuery(
+        searchQuery,
+        listOf(
+            stringResource(R.string.settings_section_playback),
+            stringResource(R.string.settings_crossfade),
+            stringResource(R.string.settings_skip_silence),
+            stringResource(R.string.settings_skip_silence_desc),
+            stringResource(R.string.settings_autoplay),
+            stringResource(R.string.settings_autoplay_desc),
+            stringResource(R.string.equalizer_title),
+            "playback pemutaran crossfade skip silence lewati hening autoplay putar otomatis equalizer eq bass treble tone balance preset",
+        ),
+    )
+    val showQuality = matchesSettingsQuery(
+        searchQuery,
+        listOf(
+            stringResource(R.string.settings_section_audio_quality),
+            stringResource(R.string.settings_wifi_quality),
+            stringResource(R.string.settings_cellular_quality),
+            "audio quality kualitas audio wifi wi-fi mobile data cellular seluler bitrate kbps streaming",
+        ),
+    )
+    val showAppearance = matchesSettingsQuery(
+        searchQuery,
+        listOf(
+            stringResource(R.string.settings_section_appearance),
+            stringResource(R.string.settings_theme),
+            stringResource(R.string.theme_system),
+            stringResource(R.string.theme_light),
+            stringResource(R.string.theme_dark),
+            stringResource(R.string.settings_player_theme),
+            stringResource(R.string.settings_full_bleed_cover),
+            stringResource(R.string.settings_show_volume),
+            stringResource(R.string.settings_show_remaining),
+            stringResource(R.string.settings_frosted_glass),
+            stringResource(R.string.settings_reduce_animation),
+            stringResource(R.string.settings_hide_top_picks),
+            "appearance tampilan theme tema dark gelap light terang system sistem player backdrop latar blur frosted glass kaca buram cover sampul volume remaining sisa waktu animation animasi mesh top picks pilihan utama home beranda",
+        ),
+    )
+    val showLyrics = matchesSettingsQuery(
+        searchQuery,
+        listOf(
+            stringResource(R.string.settings_section_lyrics),
+            stringResource(R.string.settings_lyrics_prefer_word),
+            stringResource(R.string.settings_blur_lyrics),
+            stringResource(R.string.settings_lyrics_preview),
+            stringResource(R.string.settings_translation_language),
+            LyricsSourceId.entries.joinToString(" ") { it.displayName },
+            "lyrics lirik word kata blur preview pratinjau translate terjemah romanize provider penyedia source sumber",
+        ),
+    )
+    val showStorage = matchesSettingsQuery(
+        searchQuery,
+        listOf(
+            stringResource(R.string.settings_section_storage),
+            stringResource(R.string.downloads_title),
+            stringResource(R.string.settings_download_quality),
+            stringResource(R.string.settings_wifi_only_downloads),
+            stringResource(R.string.settings_cache_limit),
+            stringResource(R.string.settings_clear_audio_cache),
+            stringResource(R.string.settings_clear_image_cache),
+            "storage penyimpanan download unduhan offline cache limit batas clear bersihkan hapus audio image gambar wifi quality kualitas",
+        ),
+    )
+    val showData = matchesSettingsQuery(
+        searchQuery,
+        listOf(
+            stringResource(R.string.settings_section_data),
+            stringResource(R.string.settings_export_backup),
+            stringResource(R.string.settings_export_backup_desc),
+            stringResource(R.string.settings_import_backup),
+            stringResource(R.string.settings_import_backup_desc),
+            "data backup cadangan export ekspor import impor restore pulihkan json",
+        ),
+    )
+    val showLanguage = matchesSettingsQuery(
+        searchQuery,
+        listOf(
+            stringResource(R.string.settings_section_language),
+            stringResource(R.string.settings_app_language),
+            stringResource(R.string.language_english),
+            "app language bahasa aplikasi english inggris indonesia sistem system",
+        ),
+    )
+    val showAbout = matchesSettingsQuery(
+        searchQuery,
+        listOf(
+            stringResource(R.string.settings_section_about),
+            stringResource(R.string.app_name),
+            "about tentang version versi musica",
+        ),
+    )
+    val hasAnySection = showAccount || showPlayback || showQuality || showAppearance ||
+        showLyrics || showStorage || showData || showLanguage || showAbout
 
-    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .hazeSource(screenHazeState)
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding(),
     ) {
@@ -263,7 +359,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             // 1. Account
-            if (matches("account", "akun", "sign in", "masuk", "google", "guest", "tamu", "login", "history", "riwayat", "sync", "sinkron", "privacy", "privasi")) {
+            if (showAccount) {
                 item(key = "sec_account") {
                     SettingsGroup(title = stringResource(R.string.settings_section_account)) {
                         SettingsValueRow(
@@ -292,7 +388,7 @@ fun SettingsScreen(
             }
 
             // 2. Playback
-            if (matches("playback", "pemutaran", "crossfade", "silence", "hening", "autoplay", "equalizer", "eq", "bass", "treble", "tone", "balance")) {
+            if (showPlayback) {
                 item(key = "sec_playback") {
                     SettingsGroup(title = stringResource(R.string.settings_section_playback)) {
                         var draftCrossfade by remember(settings.crossfadeSeconds) {
@@ -378,7 +474,7 @@ fun SettingsScreen(
             }
 
             // 3. Audio Quality with live IN USE badge
-            if (matches("quality", "kualitas", "audio", "wifi", "wi-fi", "cellular", "seluler", "bitrate", "kbps")) {
+            if (showQuality) {
                 item(key = "sec_quality") {
                     SettingsGroup(title = stringResource(R.string.settings_section_audio_quality)) {
                         SettingsValueRow(
@@ -405,7 +501,7 @@ fun SettingsScreen(
             }
 
             // 4. Appearance & Player Craft (inline PillSegmentedControls!)
-            if (matches("appearance", "tampilan", "theme", "tema", "dark", "light", "blur", "glass", "cover", "sampul", "volume", "remaining", "waktu", "animation", "animasi", "mesh", "top picks", "pilihan utama", "home", "beranda")) {
+            if (showAppearance) {
                 item(key = "sec_appearance") {
                     SettingsGroup(title = stringResource(R.string.settings_section_appearance)) {
                         SettingsSegmentedRow(
@@ -484,7 +580,7 @@ fun SettingsScreen(
             }
 
             // 5. Lyrics
-            if (matches("lyrics", "lirik", "betterlyrics", "lrclib", "blur", "preview", "pratinjau", "word", "kata", "translate", "terjemah", "bahasa", "language", "provider", "penyedia", "genius", "musixmatch", "kugou", "simpmusic", "paxsenix")) {
+            if (showLyrics) {
                 item(key = "sec_lyrics") {
                     SettingsGroup(title = stringResource(R.string.settings_section_lyrics)) {
                         SettingsSwitchRow(
@@ -570,7 +666,7 @@ fun SettingsScreen(
             }
 
             // 6. Storage & Downloads
-            if (matches("storage", "penyimpanan", "download", "unduhan", "cache", "limit", "batas", "wifi", "wi-fi", "quality", "kualitas")) {
+            if (showStorage) {
                 item(key = "sec_storage") {
                     SettingsGroup(title = stringResource(R.string.settings_section_storage)) {
                         SettingsValueRow(
@@ -676,7 +772,7 @@ fun SettingsScreen(
             }
 
             // 7. Your Data (Local JSON Export/Import Backup)
-            if (matches("data", "backup", "cadangan", "export", "ekspor", "import", "impor", "json")) {
+            if (showData) {
                 item(key = "sec_data") {
                     SettingsGroup(title = stringResource(R.string.settings_section_data)) {
                         SettingsValueRow(
@@ -701,7 +797,7 @@ fun SettingsScreen(
             }
 
             // 8. Language (inline PillSegmentedControl!)
-            if (matches("language", "bahasa", "english", "indonesia")) {
+            if (showLanguage) {
                 item(key = "sec_language") {
                     SettingsGroup(title = stringResource(R.string.settings_section_language)) {
                         SettingsSegmentedRow(
@@ -720,7 +816,7 @@ fun SettingsScreen(
             }
 
             // 9. About
-            if (matches("about", "tentang", "version", "versi", "musica")) {
+            if (showAbout) {
                 item(key = "sec_about") {
                     SettingsGroup(title = stringResource(R.string.settings_section_about)) {
                         Column(modifier = Modifier.padding(16.dp)) {
@@ -743,6 +839,23 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            if (!hasAnySection) {
+                item(key = "sec_search_empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_search_empty),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
         Box(
             modifier = Modifier
@@ -760,20 +873,13 @@ fun SettingsScreen(
         )
         }
     }
+}
 
-    localModal?.let { modal ->
-        SettingsModalOverlay(
-            request = modal,
-            settings = settings,
-            hazeState = screenHazeState,
-            onSignOut = onSignOut,
-            onSetWifiQuality = onSetWifiQuality,
-            onSetCellularQuality = onSetCellularQuality,
-            onSetTranslationLanguage = onSetTranslationLanguage,
-            onDismiss = { localModal = null },
-        )
-    }
-    }
+internal fun matchesSettingsQuery(query: String, searchableTexts: List<String>): Boolean {
+    val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (tokens.isEmpty()) return true
+    val haystack = searchableTexts.joinToString(" ").lowercase()
+    return tokens.all { token -> haystack.contains(token) }
 }
 
 @Composable

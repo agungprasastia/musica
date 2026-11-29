@@ -133,7 +133,10 @@ class QueueManager(
     fun removeAt(index: Int) {
         if (index !in _queue.indices) return
         val removed = _queue.removeAt(index)
-        unshuffledOrder = unshuffledOrder.filterNot { it.videoId == removed.videoId }
+        val rmIdx = unshuffledOrder.indexOfLast { it.videoId == removed.videoId }
+        if (rmIdx >= 0) {
+            unshuffledOrder = unshuffledOrder.toMutableList().apply { removeAt(rmIdx) }
+        }
         currentIndex = when {
             _queue.isEmpty() -> -1
             index < currentIndex -> currentIndex - 1
@@ -156,10 +159,6 @@ class QueueManager(
                 _queue.indexOfFirst { it.videoId == s.videoId }.takeIf { it >= 0 }
             } ?: 0
         }
-    }
-
-    fun setRepeatMode(mode: RepeatMode) {
-        repeatMode = mode
     }
 
     fun cycleRepeatMode(): RepeatMode {

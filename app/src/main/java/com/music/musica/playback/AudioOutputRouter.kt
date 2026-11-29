@@ -81,8 +81,9 @@ object AudioOutputRouter {
         "pixel buds", "galaxy buds", "linkbuds", "soundcore liberty", "nothing ear",
         "jabra elite", "beats fit", "beats studio buds", "powerbeats", "tozo", "encobuds", "enco ",
     )
-    private val CAR_TOKENS = listOf(
-        "car", "auto", "sync", "uconnect", "carplay", "mbux", "idrive", "mychevy",
+    private val CAR_WORD_TOKENS = setOf("car", "auto", "sync")
+    private val CAR_SUBSTRING_TOKENS = listOf(
+        "uconnect", "carplay", "mbux", "idrive", "mychevy",
         "toyota", "honda", "mazda", "hyundai", "kia", "ford", "subaru", "bmw", "audi", "tesla", "nissan",
     )
     private val SPEAKER_TOKENS = listOf(
@@ -251,8 +252,11 @@ object AudioOutputRouter {
     private fun inferBluetoothKind(name: String): AudioOutputKind {
         val lower = name.lowercase()
         if (lower.isBlank()) return AudioOutputKind.HEADPHONES
-        if (CAR_TOKENS.any { lower.contains(it) }) return AudioOutputKind.CAR
         if (BUDS_TOKENS.any { lower.contains(it) }) return AudioOutputKind.BUDS
+        val words = lower.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+        if (CAR_SUBSTRING_TOKENS.any { lower.contains(it) } || words.any { it in CAR_WORD_TOKENS }) {
+            return AudioOutputKind.CAR
+        }
         if (SPEAKER_TOKENS.any { lower.contains(it) }) return AudioOutputKind.SPEAKER
         return AudioOutputKind.HEADPHONES
     }

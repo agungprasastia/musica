@@ -82,6 +82,9 @@ fun DownloadsScreen(
     val completedSongs = remember(downloads) {
         downloads.filter { it.state == DownloadState.COMPLETED }.map { it.song }
     }
+    val completedIndexById = remember(completedSongs) {
+        completedSongs.withIndex().associate { it.value.videoId to it.index }
+    }
     val waitingForWifi = wifiOnlyDownloads && networkType != NetworkType.WIFI
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val singlesTitle = stringResource(R.string.downloads_singles_collection)
@@ -189,7 +192,7 @@ fun DownloadsScreen(
                         contentPadding = PaddingValues(top = 6.dp, bottom = bottomPadding + 22.dp),
                     ) {
                         itemsIndexed(downloads, key = { _, d -> d.song.videoId }) { _, item ->
-                            val completedIndex = completedSongs.indexOfFirst { it.videoId == item.song.videoId }
+                            val completedIndex = completedIndexById[item.song.videoId] ?: -1
                             val isActive = item.state == DownloadState.QUEUED || item.state == DownloadState.DOWNLOADING
                             Row(
                                 modifier = Modifier

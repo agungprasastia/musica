@@ -83,6 +83,7 @@ fun HomeScreen(
     profile: AccountProfile?,
     isSignedIn: Boolean,
     activeVideoId: String?,
+    isPlaying: Boolean = false,
     downloadedIds: Set<String>,
     isRefreshing: Boolean,
     hazeState: HazeState,
@@ -244,6 +245,7 @@ fun HomeScreen(
                             PagedTrackCarousel(
                                 tracks = recentlyPlayed.take(16),
                                 activeVideoId = activeVideoId,
+                                isPlaying = isPlaying,
                                 downloadedIds = downloadedIds,
                                 onTrackClick = { song, _ -> onItemClick(ShelfItem.Track(song)) },
                                 onSongMore = onSongMore,
@@ -287,6 +289,7 @@ fun HomeScreen(
                                 ShelfSection(
                                     shelf = shelf,
                                     activeVideoId = activeVideoId,
+                                    isPlaying = isPlaying,
                                     downloadedIds = downloadedIds,
                                     onItemClick = onItemClick,
                                     onSongMore = onSongMore,

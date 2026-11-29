@@ -205,6 +205,7 @@ data class DetailPage(
     val subscriberCountText: String? = null,
     val radioTarget: WatchTarget? = null,
     val shuffleTarget: WatchTarget? = null,
+    val isOwnedPlaylist: Boolean = false,
 )
 
 enum class SearchFilter(val innertubeParams: String?) {

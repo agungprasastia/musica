@@ -62,21 +62,24 @@ import com.music.musica.playback.PlayerController
 import com.music.musica.playback.SleepTimerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import java.util.Locale
 
-@OptIn(UnstableApi::class)
+@OptIn(UnstableApi::class, ExperimentalCoroutinesApi::class)
 class AppContainer(context: Context) {
 
     val appContext: Context = context.applicationContext
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val historyScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     val settingsStore: SettingsStore = SettingsStore(appContext)
     val loadedSettings: StateFlow<UserSettings?> = settingsStore.settings.stateIn(
@@ -84,11 +87,13 @@ class AppContainer(context: Context) {
         started = SharingStarted.Eagerly,
         initialValue = null,
     )
-    val settingsState: StateFlow<UserSettings> = settingsStore.settings.stateIn(
-        scope = appScope,
-        started = SharingStarted.Eagerly,
-        initialValue = UserSettings(),
-    )
+    val settingsState: StateFlow<UserSettings> = loadedSettings
+        .map { it ?: UserSettings() }
+        .stateIn(
+            scope = appScope,
+            started = SharingStarted.Eagerly,
+            initialValue = UserSettings(),
+        )
 
     val authStore: KeystoreAuthStore = KeystoreAuthStore(appContext)
     val networkMonitor: NetworkMonitor = NetworkMonitor(appContext)
@@ -255,13 +260,13 @@ class AppContainer(context: Context) {
     )
 
     fun onTrackSessionStarted(sessionToken: Long, song: Song) {
-        appScope.launch {
+        historyScope.launch {
             runCatching { playHistorySessionTracker.onSessionStarted(sessionToken, song) }
         }
     }
 
     fun onTrackSessionProgress(sessionToken: Long, song: Song, listenedMs: Long, finalize: Boolean) {
-        appScope.launch {
+        historyScope.launch {
             runCatching {
                 playHistorySessionTracker.onSessionProgress(
                     sessionToken = sessionToken,
@@ -274,7 +279,7 @@ class AppContainer(context: Context) {
     }
 
     fun onTrackPlayed(song: Song, listenedMs: Long) {
-        appScope.launch {
+        historyScope.launch {
             runCatching { libraryRepository.recordPlay(song, listenedMs) }
         }
     }
@@ -287,18 +292,12 @@ class AppContainer(context: Context) {
             }
         }
         appScope.launch {
-            settingsStore.settings
-                .map { it.audioCacheLimitMb }
+            loadedSettings
+                .filterNotNull()
+                .map { it.audioCacheLimitMb to it.wifiOnlyDownloads }
                 .distinctUntilChanged()
-                .collect { limitMb ->
+                .collect { (limitMb, wifiOnly) ->
                     audioCacheProvider.updateStreamCacheLimitMb(limitMb)
-                }
-        }
-        appScope.launch {
-            settingsStore.settings
-                .map { it.wifiOnlyDownloads }
-                .distinctUntilChanged()
-                .collect { wifiOnly ->
                     downloadRepository.applyWifiOnlyRequirement(wifiOnly)
                 }
         }

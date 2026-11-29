@@ -19,6 +19,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -85,6 +86,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -127,6 +129,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -190,7 +193,7 @@ private class HandoverRun(
 fun SyncedLyricsPanel(
     song: Song?,
     lyricsState: UiState<LyricsResult?>,
-    progress: PlaybackProgress,
+    progressProvider: () -> PlaybackProgress,
     isPlaying: Boolean,
     playbackSpeed: Float,
     reduceAnimation: Boolean,
@@ -253,9 +256,7 @@ fun SyncedLyricsPanel(
 
     val lyricClock = rememberLyricClock(
         trackKey = song?.videoId,
-        positionMs = progress.positionMs,
-        sampledAtNanos = progress.sampledAtNanos,
-        seekGeneration = progress.seekGeneration,
+        progressProvider = progressProvider,
         offsetMs = lyricsData?.offsetMs ?: 0L,
         isPlaying = isPlaying,
         playbackSpeed = playbackSpeed,
@@ -296,10 +297,17 @@ fun SyncedLyricsPanel(
         }
     }
 
-    val lyricsHazeState = rememberHazeState()
+    val needsLocalHaze = onRequestOpenProviderSheet == null ||
+        onRequestOpenOffsetSheet == null ||
+        onRequestOpenShareSheet == null
+    val lyricsHazeState = if (needsLocalHaze) rememberHazeState() else null
 
     Box(modifier = modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxSize().hazeSource(lyricsHazeState)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (lyricsHazeState != null) Modifier.hazeSource(lyricsHazeState) else Modifier),
+        ) {
             when (lyricsState) {
                 is UiState.Loading -> {
                     LyricsSkeleton(reduceAnimation = reduceAnimation)
@@ -403,26 +411,27 @@ fun SyncedLyricsPanel(
                                     handoverRun.deltaPx = delta
                                     handoverRun.durationMs = durMs
                                     handoverProgress.snapTo(0f)
-                                    listState.animateScrollBy(
-                                        value = delta,
-                                        animationSpec = tween(durationMillis = durMs.toInt(), easing = LYRIC_EASING),
-                                    )
-                                    handoverProgress.snapTo(1f)
+                                    val staggerJob = launch {
+                                        handoverProgress.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = tween(
+                                                durationMillis = durMs.toInt().coerceAtLeast(250),
+                                                easing = LinearEasing,
+                                            ),
+                                        )
+                                    }
+                                    try {
+                                        listState.animateScrollBy(
+                                            value = delta,
+                                            animationSpec = tween(durationMillis = durMs.toInt(), easing = LYRIC_EASING),
+                                        )
+                                    } finally {
+                                        staggerJob.cancel()
+                                        handoverProgress.snapTo(1f)
+                                    }
                                 }
                             } else {
                                 listState.animateScrollToItem(focusLine, scrollOffset = -anchorOffsetPx)
-                            }
-                        }
-
-                        LaunchedEffect(handoverRun.focusIndex, handoverRun.deltaPx) {
-                            if (!reduceAnimation && handoverProgress.value < 1f) {
-                                handoverProgress.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = tween(
-                                        durationMillis = handoverRun.durationMs.toInt().coerceAtLeast(250),
-                                        easing = LinearEasing,
-                                    ),
-                                )
                             }
                         }
 
@@ -530,7 +539,7 @@ fun SyncedLyricsPanel(
                                             }
                                             val particleSeed = remember(index, line.text) { (index * 31 + line.text.hashCode()) }
                                             val showParticles = !reduceAnimation &&
-                                                particleProgress.value < 0.99f &&
+                                                renderedSubLines != null &&
                                                 ((isSynced && distance <= 1) || (!isSynced && index < 4))
 
                                             ProLyricLineRow(
@@ -569,7 +578,7 @@ fun SyncedLyricsPanel(
                                                             if (selectedLineIndices.isEmpty()) setPicking(false)
                                                         } else {
                                                             val nextSet = selectedLineIndices + index
-                                                            if (LyricsShareCardRenderer.charCountOf(lines, nextSet) > LyricsShareCardRenderer.SHARE_CHAR_BUDGET) {
+                                                            if (LyricsShareCardRenderer.charCountOf(lines, nextSet, renderedSubLines) > LyricsShareCardRenderer.SHARE_CHAR_BUDGET) {
                                                                 Toast.makeText(context, cardFullToast, Toast.LENGTH_SHORT).show()
                                                             } else {
                                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -861,6 +870,13 @@ private fun ProLyricLineRow(
         }
     }
 
+    val subVisible by remember(subLine, subRevealProvider) {
+        derivedStateOf { subLine != null && subRevealProvider() > 0.001f }
+    }
+    val backingVisible by remember(bgVocal, backingAnim) {
+        derivedStateOf { bgVocal != null && backingAnim.value > 0.001f }
+    }
+
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Column(
             modifier = Modifier
@@ -884,11 +900,21 @@ private fun ProLyricLineRow(
                         Modifier
                     },
                 )
-                .combinedClickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = onClick,
-                    onLongClick = onLongPress,
+                .then(
+                    if (isSynced || picking) {
+                        Modifier.combinedClickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = onClick,
+                            onLongClick = onLongPress,
+                        )
+                    } else {
+                        // On unsynced non-picking lyrics, handle only long-press so plain taps
+                        // propagate to NowPlayingSheet and reveal the hidden lower deck.
+                        Modifier.pointerInput(onLongPress) {
+                            detectTapGestures(onLongPress = { onLongPress() })
+                        }
+                    },
                 ),
             horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
         ) {
@@ -912,91 +938,85 @@ private fun ProLyricLineRow(
             )
 
             // Translated / Romanized sub-line directly beneath the lead line
-            if (subLine != null) {
-                val subRevealVal = subRevealProvider()
-                if (subRevealVal > 0.001f) {
-                    val subRtl = remember(subLine.text) { isRtlScript(subLine.text) }
-                    val subAlign = when {
-                        hasDuet && alignEnd -> TextAlign.Right
-                        hasDuet -> TextAlign.Left
-                        subRtl -> TextAlign.Right
-                        else -> TextAlign.Left
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .revealAccordion(subRevealVal, alignEnd = alignEnd),
-                    ) {
-                        SweptLyricLine(
-                            line = subLine,
-                            clock = clock,
-                            isSynced = isSynced,
-                            isActive = isActive,
-                            fontSize = 20.sp,
-                            lineHeight = 25.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = subAlign,
-                            baseColor = Color.White.copy(alpha = 0.85f),
-                            unsungAlpha = 0.48f,
-                            enableWordLift = false,
-                            enableGrowingWave = false,
-                            enableBloom = false,
-                            roomPadding = 4.dp,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+            if (subLine != null && subVisible) {
+                val subRtl = remember(subLine.text) { isRtlScript(subLine.text) }
+                val subAlign = when {
+                    hasDuet && alignEnd -> TextAlign.Right
+                    hasDuet -> TextAlign.Left
+                    subRtl -> TextAlign.Right
+                    else -> TextAlign.Left
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .revealAccordion(subRevealProvider, alignEnd = alignEnd),
+                ) {
+                    SweptLyricLine(
+                        line = subLine,
+                        clock = clock,
+                        isSynced = isSynced,
+                        isActive = isActive,
+                        fontSize = 20.sp,
+                        lineHeight = 25.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = subAlign,
+                        baseColor = Color.White.copy(alpha = 0.85f),
+                        unsungAlpha = 0.48f,
+                        enableWordLift = false,
+                        enableGrowingWave = false,
+                        enableBloom = false,
+                        roomPadding = 4.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
 
             // Dynamic accordion background vocal (`x-bg` or trailing `(...)`)
-            if (bgVocal != null) {
-                val open = backingAnim.value
-                if (open > 0.001f) {
-                    val cleanBg = remember(bgVocal) { bgVocal.withoutOuterParentheses() }
-                    val bgSub = subLine?.background?.takeIf { !it.text.equals(cleanBg.text, ignoreCase = true) }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .revealAccordion(open, alignEnd = alignEnd),
-                        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
-                    ) {
-                        SweptLyricLine(
-                            line = cleanBg,
-                            clock = clock,
-                            isSynced = isSynced,
-                            isActive = isActive || backingOpen,
-                            fontSize = 23.sp,
-                            lineHeight = 29.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = physicalAlign,
-                            baseColor = Color.White.copy(alpha = 0.72f),
-                            unsungAlpha = 0.45f,
-                            enableWordLift = false,
-                            enableGrowingWave = false,
-                            enableBloom = false,
-                            roomPadding = 4.dp,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (bgSub != null && subRevealProvider() > 0.001f) {
-                            Box(modifier = Modifier.revealAccordion(subRevealProvider(), alignEnd = alignEnd)) {
-                                SweptLyricLine(
-                                    line = bgSub,
-                                    clock = clock,
-                                    isSynced = isSynced,
-                                    isActive = isActive || backingOpen,
-                                    fontSize = 16.sp,
-                                    lineHeight = 21.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = physicalAlign,
-                                    baseColor = Color.White.copy(alpha = 0.62f),
-                                    unsungAlpha = 0.48f,
-                                    enableWordLift = false,
-                                    enableGrowingWave = false,
-                                    enableBloom = false,
-                                    roomPadding = 2.dp,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
+            if (bgVocal != null && backingVisible) {
+                val cleanBg = remember(bgVocal) { bgVocal.withoutOuterParentheses() }
+                val bgSub = subLine?.background?.takeIf { !it.text.equals(cleanBg.text, ignoreCase = true) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .revealAccordion({ backingAnim.value }, alignEnd = alignEnd),
+                    horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
+                ) {
+                    SweptLyricLine(
+                        line = cleanBg,
+                        clock = clock,
+                        isSynced = isSynced,
+                        isActive = isActive || backingOpen,
+                        fontSize = 23.sp,
+                        lineHeight = 29.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = physicalAlign,
+                        baseColor = Color.White.copy(alpha = 0.72f),
+                        unsungAlpha = 0.45f,
+                        enableWordLift = false,
+                        enableGrowingWave = false,
+                        enableBloom = false,
+                        roomPadding = 4.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (bgSub != null && subVisible) {
+                        Box(modifier = Modifier.revealAccordion(subRevealProvider, alignEnd = alignEnd)) {
+                            SweptLyricLine(
+                                line = bgSub,
+                                clock = clock,
+                                isSynced = isSynced,
+                                isActive = isActive || backingOpen,
+                                fontSize = 16.sp,
+                                lineHeight = 21.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = physicalAlign,
+                                baseColor = Color.White.copy(alpha = 0.62f),
+                                unsungAlpha = 0.48f,
+                                enableWordLift = false,
+                                enableGrowingWave = false,
+                                enableBloom = false,
+                                roomPadding = 2.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                 }
@@ -1082,6 +1102,8 @@ internal fun SweptLyricLine(
 
     var layoutResult by remember(line.text, fontSize) { mutableStateOf<TextLayoutResult?>(null) }
     val growthScratch = remember { CharGrowth() }
+    val growingByWord = remember(line) { line.growingWords.associateBy { it.wordIndex } }
+    val activeSlicesScratch = remember { ArrayList<Pair<Int, Rect>>(8) }
 
     Box(modifier = modifier.padding(horizontal = roomPadding, vertical = roomPadding / 2)) {
         // 1. Dim base text with word lift / held-word growth
@@ -1106,6 +1128,8 @@ internal fun SweptLyricLine(
                             nowMs = now,
                             enableLift = enableWordLift,
                             enableGrow = enableGrowingWave,
+                            growingByWord = growingByWord,
+                            activeSlices = activeSlicesScratch,
                             scratch = growthScratch,
                             drawContent = { drawContent() },
                         )
@@ -1113,7 +1137,7 @@ internal fun SweptLyricLine(
                 },
         )
 
-        // 2. Bloom glow layer strictly clipped & masked onto active GrowingWord characters (API 31+)
+        // 2. Bloom glow layer strictly clipped onto active GrowingWord bounding boxes (1 pass per word, API 31+)
         if (glowAlpha > 0.01f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Text(
                 text = line.text,
@@ -1124,44 +1148,30 @@ internal fun SweptLyricLine(
                 modifier = Modifier
                     .fillMaxWidth()
                     .blur(GLOW_RADIUS, BlurredEdgeTreatment.Unbounded)
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                     .drawWithContent {
                         val layout = layoutResult ?: return@drawWithContent
                         val now = clock.longValue
-                        var anyBloom = false
-                        for (gw in line.growingWords) {
-                            if (now in gw.startMs..gw.restsAtMs) {
-                                anyBloom = true
-                                break
-                            }
-                        }
-                        if (!anyBloom) return@drawWithContent
-                        drawContent()
-                        // Keep glow ONLY over growing word letters proportional to growth.bloom
                         val pad = GLOW_ROOM.toPx()
-                        drawRect(
-                            color = Color.Transparent,
-                            topLeft = Offset(-pad, -pad),
-                            size = Size(size.width + pad * 2f, size.height + pad * 2f),
-                            blendMode = BlendMode.DstIn,
-                        )
-                        // Re-draw per-character bloom masks cleanly
                         for (gw in line.growingWords) {
                             if (now !in gw.startMs..gw.restsAtMs) continue
-                            for (cIdx in 0..(gw.textRange.last - gw.textRange.first)) {
+                            var maxBloom = 0f
+                            val charCount = (gw.textRange.last - gw.textRange.first).coerceAtLeast(0)
+                            for (cIdx in 0..charCount) {
                                 gw.sampleInto(cIdx, now, growthScratch)
-                                val b = growthScratch.bloom
-                                if (b <= 0.01f) continue
-                                val textIdx = (gw.textRange.first + cIdx).coerceIn(0, line.text.lastIndex)
-                                val box = runCatching { layout.getBoundingBox(textIdx) }.getOrNull() ?: continue
-                                clipRect(
-                                    left = box.left - pad,
-                                    top = box.top - pad,
-                                    right = box.right + pad,
-                                    bottom = box.bottom + pad,
-                                ) {
-                                    this@drawWithContent.drawContent()
-                                }
+                                if (growthScratch.bloom > maxBloom) maxBloom = growthScratch.bloom
+                            }
+                            if (maxBloom <= 0.01f) continue
+                            val firstIdx = gw.textRange.first.coerceIn(0, line.text.lastIndex)
+                            val lastIdx = gw.textRange.last.coerceIn(firstIdx, line.text.lastIndex)
+                            val firstBox = runCatching { layout.getBoundingBox(firstIdx) }.getOrNull() ?: continue
+                            val lastBox = runCatching { layout.getBoundingBox(lastIdx) }.getOrNull() ?: continue
+                            clipRect(
+                                left = minOf(firstBox.left, lastBox.left) - pad,
+                                top = minOf(firstBox.top, lastBox.top) - pad,
+                                right = maxOf(firstBox.right, lastBox.right) + pad,
+                                bottom = maxOf(firstBox.bottom, lastBox.bottom) + pad,
+                            ) {
+                                this@drawWithContent.drawContent()
                             }
                         }
                     },
@@ -1199,6 +1209,8 @@ internal fun SweptLyricLine(
                             nowMs = now,
                             enableLift = enableWordLift,
                             enableGrow = enableGrowingWave,
+                            growingByWord = growingByWord,
+                            activeSlices = activeSlicesScratch,
                             scratch = growthScratch,
                             drawContent = { drawContent() },
                         )
@@ -1330,6 +1342,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLiftedAndGrown(
     nowMs: Long,
     enableLift: Boolean,
     enableGrow: Boolean,
+    growingByWord: Map<Int, GrowingWord>,
+    activeSlices: ArrayList<Pair<Int, Rect>>,
     scratch: CharGrowth,
     drawContent: () -> Unit,
 ) {
@@ -1341,7 +1355,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLiftedAndGrown(
         return
     }
 
-    val growingByWord = line.growingWords.associateBy { it.wordIndex }
     var anyActiveTransform = false
     for (i in wordSpans.indices) {
         if (enableLift && line.wordLift(i, nowMs) > 0.005f) {
@@ -1370,8 +1383,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLiftedAndGrown(
         val vLeft = layout.getLineLeft(visualLine)
         val vRight = layout.getLineRight(visualLine)
 
-        // Collect lifted/grown word indices touching this visual line
-        val activeSlices = mutableListOf<Pair<Int, Rect>>()
+        // Collect lifted/grown word indices touching this visual line into reusable scratch list
+        activeSlices.clear()
         for (wIdx in wordSpans.indices) {
             val span = wordSpans[wIdx]
             if (span.last < vStart || span.first >= vEnd) continue
@@ -1386,7 +1399,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLiftedAndGrown(
             val bEnd = runCatching { layout.getBoundingBox(eChar) }.getOrNull() ?: continue
             val left = minOf(bStart.left, bEnd.left)
             val right = maxOf(bStart.right, bEnd.right)
-            activeSlices += wIdx to Rect(left, vTop, right, vBottom)
+            activeSlices.add(wIdx to Rect(left, vTop, right, vBottom))
         }
 
         if (activeSlices.isEmpty()) {
@@ -1397,9 +1410,11 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLiftedAndGrown(
         }
 
         // Draw flat gaps between active slices
-        val sortedSlices = activeSlices.sortedBy { it.second.left }
+        if (activeSlices.size > 1) {
+            activeSlices.sortBy { it.second.left }
+        }
         var cursorX = vLeft - 2f
-        for ((_, rect) in sortedSlices) {
+        for ((_, rect) in activeSlices) {
             if (rect.left > cursorX + 0.5f) {
                 clipRect(left = cursorX, top = vTop - 2f, right = rect.left, bottom = vBottom + 2f) {
                     drawContent()
@@ -1414,7 +1429,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLiftedAndGrown(
         }
 
         // Draw active lifted / grown words
-        for ((wIdx, rect) in sortedSlices) {
+        for ((wIdx, rect) in activeSlices) {
             val gw = if (enableGrow) growingByWord[wIdx] else null
             val lift = if (enableLift) line.wordLift(wIdx, nowMs) else 0f
             if (gw != null && nowMs in gw.startMs..gw.restsAtMs) {
@@ -1581,30 +1596,37 @@ private fun LyricsCircleToggleButton(
 ) {
     Box(
         modifier = Modifier
-            .size(38.dp)
-            .then(
-                if (active) {
-                    Modifier.clip(CircleShape).background(Color.White)
-                } else {
-                    Modifier.lightweightGlass(CircleShape, onDarkBackdrop = true)
-                },
-            )
+            .size(44.dp)
+            .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        if (loading) {
-            CircularProgressIndicator(
-                color = if (active) Color.Black else Color.White,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(16.dp),
-            )
-        } else {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = if (active) Color.Black else Color.White.copy(alpha = 0.88f),
-                modifier = Modifier.size(19.dp),
-            )
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .then(
+                    if (active) {
+                        Modifier.clip(CircleShape).background(Color.White)
+                    } else {
+                        Modifier.lightweightGlass(CircleShape, onDarkBackdrop = true)
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (loading) {
+                CircularProgressIndicator(
+                    color = if (active) Color.Black else Color.White,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = if (active) Color.Black else Color.White.copy(alpha = 0.88f),
+                    modifier = Modifier.size(19.dp),
+                )
+            }
         }
     }
 }
@@ -1891,16 +1913,16 @@ fun LyricsProviderSheet(
     }
 }
 
-private fun Modifier.revealAccordion(progress: Float, alignEnd: Boolean): Modifier = this
+private fun Modifier.revealAccordion(progressProvider: () -> Float, alignEnd: Boolean): Modifier = this
     .layout { measurable, constraints ->
         val p = measurable.measure(constraints)
-        val h = (p.height * progress.coerceIn(0f, 1f)).roundToInt()
+        val h = (p.height * progressProvider().coerceIn(0f, 1f)).roundToInt()
         layout(p.width, h) {
             p.place(0, 0)
         }
     }
     .graphicsLayer {
-        val c = progress.coerceIn(0f, 1f)
+        val c = progressProvider().coerceIn(0f, 1f)
         alpha = (c * 1.6f).coerceAtMost(1f)
         val sc = 0.94f + 0.06f * c
         scaleX = sc

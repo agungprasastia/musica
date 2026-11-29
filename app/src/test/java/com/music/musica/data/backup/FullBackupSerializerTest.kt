@@ -97,6 +97,16 @@ class FullBackupSerializerTest {
         assertTrue(settings.skipSilence)
     }
 
+    @Test
+    fun parsesV1SettingsContainingOnlyEqualizerKeys() {
+        val eqOnlyJson = """{"equalizerEnabled":true,"equalizerMode":"MANUAL","equalizerBalance":0.25}"""
+        val parsed = FullBackupSerializer.parse(eqOnlyJson)
+        assertTrue(parsed is ParsedBackup.SettingsOnlyV1)
+        val settings = (parsed as ParsedBackup.SettingsOnlyV1).settings
+        assertTrue(settings.equalizerEnabled)
+        assertEquals(0.25f, settings.equalizerBalance, 0.001f)
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsEmptyObjectJsonAsBackup() {
         FullBackupSerializer.parse("{}")

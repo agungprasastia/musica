@@ -7,8 +7,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import com.music.musica.data.lyrics.smoothstep
+import com.music.musica.playback.PlaybackProgress
 import kotlin.math.abs
 
 /**
@@ -53,6 +55,7 @@ class LyricClock(
     private var glideStartNanos: Long = 0L
     private var glideOffsetMs: Double = 0.0
     private var gliding: Boolean = false
+    private var lastSpeedHint: Float = 1.0f
 
     val currentMs: Long get() = displayedMs.toLong().coerceAtLeast(0L)
 
@@ -66,6 +69,7 @@ class LyricClock(
     ): Long {
         val reported = reportedMs.coerceAtLeast(0L).toDouble()
         val sameDiscontinuity = initialized && discontinuity == lastDiscontinuity
+        val clampedSpeedHint = playbackSpeedHint.coerceIn(MIN_RATE.toFloat(), MAX_RATE.toFloat())
 
         if (!initialized) {
             initialized = true
@@ -75,7 +79,8 @@ class LyricClock(
             lastFrameNanos = sampledAtNanos
             playing = isPlaying
             lastDiscontinuity = discontinuity
-            rate = playbackSpeedHint.toDouble().coerceIn(MIN_RATE, MAX_RATE)
+            lastSpeedHint = clampedSpeedHint
+            rate = clampedSpeedHint.toDouble()
             resetHistory(reported, sampledAtNanos)
             return currentMs
         }
@@ -84,15 +89,27 @@ class LyricClock(
             // Announced discontinuity (seek, track change, or lyrics offset adjustment)
             lastDiscontinuity = discontinuity
             playing = isPlaying
-            rate = playbackSpeedHint.toDouble().coerceIn(MIN_RATE, MAX_RATE)
+            lastSpeedHint = clampedSpeedHint
+            rate = clampedSpeedHint.toDouble()
             rateSettled = false
             rejections = 0
             suspectMs = Double.NaN
             anchorMs = reported
             anchorNanos = sampledAtNanos
             resetHistory(reported, sampledAtNanos)
-            jumpTo(reported, sampledAtNanos, allowGlide = active)
+            jumpTo(reported, sampledAtNanos, allowGlide = active && isPlaying)
             return currentMs
+        }
+
+        if (abs(clampedSpeedHint - lastSpeedHint) > 0.01f) {
+            lastSpeedHint = clampedSpeedHint
+            rate = clampedSpeedHint.toDouble()
+            rateSettled = false
+            rejections = 0
+            suspectMs = Double.NaN
+            anchorMs = reported
+            anchorNanos = sampledAtNanos
+            resetHistory(reported, sampledAtNanos)
         }
 
         val wasPlaying = playing
@@ -286,36 +303,38 @@ class LyricClock(
 
 /**
  * Returns a [MutableLongState] holding the smoothly steered effective lyrics position
- * (`playerPositionMs + offsetMs`). Read ONLY inside draw lambdas or `derivedStateOf` so outer
- * composables never recompose at 60fps.
+ * (`playerPositionMs + offsetMs`). Reads [progressProvider] inside `snapshotFlow` so outer
+ * composables never recompose on 250ms player ticks or 60fps frames.
  */
 @Composable
 fun rememberLyricClock(
     trackKey: Any?,
-    positionMs: Long,
-    sampledAtNanos: Long,
-    seekGeneration: Int,
+    progressProvider: () -> PlaybackProgress,
     offsetMs: Long,
     isPlaying: Boolean,
     playbackSpeed: Float,
     active: Boolean,
 ): MutableLongState {
     val engine = remember(trackKey) { LyricClock(initialRate = playbackSpeed.toDouble()) }
-    val clockState = remember(trackKey) { mutableLongStateOf((positionMs + offsetMs).coerceAtLeast(0L)) }
+    val clockState = remember(trackKey) {
+        mutableLongStateOf((progressProvider().positionMs + offsetMs).coerceAtLeast(0L))
+    }
+    val currentProgressProvider by rememberUpdatedState(progressProvider)
 
-    val effectiveReported = (positionMs + offsetMs).coerceAtLeast(0L)
-    val discontinuity = LyricClock.packDiscontinuity(seekGeneration, offsetMs)
-
-    LaunchedEffect(trackKey, effectiveReported, sampledAtNanos, isPlaying, discontinuity, playbackSpeed, active) {
-        val next = engine.observe(
-            reportedMs = effectiveReported,
-            sampledAtNanos = sampledAtNanos,
-            isPlaying = isPlaying,
-            discontinuity = discontinuity,
-            playbackSpeedHint = playbackSpeed,
-            active = active,
-        )
-        clockState.longValue = next
+    LaunchedEffect(trackKey, offsetMs, isPlaying, playbackSpeed, active) {
+        snapshotFlow { currentProgressProvider() }.collect { p ->
+            val effectiveReported = (p.positionMs + offsetMs).coerceAtLeast(0L)
+            val discontinuity = LyricClock.packDiscontinuity(p.seekGeneration, offsetMs)
+            val next = engine.observe(
+                reportedMs = effectiveReported,
+                sampledAtNanos = p.sampledAtNanos,
+                isPlaying = isPlaying,
+                discontinuity = discontinuity,
+                playbackSpeedHint = playbackSpeed,
+                active = active,
+            )
+            clockState.longValue = next
+        }
     }
 
     val currentActive by rememberUpdatedState(active)

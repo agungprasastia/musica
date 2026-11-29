@@ -93,8 +93,6 @@ class MusicaInnertubeClient(
         return InnertubeParsers.parseTwoRowItemsDeep(root)
     }
 
-    suspend fun browseMixes(): BrowsePage = browseMoodsAndGenres()
-
     suspend fun browseLibrary(browseId: String = "FEmusic_liked_playlists"): BrowsePage {
         val root = postMusic("browse") {
             put("browseId", browseId)
@@ -150,9 +148,6 @@ class MusicaInnertubeClient(
         } ?: return SearchPage(emptyList())
         return InnertubeParsers.parseSearchPage(root)
     }
-
-    suspend fun searchSuggestions(query: String): List<String> =
-        searchSuggestionBundle(query).queries
 
     suspend fun searchSuggestionBundle(query: String): InnertubeParsers.SearchSuggestionBundle {
         if (query.isBlank()) return InnertubeParsers.SearchSuggestionBundle()
@@ -463,14 +458,7 @@ class MusicaInnertubeClient(
         val loggedIn = CONFIG_LOGGED_IN.find(html)?.groupValues?.get(1) == "true"
         val clientVersion = CONFIG_CLIENT_VERSION.find(html)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
         if (!loggedIn) {
-            return SessionScope(
-                cookieHash = cookieHash,
-                dataSyncId = null,
-                pageId = null,
-                authUser = "0",
-                clientVersion = clientVersion,
-                visitorData = null,
-            )
+            return null
         }
         val pageId = CONFIG_PAGE_ID.find(html)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
         val dataSyncId = pageId ?: normalizeDataSyncId(

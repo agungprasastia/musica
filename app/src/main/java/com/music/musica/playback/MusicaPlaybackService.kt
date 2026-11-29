@@ -3,10 +3,14 @@ package com.music.musica.playback
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.audiofx.AudioEffect
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
@@ -54,6 +58,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -141,9 +146,10 @@ class MusicaPlaybackService : MediaSessionService() {
     // Cold-start restored resume position (applied lazily when user first taps Play)
     private var pendingResumePositionMs: Long = 0L
 
-    // Guards against reacting to our own setMediaItems() calls in onMediaItemTransition
-    private var suppressNextTransition: Boolean = false
     private var seekGeneration: Int = 0
+    private var sharedAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private val tickerWakeSignal = MutableStateFlow(0)
 
     // Tracks the sleepAfterTrack value already applied to ExoPlayer's timeline
     private var appliedSleepAfterTrack: Boolean = false
@@ -195,9 +201,32 @@ class MusicaPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        sharedAudioSessionId = am?.generateAudioSessionId()
+            ?.takeIf { it != AudioManager.ERROR && it > 0 }
+            ?: C.AUDIO_SESSION_ID_UNSET
+
         activePlayer = createExoPlayer(handleAudioFocus = true)
         standbyPlayer = createExoPlayer(handleAudioFocus = false)
+        if (sharedAudioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+            runCatching { activePlayer.setAudioSessionId(sharedAudioSessionId) }
+            runCatching { standbyPlayer?.setAudioSessionId(sharedAudioSessionId) }
+            broadcastAudioEffectSession(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION, sharedAudioSessionId)
+        }
         attachPlayerListeners(activePlayer)
+
+        if (am != null) {
+            val cb = object : AudioDeviceCallback() {
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    val prefId = preferredAudioDeviceId ?: return
+                    if (removedDevices?.any { it.id == prefId } == true) {
+                        setPreferredAudioDevice(null)
+                    }
+                }
+            }
+            audioDeviceCallback = cb
+            runCatching { am.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper())) }
+        }
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -246,6 +275,17 @@ class MusicaPlaybackService : MediaSessionService() {
         saveLastPlayedJob?.cancel()
         mediaSession?.release()
         mediaSession = null
+        audioDeviceCallback?.let { cb ->
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            runCatching { am?.unregisterAudioDeviceCallback(cb) }
+        }
+        audioDeviceCallback = null
+        val closingSessionId = activePlayer.audioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET && it > 0 }
+            ?: sharedAudioSessionId.takeIf { it > 0 }
+            ?: 0
+        if (closingSessionId > 0) {
+            broadcastAudioEffectSession(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION, closingSessionId)
+        }
         activePlayer.release()
         standbyPlayer?.release()
         standbyPlayer = null
@@ -396,6 +436,7 @@ class MusicaPlaybackService : MediaSessionService() {
         recordCompletedListeningSession()
         cancelCrossfade()
         cancelSleepFade()
+        autoplayJob?.cancel()
         retryJob?.cancel()
         pendingResumePositionMs = 0L
         consecutiveAutoSkips = 0
@@ -428,6 +469,7 @@ class MusicaPlaybackService : MediaSessionService() {
         recordCompletedListeningSession()
         cancelCrossfade()
         cancelSleepFade()
+        autoplayJob?.cancel()
         retryJob?.cancel()
         pendingResumePositionMs = 0L
         consecutiveAutoSkips = 0
@@ -562,6 +604,7 @@ class MusicaPlaybackService : MediaSessionService() {
         recordCompletedListeningSession()
         cancelCrossfade()
         cancelSleepFade()
+        autoplayJob?.cancel()
         retryJob?.cancel()
         pendingResumePositionMs = 0L
         if (resetAutoSkip) consecutiveAutoSkips = 0
@@ -885,6 +928,10 @@ class MusicaPlaybackService : MediaSessionService() {
     }
 
     private val playerListener = object : Player.Listener {
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            syncUiState()
+        }
+
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
@@ -926,10 +973,6 @@ class MusicaPlaybackService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (suppressNextTransition) {
-                suppressNextTransition = false
-                return
-            }
             if (mediaItem == null) return
 
             when (reason) {
@@ -947,10 +990,12 @@ class MusicaPlaybackService : MediaSessionService() {
                 }
 
                 Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> {
-                    if (_uiState.value.sleepAfterTrack) {
+                    if (_uiState.value.sleepAfterTrack || sleepFadeJob?.isActive == true) {
                         container.sleepTimerManager.cancel()
                         cancelCrossfade()
+                        cancelSleepFade()
                         activePlayer.pause()
+                        activePlayer.volume = 1f
                         syncUiState()
                         scheduleSaveLastPlayed(immediate = true)
                         return
@@ -1001,10 +1046,12 @@ class MusicaPlaybackService : MediaSessionService() {
                 consecutiveAutoSkips = 0
                 prefetchNextTrack()
             } else if (playbackState == Player.STATE_ENDED) {
-                if (_uiState.value.sleepAfterTrack) {
+                if (_uiState.value.sleepAfterTrack || sleepFadeJob?.isActive == true) {
                     container.sleepTimerManager.cancel()
                     cancelCrossfade()
+                    cancelSleepFade()
                     activePlayer.pause()
+                    activePlayer.volume = 1f
                     syncUiState()
                     scheduleSaveLastPlayed(immediate = true)
                     return
@@ -1038,7 +1085,6 @@ class MusicaPlaybackService : MediaSessionService() {
             if (failedUpcoming) {
                 lastResolveFailedVideoId = null
                 Log.w(TAG, "Ignoring upcoming prebuffer failure ($failedVid) while playing ${song.videoId}")
-                suppressNextTransition = true
                 activePlayer.setMediaItems(listOf(song.toMediaItem()), 0, resumePosition)
                 applyExoRepeatMode()
                 activePlayer.prepare()
@@ -1130,7 +1176,6 @@ class MusicaPlaybackService : MediaSessionService() {
 
         val timelineItems = buildTimelineWindowFromCurrent()
         activePlayer.volume = 1f
-        suppressNextTransition = true
         activePlayer.setMediaItems(timelineItems, /* startIndex = */ 0, resumeAtMs)
         applyExoRepeatMode()
         activePlayer.prepare()
@@ -1291,7 +1336,12 @@ class MusicaPlaybackService : MediaSessionService() {
                         }
                     }
                 }
-                delay(if (active) 250L else 900L)
+                if (active) {
+                    delay(250L)
+                } else {
+                    val seen = tickerWakeSignal.value
+                    tickerWakeSignal.first { it != seen }
+                }
             }
         }
     }
@@ -1300,6 +1350,7 @@ class MusicaPlaybackService : MediaSessionService() {
         if (sleepFadeJob != null) return
         val fadeSec = _uiState.value.crossfadeSeconds
         val nextIdx = queueManager.nextIndex(manualSkip = false)
+        val speed = _uiState.value.playbackSpeed.coerceAtLeast(0.5f)
         val canStart = crossfadeStateMachine.canStart(
             crossfadeSeconds = fadeSec,
             isPlaying = activePlayer.isPlaying,
@@ -1308,11 +1359,11 @@ class MusicaPlaybackService : MediaSessionService() {
             durationMs = durationMs,
             positionMs = positionMs,
             nextIndex = nextIdx,
+            playbackSpeed = speed,
         )
         if (!canStart || nextIdx == null) return
         val nextSong = queueManager.queue.getOrNull(nextIdx) ?: return
         val standby = standbyPlayer ?: return
-        val speed = _uiState.value.playbackSpeed.coerceAtLeast(0.5f)
         val wallRemainingMs = ((durationMs - positionMs) / speed).toLong().coerceAtLeast(500L)
         val fadeMs = (fadeSec * 1000L).coerceAtMost((wallRemainingMs - 150L).coerceAtLeast(500L))
         startDualPlayerCrossfade(standby, nextIdx, nextSong, fadeMs)
@@ -1341,7 +1392,7 @@ class MusicaPlaybackService : MediaSessionService() {
                 delay(50L)
                 waitedMs += 50L
             }
-            if (standby.playerError != null) {
+            if (standby.playerError != null || standby.playbackState != Player.STATE_READY) {
                 cancelCrossfade()
                 return@launch
             }
@@ -1360,6 +1411,10 @@ class MusicaPlaybackService : MediaSessionService() {
 
             val startAt = System.currentTimeMillis()
             while (isActive) {
+                if (standby.playerError != null || standby.playbackState == Player.STATE_IDLE) {
+                    cancelCrossfade()
+                    break
+                }
                 val elapsed = System.currentTimeMillis() - startAt
                 val progress = (elapsed.toFloat() / effectiveFadeMs).coerceIn(0f, 1f)
                 val completed = crossfadeStateMachine.advance(progress)
@@ -1437,10 +1492,11 @@ class MusicaPlaybackService : MediaSessionService() {
         val remaining = queueManager.queue.size - 1 - queueManager.currentIndex
         if (remaining > 2 && !playWhenLoaded) return
 
+        val queueSnapshot = queueManager.queue
         autoplayJob?.cancel()
         autoplayJob = serviceScope.launch(Dispatchers.IO) {
             val more = runCatching {
-                container.autoplayController.fetchNextSuggestions(current, queueManager.queue)
+                container.autoplayController.fetchNextSuggestions(current, queueSnapshot)
             }.getOrDefault(emptyList())
             if (more.isNotEmpty()) {
                 launch(Dispatchers.Main.immediate) {
@@ -1607,7 +1663,24 @@ class MusicaPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun broadcastAudioEffectSession(action: String, sessionId: Int) {
+        if (sessionId <= 0) return
+        runCatching {
+            sendBroadcast(
+                Intent(action).apply {
+                    putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
+                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+                    putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+                },
+            )
+        }
+    }
+
     private fun syncUiState() {
+        val resolvedSessionId = activePlayer.audioSessionId
+            .takeIf { id -> id != C.AUDIO_SESSION_ID_UNSET && id > 0 }
+            ?: sharedAudioSessionId.takeIf { id -> id > 0 }
+            ?: 0
         _uiState.update {
             it.copy(
                 currentSong = queueManager.currentSong,
@@ -1617,12 +1690,13 @@ class MusicaPlaybackService : MediaSessionService() {
                 isBuffering = activePlayer.playbackState == Player.STATE_BUFFERING,
                 shuffleEnabled = queueManager.shuffleEnabled,
                 repeatMode = queueManager.repeatMode,
-                audioSessionId = activePlayer.audioSessionId.takeIf { id -> id != C.AUDIO_SESSION_ID_UNSET } ?: 0,
+                audioSessionId = resolvedSessionId,
                 playbackSourceLabel = currentSourceLabel,
                 playbackSourceBrowseId = currentSourceBrowseId,
                 preferredAudioDeviceId = preferredAudioDeviceId,
             )
         }
+        tickerWakeSignal.value++
     }
 
     private fun Song.toMediaItem(): MediaItem = MediaItem.Builder()

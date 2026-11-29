@@ -33,17 +33,18 @@ class YtMusicRepository(
         client.browseHome(continuation)
     }
 
-    suspend fun loadExplore(): Result<List<HomeShelf>> = runCatching {
-        client.browseExplore().shelves
-    }
-
     suspend fun loadExploreFeed(): Result<ExploreFeed> = runCatching {
         coroutineScope {
-            val moodsDef = async { runCatching { client.browseMoodsAndGenres().shelves }.getOrDefault(emptyList()) }
-            val exploreDef = async { runCatching { client.browseExplore().shelves }.getOrDefault(emptyList()) }
+            val moodsDef = async { runCatching { client.browseMoodsAndGenres().shelves } }
+            val exploreDef = async { runCatching { client.browseExplore().shelves } }
+            val moodsRes = moodsDef.await()
+            val exploreRes = exploreDef.await()
+            if (moodsRes.isFailure && exploreRes.isFailure) {
+                throw moodsRes.exceptionOrNull() ?: exploreRes.exceptionOrNull()!!
+            }
             val feed = ExploreAndMixesOrganizer.buildExploreFeed(
-                exploreShelves = exploreDef.await(),
-                moodsShelves = moodsDef.await(),
+                exploreShelves = exploreRes.getOrDefault(emptyList()),
+                moodsShelves = moodsRes.getOrDefault(emptyList()),
             )
             // Apply any already-cached covers immediately so pull-to-refresh never flashes empty art
             feed.copy(
@@ -72,10 +73,6 @@ class YtMusicRepository(
             categoryCoverCache[key] = thumb
         }
         return thumb
-    }
-
-    suspend fun loadMixes(): Result<List<HomeShelf>> = runCatching {
-        client.browseMixes().shelves
     }
 
     suspend fun loadMixedForYouKeyed(isEnglishLocale: Boolean): Result<List<MixEntry>> = runCatching {
@@ -112,11 +109,16 @@ class YtMusicRepository(
         // Guest mode or new/sparse signed-in account (e.g. only 1 station so far):
         // preserve any real personalized stations on top and enrich with live Home & Explore mixes
         val curated = coroutineScope {
-            val homeDef = async { runCatching { client.browseHome(null).shelves }.getOrDefault(emptyList()) }
-            val exploreDef = async { runCatching { client.browseExplore().shelves }.getOrDefault(emptyList()) }
+            val homeDef = async { runCatching { client.browseHome(null).shelves } }
+            val exploreDef = async { runCatching { client.browseExplore().shelves } }
+            val homeRes = homeDef.await()
+            val exploreRes = exploreDef.await()
+            if (homeRes.isFailure && exploreRes.isFailure && (personalized == null || personalized.isEmpty)) {
+                throw homeRes.exceptionOrNull() ?: exploreRes.exceptionOrNull()!!
+            }
             ExploreAndMixesOrganizer.buildCuratedGuestMixes(
-                homeShelves = homeDef.await(),
-                exploreShelves = exploreDef.await(),
+                homeShelves = homeRes.getOrDefault(emptyList()),
+                exploreShelves = exploreRes.getOrDefault(emptyList()),
             )
         }
 
@@ -184,9 +186,6 @@ class YtMusicRepository(
             client.search(query, filter, continuation)
         }
 
-    suspend fun suggestions(query: String): List<String> =
-        suggestionBundle(query).queries
-
     suspend fun suggestionBundle(query: String): InnertubeParsers.SearchSuggestionBundle =
         runCatching { client.searchSuggestionBundle(query) }
             .getOrDefault(InnertubeParsers.SearchSuggestionBundle())
@@ -240,14 +239,6 @@ class YtMusicRepository(
 
     suspend fun removeSongFromRemotePlaylist(playlistId: String, videoId: String, setVideoId: String?): Boolean =
         runCatching { client.removeSongFromPlaylist(playlistId, videoId, setVideoId) }.getOrDefault(false)
-
-    suspend fun moveRemotePlaylistItem(
-        playlistId: String,
-        setVideoId: String,
-        movedBeforeSetVideoId: String?,
-    ): Boolean = runCatching {
-        client.movePlaylistItem(playlistId, setVideoId, movedBeforeSetVideoId)
-    }.getOrDefault(false)
 
     suspend fun setSubscribed(channelId: String, subscribe: Boolean): Boolean =
         runCatching { client.setSubscribed(channelId, subscribe) }.getOrDefault(false)

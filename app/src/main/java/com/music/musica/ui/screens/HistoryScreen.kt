@@ -19,10 +19,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -35,39 +32,36 @@ import com.music.musica.R
 import com.music.musica.core.model.Song
 import com.music.musica.data.repository.PlayEvent
 import com.music.musica.ui.components.FrostedCircleButton
-import com.music.musica.ui.components.GlassDialogButton
-import com.music.musica.ui.components.LiquidGlassDialog
 import com.music.musica.ui.components.LocalLiquidGlassEnabled
 import com.music.musica.ui.components.SongRow
-import com.music.musica.ui.components.glassContentColor
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import java.util.Calendar
 
 @Composable
 fun HistoryScreen(
     events: List<PlayEvent>,
     activeVideoId: String?,
+    isPlaying: Boolean = false,
     downloadedIds: Set<String>,
     hazeState: HazeState,
     frostedGlassEnabled: Boolean = LocalLiquidGlassEnabled.current,
     bottomPadding: Dp,
     onBack: () -> Unit,
-    onClearHistory: () -> Unit,
     onPlaySong: (Song) -> Unit,
     onSongMore: (Song) -> Unit,
-    onRequestClearConfirm: (() -> Unit)? = null,
+    onRequestClearConfirm: () -> Unit,
 ) {
-    var confirmClear by remember { mutableStateOf(false) }
-    val screenHazeState = rememberHazeState()
-
-    val startOfToday = remember(events.firstOrNull()?.playedAtMs) {
-        Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+    val (startOfToday, startOfYesterday) = remember(events.firstOrNull()?.playedAtMs) {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val today = cal.timeInMillis
+        cal.add(Calendar.DAY_OF_YEAR, -1)
+        today to cal.timeInMillis
     }
-    val startOfYesterday = startOfToday - 24L * 60L * 60L * 1000L
 
     val todayEvents = remember(events, startOfToday) { events.filter { it.playedAtMs >= startOfToday } }
     val yesterdayEvents = remember(events, startOfYesterday, startOfToday) {
@@ -79,7 +73,6 @@ fun HistoryScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .hazeSource(screenHazeState)
                 .statusBarsPadding(),
         ) {
             // Consistent Liquid Glass Top Header (replaces stock Material 3 TopAppBar)
@@ -111,9 +104,7 @@ fun HistoryScreen(
                         contentDescription = stringResource(R.string.action_clear),
                         hazeState = hazeState,
                         frostedGlassEnabled = frostedGlassEnabled,
-                        onClick = {
-                            if (onRequestClearConfirm != null) onRequestClearConfirm() else confirmClear = true
-                        },
+                        onClick = onRequestClearConfirm,
                     )
                 }
             }
@@ -134,6 +125,7 @@ fun HistoryScreen(
                                 SongRow(
                                     song = event.song,
                                     isActive = event.song.videoId == activeVideoId,
+                                    isPlaying = isPlaying,
                                     isDownloaded = event.song.videoId in downloadedIds,
                                     onClick = { onPlaySong(event.song) },
                                     onMoreClick = { onSongMore(event.song) },
@@ -146,6 +138,7 @@ fun HistoryScreen(
                                 SongRow(
                                     song = event.song,
                                     isActive = event.song.videoId == activeVideoId,
+                                    isPlaying = isPlaying,
                                     isDownloaded = event.song.videoId in downloadedIds,
                                     onClick = { onPlaySong(event.song) },
                                     onMoreClick = { onSongMore(event.song) },
@@ -158,6 +151,7 @@ fun HistoryScreen(
                                 SongRow(
                                     song = event.song,
                                     isActive = event.song.videoId == activeVideoId,
+                                    isPlaying = isPlaying,
                                     isDownloaded = event.song.videoId in downloadedIds,
                                     onClick = { onPlaySong(event.song) },
                                     onMoreClick = { onSongMore(event.song) },
@@ -180,34 +174,6 @@ fun HistoryScreen(
                             ),
                     )
                 }
-            }
-        }
-
-        if (confirmClear) {
-            LiquidGlassDialog(
-                hazeState = screenHazeState,
-                onDismiss = { confirmClear = false },
-                title = stringResource(R.string.history_title),
-                actions = {
-                    GlassDialogButton(
-                        text = stringResource(R.string.action_cancel),
-                        onClick = { confirmClear = false },
-                    )
-                    GlassDialogButton(
-                        text = stringResource(R.string.action_clear),
-                        destructive = true,
-                        onClick = {
-                            confirmClear = false
-                            onClearHistory()
-                        },
-                    )
-                },
-            ) {
-                Text(
-                    text = stringResource(R.string.history_clear_confirm),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = glassContentColor().copy(alpha = 0.80f),
-                )
             }
         }
     }

@@ -122,7 +122,8 @@ fun SleepTimerSheet(
 ) {
     val presets = listOf(10, 15, 30, 45, 60)
     val activeMinutes = if (remainingMs > 0L) ((remainingMs + 59_999L) / 60_000L).toInt() else 0
-    var customMinutes by remember(activeMinutes) {
+    // Keep custom slider draft independent of live 1-minute countdown ticks so dragging isn't reset
+    var customMinutes by remember {
         mutableFloatStateOf(if (activeMinutes > 0) activeMinutes.toFloat().coerceIn(5f, 120f) else 30f)
     }
     val fg = glassContentColor()

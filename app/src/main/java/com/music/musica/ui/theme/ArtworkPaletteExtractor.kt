@@ -14,7 +14,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.palette.graphics.Palette
 import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
@@ -115,6 +114,7 @@ object ArtworkPaletteMath {
         return if (lighten) Color.White else Color.Black
     }
 
+    // Pure-Kotlin HSL math keeps ArtworkPaletteMath JVM-testable without android.graphics.Color stubs.
     private fun rgbToHsl(color: Color): Triple<Float, Float, Float> {
         val r = color.red
         val g = color.green

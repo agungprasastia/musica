@@ -84,8 +84,6 @@ import com.music.musica.ui.components.glassContentColor
 import com.music.musica.ui.components.lightweightGlass
 import com.music.musica.ui.theme.MusicaAccentRed
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 
 /**
  * Musica LibraryScreen featuring:
@@ -99,6 +97,8 @@ import dev.chrisbanes.haze.rememberHazeState
 fun LibraryScreen(
     likedSongs: List<Song>,
     playlists: List<UserPlaylist>,
+    savedCollections: List<ShelfItem> = emptyList(),
+    subscribedArtists: List<ShelfItem.Artist> = emptyList(),
     remoteLibraryShelves: List<HomeShelf>,
     replaySummary: ReplaySummary,
     listenerName: String? = null,
@@ -117,9 +117,7 @@ fun LibraryScreen(
     onPlayLiked: (Int) -> Unit,
     onOpenLikedSongs: () -> Unit = { if (likedSongs.isNotEmpty()) onPlayLiked(0) },
     onOpenPlaylist: (UserPlaylist) -> Unit,
-    onCreatePlaylist: (String) -> Unit,
-    onRequestCreatePlaylist: (() -> Unit)? = null,
-    onTogglePinPlaylist: (String) -> Unit = {},
+    onRequestCreatePlaylist: () -> Unit,
     onPlaylistLongClick: ((UserPlaylist) -> Unit)? = null,
     onOpenDownloads: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -130,32 +128,38 @@ fun LibraryScreen(
     onSongMore: (Song) -> Unit,
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
+    isPlaying: Boolean = false,
 ) {
-    var showCreateDialog by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
-    val screenHazeState = rememberHazeState()
-    fun openCreatePlaylist() {
-        if (onRequestCreatePlaylist != null) onRequestCreatePlaylist() else showCreateDialog = true
-    }
+    fun openCreatePlaylist() = onRequestCreatePlaylist()
 
     val orderedPlaylists = remember(playlists) {
         playlists.sortedByDescending { it.isPinned }
     }
-    val dedupedRemoteShelves = remember(remoteLibraryShelves, orderedPlaylists) {
+    val dedupedRemoteShelves = remember(remoteLibraryShelves, orderedPlaylists, savedCollections, subscribedArtists) {
         val syncedPlaylistIds = orderedPlaylists.mapTo(mutableSetOf()) { it.playlistId.removePrefix("VL") }
+        val savedIds = savedCollections.mapTo(mutableSetOf()) { it.id.removePrefix("VL") }
+        val artistIds = subscribedArtists.mapTo(mutableSetOf()) { it.browseId }
         remoteLibraryShelves.mapNotNull { shelf ->
             val filtered = shelf.items.filterNot { item ->
-                item is ShelfItem.Playlist && item.browseId.removePrefix("VL") in syncedPlaylistIds
+                when (item) {
+                    is ShelfItem.Playlist -> {
+                        val norm = item.browseId.removePrefix("VL")
+                        norm in syncedPlaylistIds || norm in savedIds
+                    }
+                    is ShelfItem.Album -> item.browseId in savedIds
+                    is ShelfItem.Artist -> item.browseId in artistIds
+                    is ShelfItem.Track -> false
+                }
             }
             if (filtered.isEmpty()) null else shelf.copy(items = filtered)
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
     PullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = onRefresh,
-        modifier = Modifier.fillMaxSize().hazeSource(screenHazeState),
+        modifier = Modifier.fillMaxSize(),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
@@ -305,12 +309,10 @@ fun LibraryScreen(
                                     .clip(RoundedCornerShape(12.dp))
                                     .combinedClickable(
                                         onClick = { onOpenPlaylist(playlist) },
-                                        onLongClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            if (onPlaylistLongClick != null) {
-                                                onPlaylistLongClick(playlist)
-                                            } else {
-                                                onTogglePinPlaylist(playlist.playlistId)
+                                        onLongClick = onPlaylistLongClick?.let { handler ->
+                                            {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                handler(playlist)
                                             }
                                         },
                                     ),
@@ -340,8 +342,13 @@ fun LibraryScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                                val subtitleLabel = if (playlist.isRemoteYtm && playlist.songCount == 0) {
+                                    stringResource(R.string.library_ytm_playlist_badge)
+                                } else {
+                                    pluralStringResource(R.plurals.library_songs_count, playlist.songCount, playlist.songCount)
+                                }
                                 Text(
-                                    text = pluralStringResource(R.plurals.library_songs_count, playlist.songCount, playlist.songCount),
+                                    text = subtitleLabel,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -351,7 +358,43 @@ fun LibraryScreen(
                     }
                 }
 
-                // Remote YouTube Music Library Shelves (when signed in, deduplicated against Playlists row)
+                // Saved Albums & Playlists (local + synced)
+                if (savedCollections.isNotEmpty()) {
+                    item(key = "saved_collections_shelf") {
+                        val savedTitle = stringResource(R.string.library_saved_collections)
+                        ShelfSection(
+                            shelf = HomeShelf(title = savedTitle, items = savedCollections),
+                            activeVideoId = activeVideoId,
+                            isPlaying = isPlaying,
+                            downloadedIds = downloadedIds,
+                            onItemClick = onItemClick,
+                            onSongMore = onSongMore,
+                            onBrowseLongClick = onBrowseLongClick,
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                        )
+                    }
+                }
+
+                // Subscribed Artists (local + synced)
+                if (subscribedArtists.isNotEmpty()) {
+                    item(key = "subscribed_artists_shelf") {
+                        val artistsTitle = stringResource(R.string.library_subscribed_artists)
+                        ShelfSection(
+                            shelf = HomeShelf(title = artistsTitle, items = subscribedArtists),
+                            activeVideoId = activeVideoId,
+                            isPlaying = isPlaying,
+                            downloadedIds = downloadedIds,
+                            onItemClick = onItemClick,
+                            onSongMore = onSongMore,
+                            onBrowseLongClick = onBrowseLongClick,
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                        )
+                    }
+                }
+
+                // Remote YouTube Music Library Shelves (when signed in, deduplicated against local sections)
                 if (dedupedRemoteShelves.isNotEmpty()) {
                     itemsIndexed(
                         items = dedupedRemoteShelves,
@@ -360,6 +403,7 @@ fun LibraryScreen(
                         ShelfSection(
                             shelf = shelf,
                             activeVideoId = activeVideoId,
+                            isPlaying = isPlaying,
                             downloadedIds = downloadedIds,
                             onItemClick = onItemClick,
                             onSongMore = onSongMore,
@@ -406,6 +450,7 @@ fun LibraryScreen(
                         SongRow(
                             song = song,
                             isActive = song.videoId == activeVideoId,
+                            isPlaying = isPlaying,
                             isDownloaded = song.videoId in downloadedIds,
                             showDivider = idx < likedSongs.take(25).lastIndex,
                             onClick = { onPlayLiked(idx) },
@@ -423,18 +468,6 @@ fun LibraryScreen(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
-    }
-
-    if (showCreateDialog) {
-        CreatePlaylistDialog(
-            hazeState = screenHazeState,
-            onCreate = { name ->
-                showCreateDialog = false
-                onCreatePlaylist(name)
-            },
-            onDismiss = { showCreateDialog = false },
-        )
-    }
     }
 }
 
@@ -603,10 +636,12 @@ fun PlaylistPickerSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                         val countText = pluralStringResource(R.plurals.library_songs_count, playlist.songCount, playlist.songCount)
-                        val meta = if (playlist.isRemoteYtm) {
-                            "${stringResource(R.string.library_ytm_playlist_badge)} · $countText"
-                        } else {
-                            countText
+                        val meta = when {
+                            playlist.isRemoteYtm && playlist.songCount == 0 ->
+                                stringResource(R.string.library_ytm_playlist_badge)
+                            playlist.isRemoteYtm ->
+                                "${stringResource(R.string.library_ytm_playlist_badge)} · $countText"
+                            else -> countText
                         }
                         Text(
                             text = meta,

@@ -100,6 +100,7 @@ import com.music.musica.core.model.upsizeArtworkUrl
 import com.music.musica.ui.theme.IosGreenDark
 import com.music.musica.ui.theme.IosGreenLight
 import com.music.musica.ui.theme.MusicaAccentRed
+import com.music.musica.ui.theme.MusicaAccentRedLight
 import dev.chrisbanes.haze.HazeState
 
 @Composable
@@ -327,8 +328,6 @@ fun CompactTrackRow(
     isPlaying: Boolean = true,
     isDownloaded: Boolean = false,
     onMoreClick: (() -> Unit)? = null,
-    @Suppress("UNUSED_PARAMETER") onPlayNext: (() -> Unit)? = null,
-    @Suppress("UNUSED_PARAMETER") onAddToQueue: (() -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     Row(
@@ -428,8 +427,9 @@ fun PagedTrackCarousel(
     onTrackClick: (Song, Int) -> Unit,
     onSongMore: (Song) -> Unit,
     modifier: Modifier = Modifier,
-    onPlayNext: ((Song) -> Unit)? = null,
-    onAddToQueue: ((Song) -> Unit)? = null,
+    isPlaying: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") onPlayNext: ((Song) -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") onAddToQueue: ((Song) -> Unit)? = null,
     rowsPerPage: Int = 4,
 ) {
     if (tracks.isEmpty()) return
@@ -461,11 +461,10 @@ fun PagedTrackCarousel(
                     CompactTrackRow(
                         song = song,
                         isActive = song.videoId == activeVideoId,
+                        isPlaying = isPlaying,
                         isDownloaded = song.videoId in downloadedIds,
                         onClick = { onTrackClick(song, flatIdx) },
                         onMoreClick = { onSongMore(song) },
-                        onPlayNext = onPlayNext?.let { { it(song) } },
-                        onAddToQueue = onAddToQueue?.let { { it(song) } },
                     )
                 }
             }
@@ -480,6 +479,7 @@ fun MediaCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isActive: Boolean = false,
+    isPlaying: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     cardWidth: Dp = 150.dp,
 ) {
@@ -516,7 +516,7 @@ fun MediaCard(
                         .background(Color.Black.copy(alpha = 0.34f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AnimatedPlayingBars(color = Color.White, modifier = Modifier.size(24.dp))
+                    AnimatedPlayingBars(isPlaying = isPlaying, color = Color.White, modifier = Modifier.size(24.dp))
                 }
             }
         }
@@ -551,6 +551,7 @@ fun VideoShelfCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isActive: Boolean = false,
+    isPlaying: Boolean = true,
     onLongClick: (() -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -591,7 +592,7 @@ fun VideoShelfCard(
                     modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.34f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AnimatedPlayingBars(color = Color.White, modifier = Modifier.size(24.dp))
+                    AnimatedPlayingBars(isPlaying = isPlaying, color = Color.White, modifier = Modifier.size(24.dp))
                 }
             }
         }
@@ -623,6 +624,7 @@ fun ShelfSection(
     downloadedIds: Set<String>,
     onItemClick: (ShelfItem) -> Unit,
     onSongMore: (Song) -> Unit,
+    isPlaying: Boolean = true,
     onBrowseLongClick: ((ShelfItem) -> Unit)? = null,
     onPlayNext: ((Song) -> Unit)? = null,
     onAddToQueue: ((Song) -> Unit)? = null,
@@ -687,6 +689,7 @@ fun ShelfSection(
                     VideoShelfCard(
                         item = track,
                         isActive = track.song.videoId == activeVideoId,
+                        isPlaying = isPlaying,
                         onClick = { onItemClick(track) },
                         onLongClick = { onSongMore(track.song) },
                     )
@@ -698,6 +701,7 @@ fun ShelfSection(
                 PagedTrackCarousel(
                     tracks = tracks,
                     activeVideoId = activeVideoId,
+                    isPlaying = isPlaying,
                     downloadedIds = downloadedIds,
                     onTrackClick = { song, _ -> onItemClick(ShelfItem.Track(song)) },
                     onSongMore = onSongMore,
@@ -711,6 +715,7 @@ fun ShelfSection(
                     SongRow(
                         song = track.song,
                         isActive = track.song.videoId == activeVideoId,
+                        isPlaying = isPlaying,
                         isDownloaded = track.song.videoId in downloadedIds,
                         showDivider = idx < shelf.items.lastIndex,
                         onClick = { onItemClick(track) },
@@ -752,6 +757,7 @@ fun ShelfSection(
                         MediaCard(
                             item = item,
                             isActive = activeVideoId != null && (item as? ShelfItem.Track)?.song?.videoId == activeVideoId,
+                            isPlaying = isPlaying,
                             onClick = { onItemClick(item) },
                             onLongClick = when (item) {
                                 is ShelfItem.Track -> {
@@ -883,7 +889,7 @@ fun SongActionsSheet(
     onGoToArtist: (() -> Unit)?,
     onGoToAlbum: (() -> Unit)?,
     onShare: () -> Unit,
-    onShowStats: () -> Unit,
+    onShowStats: (() -> Unit)? = null,
     onOpenSleepTimer: (() -> Unit)? = null,
     onOpenPlaybackSpeed: (() -> Unit)? = null,
     onOpenEqualizer: (() -> Unit)? = null,
@@ -1041,8 +1047,10 @@ fun SongActionsSheet(
                     }
                 }
             }
-            SheetActionRow(Icons.Rounded.Info, stringResource(R.string.menu_stats_for_nerds), tint = fg) {
-                onDismiss(); onShowStats()
+            if (onShowStats != null) {
+                SheetActionRow(Icons.Rounded.Info, stringResource(R.string.menu_stats_for_nerds), tint = fg) {
+                    onDismiss(); onShowStats()
+                }
             }
         }
     }
@@ -1101,18 +1109,20 @@ private fun SheetActionRow(
             modifier = Modifier.weight(1f),
         )
         if (!badge.isNullOrBlank()) {
+            val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+            val badgeAccent = if (isDark) MusicaAccentRed else MusicaAccentRedLight
             Spacer(Modifier.width(10.dp))
             Box(
                 modifier = Modifier
                     .widthIn(max = 120.dp)
                     .clip(RoundedCornerShape(percent = 50))
-                    .background(MusicaAccentRed.copy(alpha = 0.22f))
+                    .background(badgeAccent.copy(alpha = if (isDark) 0.22f else 0.14f))
                     .padding(horizontal = 10.dp, vertical = 3.dp),
             ) {
                 Text(
                     text = badge,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MusicaAccentRed,
+                    color = badgeAccent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

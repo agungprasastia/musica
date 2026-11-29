@@ -9,7 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -19,9 +19,13 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.jsoup.Jsoup
+import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
@@ -34,6 +38,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import kotlin.coroutines.resume
 import kotlin.math.abs
 
 /**
@@ -70,16 +75,27 @@ internal object LyricsHttp {
         url: String,
         client: OkHttpClient = standard,
         headers: Map<String, String> = emptyMap(),
-    ): String? = withContext(Dispatchers.IO) {
+    ): String? = suspendCancellableCoroutine { cont ->
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", MUSICA_UA)
         headers.forEach { (k, v) -> builder.header(k, v) }
-        runCatching {
-            client.newCall(builder.build()).execute().use { resp ->
-                if (resp.isSuccessful) resp.body.string() else null
-            }
-        }.getOrNull()
+        val call = client.newCall(builder.build())
+        cont.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val body = runCatching {
+                        response.use { resp -> if (resp.isSuccessful) resp.body.string() else null }
+                    }.getOrNull()
+                    if (cont.isActive) cont.resume(body)
+                }
+            },
+        )
     }
 
     fun enc(value: String): String =
@@ -563,6 +579,7 @@ class MusixmatchProvider(
     override suspend fun fetch(query: LyricsQuery): LyricsResult? {
         val token = ensureToken(forceRefresh = false) ?: return null
         val searchResult = searchTrack(query, token) ?: run {
+            if (cachedToken.get() != null) return null
             val refreshed = ensureToken(forceRefresh = true) ?: return null
             searchTrack(query, refreshed) ?: return null
         }

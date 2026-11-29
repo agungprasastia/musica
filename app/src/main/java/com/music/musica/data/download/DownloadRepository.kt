@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 data class DownloadedTrackItem(
@@ -56,9 +57,9 @@ class DownloadRepository(
     // (a delayed 98% ticker write can never regress a COMPLETED download or resurrect a deleted row).
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val coordinator = DownloadQueueCoordinator()
     private val collectionMeta = ConcurrentHashMap<String, Pair<String?, String?>>()
-    private val removedIds = ConcurrentHashMap.newKeySet<String>()
+    private val epochSeq = AtomicLong(0L)
+    private val activeDownloadEpoch = ConcurrentHashMap<String, Long>()
 
     @Volatile
     private var managerAttached = false
@@ -106,11 +107,14 @@ class DownloadRepository(
 
         override fun onDownloadRemoved(downloadManager: DownloadManager, download: Download) {
             val videoId = download.request.id
-            removedIds.add(videoId)
-            coordinator.remove(videoId)
+            if (activeDownloadEpoch.containsKey(videoId)) {
+                ensureProgressTicker(downloadManager)
+                return
+            }
             collectionMeta.remove(videoId)
             cacheProvider.removeDownload(videoId)
             scope.launch {
+                if (activeDownloadEpoch.containsKey(videoId)) return@launch
                 runCatching { db.downloadDao().delete(videoId) }
             }
             ensureProgressTicker(downloadManager)
@@ -120,6 +124,8 @@ class DownloadRepository(
     init {
         scope.launch {
             runCatching {
+                // Warm SimpleCache disk index off Main thread before DownloadManager attaches
+                cacheProvider.downloadCache
                 cacheProvider.syncCompletedIds(db.downloadDao().getCompletedIds())
             }
             mainScope.launch {
@@ -129,9 +135,12 @@ class DownloadRepository(
     }
 
     fun applyWifiOnlyRequirement(wifiOnly: Boolean) {
-        mainScope.launch {
-            val manager = attachDownloadManagerIfNeeded() ?: return@launch
-            manager.requirements = MusicaDownloadService.requirementsForWifiOnly(wifiOnly)
+        scope.launch {
+            runCatching { cacheProvider.downloadCache }
+            mainScope.launch {
+                val manager = attachDownloadManagerIfNeeded() ?: return@launch
+                manager.requirements = MusicaDownloadService.requirementsForWifiOnly(wifiOnly)
+            }
         }
     }
 
@@ -147,12 +156,14 @@ class DownloadRepository(
         collectionTitle: String?,
         forceRequeue: Boolean,
     ) {
-        removedIds.remove(song.videoId)
+        val enqueueEpoch = epochSeq.incrementAndGet()
+        activeDownloadEpoch[song.videoId] = enqueueEpoch
         if (!collectionId.isNullOrBlank()) {
             collectionMeta[song.videoId] = collectionId to collectionTitle
         }
         scope.launch {
             runCatching {
+                if (activeDownloadEpoch[song.videoId] != enqueueEpoch) return@launch
                 libraryRepository.upsertSongMetadata(song)
                 val existing = db.downloadDao().get(song.videoId)
                 val resolvedColId = collectionId ?: existing?.collectionId ?: collectionMeta[song.videoId]?.first
@@ -180,7 +191,6 @@ class DownloadRepository(
                     }
                 }
 
-                coordinator.enqueue(song.videoId, resolvedColId, resolvedColTitle)
                 db.downloadDao().upsert(
                     DownloadEntity(
                         videoId = song.videoId,
@@ -200,6 +210,7 @@ class DownloadRepository(
                     .build()
 
                 mainScope.launch {
+                    if (activeDownloadEpoch[song.videoId] != enqueueEpoch) return@launch
                     val manager = attachDownloadManagerIfNeeded()
                     runCatching {
                         DownloadService.sendAddDownload(
@@ -229,14 +240,15 @@ class DownloadRepository(
     }
 
     fun retryDownload(song: Song) {
-        removedIds.remove(song.videoId)
+        val retryEpoch = epochSeq.incrementAndGet()
+        activeDownloadEpoch[song.videoId] = retryEpoch
         scope.launch {
+            if (activeDownloadEpoch[song.videoId] != retryEpoch) return@launch
             val existing = runCatching { db.downloadDao().get(song.videoId) }.getOrNull()
             val colId = existing?.collectionId ?: collectionMeta[song.videoId]?.first
             val colTitle = existing?.collectionTitle ?: collectionMeta[song.videoId]?.second
             streamResolver.invalidate(song.videoId)
             cacheProvider.removeDownload(song.videoId)
-            coordinator.retry(song.videoId)
             // Do NOT call manager.removeDownload() before addDownload: Media3's mergeRequest
             // natively resets STATE_FAILED -> STATE_QUEUED without firing a racy onDownloadRemoved.
             enqueueDownloadInternal(song, colId, colTitle, forceRequeue = true)
@@ -246,8 +258,7 @@ class DownloadRepository(
     fun cancelDownload(videoId: String) = removeDownload(videoId)
 
     fun removeDownload(videoId: String) {
-        removedIds.add(videoId)
-        coordinator.remove(videoId)
+        activeDownloadEpoch.remove(videoId)
         collectionMeta.remove(videoId)
         mainScope.launch {
             val manager = attachDownloadManagerIfNeeded()
@@ -263,6 +274,7 @@ class DownloadRepository(
             }
         }
         scope.launch {
+            if (activeDownloadEpoch.containsKey(videoId)) return@launch
             cacheProvider.removeDownload(videoId)
             runCatching { db.downloadDao().delete(videoId) }
         }
@@ -288,6 +300,7 @@ class DownloadRepository(
         val activeIds = HashSet<String>()
         manager.currentDownloads.forEach { dl ->
             activeIds.add(dl.request.id)
+            activeDownloadEpoch.putIfAbsent(dl.request.id, epochSeq.incrementAndGet())
             mirrorDownloadState(dl)
         }
         scope.launch {
@@ -353,19 +366,19 @@ class DownloadRepository(
             else -> 0L
         }
 
+        val observedEpoch = activeDownloadEpoch[videoId] ?: return
+
         when (state) {
-            DownloadState.QUEUED -> coordinator.enqueue(videoId)
-            DownloadState.DOWNLOADING -> coordinator.onProgress(videoId, pct)
+            DownloadState.QUEUED,
+            DownloadState.DOWNLOADING,
+            -> Unit
             DownloadState.COMPLETED -> {
-                coordinator.onCompleted(videoId)
                 cacheProvider.markCompleted(videoId)
             }
             DownloadState.FAILED -> {
-                coordinator.onFailed(videoId)
                 cacheProvider.unmarkCompleted(videoId)
             }
             DownloadState.NOT_DOWNLOADED -> {
-                coordinator.remove(videoId)
                 cacheProvider.removeDownload(videoId)
                 return
             }
@@ -373,7 +386,7 @@ class DownloadRepository(
 
         scope.launch {
             runCatching {
-                if (videoId in removedIds) return@launch
+                if (activeDownloadEpoch[videoId] != observedEpoch) return@launch
                 val existing = db.downloadDao().get(videoId)
                 // Never regress a COMPLETED track back to QUEUED/DOWNLOADING from a late progress tick
                 if (existing?.downloadState == DownloadState.COMPLETED &&

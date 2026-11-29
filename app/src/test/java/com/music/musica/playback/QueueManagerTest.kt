@@ -111,4 +111,22 @@ class QueueManagerTest {
         assertEquals(listOf("1", "A", "B", "2", "X", "Y"), active.queue.map { it.videoId })
         assertEquals(0, active.currentIndex)
     }
+
+    @Test
+    fun removeAt_duplicateSongWhileShuffledRemovesOnlyOneEntryFromUnshuffledOrder() {
+        val qm = QueueManager(kotlin.random.Random(7))
+        qm.setQueue(listOf(song("A"), song("B"), song("A"), song("C")), startIndex = 0)
+        qm.toggleShuffle()
+        assertEquals("A", qm.currentSong?.videoId)
+
+        // Remove the second occurrence of "A" (not the currently playing index 0)
+        val duplicateIdx = qm.queue.indexOfLast { it.videoId == "A" }
+        assertTrue(duplicateIdx > 0)
+        qm.removeAt(duplicateIdx)
+
+        // Turning shuffle off must still contain the currently playing "A" once
+        qm.toggleShuffle()
+        assertEquals(1, qm.queue.count { it.videoId == "A" })
+        assertEquals("A", qm.currentSong?.videoId)
+    }
 }

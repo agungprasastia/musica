@@ -108,25 +108,29 @@ fun FloatingGlassNavBar(
     frostedGlassEnabled: Boolean,
     onSelectTab: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    onDarkBackdrop: Boolean = false,
     onActiveTabTap: (Int) -> Unit = {},
 ) {
     if (tabs.isEmpty()) return
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val isDark = onDarkBackdrop || MaterialTheme.colorScheme.background.luminance() < 0.5f
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val pillShape = RoundedCornerShape(percent = 50)
-    val capsuleColor = if (frostedGlassEnabled) {
-        glassIndicatorColor()
-    } else if (isDark) {
-        Color.White.copy(alpha = 0.14f)
-    } else {
-        Color.Black.copy(alpha = 0.09f)
+    val capsuleColor = when {
+        onDarkBackdrop -> Color.White.copy(alpha = 0.16f)
+        frostedGlassEnabled -> glassIndicatorColor()
+        isDark -> Color.White.copy(alpha = 0.14f)
+        else -> Color.Black.copy(alpha = 0.09f)
     }
     val liftedRimColor = if (isDark) Color.White.copy(alpha = 0.30f) else Color.Black.copy(alpha = 0.14f)
-    val contentBase = if (frostedGlassEnabled) glassContentColor() else MaterialTheme.colorScheme.primary
+    val contentBase = when {
+        onDarkBackdrop -> Color.White
+        frostedGlassEnabled -> glassContentColor()
+        else -> MaterialTheme.colorScheme.primary
+    }
     val activeTint = contentBase
-    val inactiveTint = if (frostedGlassEnabled) {
+    val inactiveTint = if (onDarkBackdrop || frostedGlassEnabled) {
         contentBase.copy(alpha = 0.62f)
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
@@ -190,6 +194,7 @@ fun FloatingGlassNavBar(
                     hazeState = hazeState,
                     shape = pillShape,
                     enabled = frostedGlassEnabled,
+                    onDarkBackdrop = onDarkBackdrop,
                 )
                 .padding(4.dp)
                 .pointerInput(Unit) {

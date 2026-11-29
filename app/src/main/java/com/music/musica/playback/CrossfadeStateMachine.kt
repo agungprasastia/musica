@@ -30,15 +30,19 @@ class CrossfadeStateMachine {
         durationMs: Long,
         positionMs: Long,
         nextIndex: Int?,
+        playbackSpeed: Float = 1f,
     ): Boolean {
         if (status.phase != CrossfadePhase.IDLE) return false
         if (crossfadeSeconds <= 0 || !isPlaying || repeatOne || sleepAfterTrack || nextIndex == null) {
             return false
         }
-        val fadeMs = crossfadeSeconds * 1000L
-        if (durationMs <= fadeMs + 3_000L) return false
-        val remainingMs = durationMs - positionMs
-        return remainingMs in 500L..fadeMs
+        val speed = playbackSpeed.coerceIn(0.25f, 4f)
+        val fadeWallMs = crossfadeSeconds * 1000L
+        val fadeMediaMs = (fadeWallMs * speed).toLong().coerceAtLeast(500L)
+        if (durationMs <= fadeMediaMs + 3_000L) return false
+        val remainingMediaMs = durationMs - positionMs
+        val remainingWallMs = (remainingMediaMs / speed).toLong()
+        return remainingWallMs in 500L..fadeWallMs
     }
 
     fun begin(targetIndex: Int) {

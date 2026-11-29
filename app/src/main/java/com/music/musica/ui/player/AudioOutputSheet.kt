@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +49,7 @@ import com.music.musica.ui.components.GlassDialogButton
 import com.music.musica.ui.components.LiquidGlassSheet
 import com.music.musica.ui.components.glassContentColor
 import com.music.musica.ui.theme.MusicaAccentRed
+import com.music.musica.ui.theme.MusicaAccentRedLight
 import dev.chrisbanes.haze.HazeState
 
 internal fun audioOutputIcon(kind: AudioOutputKind?): ImageVector = when (kind) {
@@ -77,6 +79,8 @@ fun AudioOutputSheet(
     onRequestBluetoothPermission: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val accentRed = if (isDark) MusicaAccentRed else MusicaAccentRedLight
     val fg = glassContentColor()
     val secondaryFg = fg.copy(alpha = 0.66f)
 
@@ -134,7 +138,7 @@ fun AudioOutputSheet(
                         Icon(
                             imageVector = Icons.Rounded.Bluetooth,
                             contentDescription = null,
-                            tint = MusicaAccentRed,
+                            tint = accentRed,
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
@@ -171,7 +175,7 @@ fun AudioOutputSheet(
             }
 
             displayList.forEach { device ->
-                val isSelected = device.id == activeDeviceId
+                val isSelected = device.id == activeDeviceId || (devices.isEmpty() && activeDeviceId == null)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -189,13 +193,13 @@ fun AudioOutputSheet(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(if (isSelected) MusicaAccentRed.copy(alpha = 0.22f) else fg.copy(alpha = 0.10f)),
+                            .background(if (isSelected) accentRed.copy(alpha = 0.18f) else fg.copy(alpha = 0.10f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = audioOutputIcon(device.kind),
                             contentDescription = null,
-                            tint = if (isSelected) MusicaAccentRed else fg,
+                            tint = if (isSelected) accentRed else fg,
                             modifier = Modifier.size(22.dp),
                         )
                     }
@@ -214,7 +218,7 @@ fun AudioOutputSheet(
                             Text(
                                 text = stringResource(R.string.player_audio_output_active),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MusicaAccentRed,
+                                color = accentRed,
                             )
                         }
                     }
@@ -222,7 +226,7 @@ fun AudioOutputSheet(
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
-                            tint = MusicaAccentRed,
+                            tint = accentRed,
                             modifier = Modifier.size(22.dp),
                         )
                     }

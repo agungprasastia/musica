@@ -42,6 +42,8 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.music.musica.R
@@ -269,9 +271,12 @@ internal fun SkipConveyorButton(
         conveyor.snapTo(0f)
     }
 
+    val arrowPath = remember { Path() }
+
     Box(
         modifier = modifier
             .size(64.dp)
+            .semantics { this.contentDescription = contentDescription }
             .drawBehind {
                 if (discAlpha > 0.005f) {
                     drawCircle(
@@ -318,25 +323,24 @@ internal fun SkipConveyorButton(
             val step = frontCx - backCx
             val t = conveyor.value
 
-            val path = Path()
             fun drawArrowhead(cx: Float, scale: Float, alpha: Float) {
                 if (scale <= 0.02f || alpha <= 0.02f) return
-                path.reset()
+                arrowPath.reset()
                 val hw = triW * 0.5f
                 val hh = triH * 0.5f
                 val corner = hh * 0.14f
                 // Rounded-tip right-pointing triangle centered at (cx, cy)
-                path.moveTo(cx - hw, cy - hh + corner)
-                path.quadraticTo(cx - hw, cy - hh, cx - hw + corner, cy - hh + corner * 0.5f)
-                path.lineTo(cx + hw - corner, cy - corner * 0.6f)
-                path.quadraticTo(cx + hw, cy, cx + hw - corner, cy + corner * 0.6f)
-                path.lineTo(cx - hw + corner, cy + hh - corner * 0.5f)
-                path.quadraticTo(cx - hw, cy + hh, cx - hw, cy + hh - corner)
-                path.close()
+                arrowPath.moveTo(cx - hw, cy - hh + corner)
+                arrowPath.quadraticTo(cx - hw, cy - hh, cx - hw + corner, cy - hh + corner * 0.5f)
+                arrowPath.lineTo(cx + hw - corner, cy - corner * 0.6f)
+                arrowPath.quadraticTo(cx + hw, cy, cx + hw - corner, cy + corner * 0.6f)
+                arrowPath.lineTo(cx - hw + corner, cy + hh - corner * 0.5f)
+                arrowPath.quadraticTo(cx - hw, cy + hh, cx - hw, cy + hh - corner)
+                arrowPath.close()
                 withTransform({
                     scale(scaleX = scale, scaleY = scale, pivot = Offset(cx, cy))
                 }) {
-                    drawPath(path = path, color = Color.White.copy(alpha = alpha))
+                    drawPath(path = arrowPath, color = Color.White.copy(alpha = alpha))
                 }
             }
 

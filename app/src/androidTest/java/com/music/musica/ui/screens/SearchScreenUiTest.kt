@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -121,5 +122,58 @@ class SearchScreenUiTest {
         composeRule.onNodeWithText("radiohead creep").assertIsDisplayed()
         composeRule.onNodeWithText("Creep").assertIsDisplayed().performClick()
         assertEquals("vid_creep", clickedTypeaheadId)
+    }
+
+    @Test
+    fun searchScreen_submittingTrailingWhitespaceTrimsWithoutReTriggeringQueryChange() {
+        var query by mutableStateOf("radio ")
+        val submitted = mutableListOf<String>()
+        val changed = mutableListOf<String>()
+
+        composeRule.setContent {
+            MusicaTheme(themeMode = ThemeMode.DARK) {
+                SearchScreen(
+                    query = query,
+                    filter = SearchFilter.ALL,
+                    suggestions = emptyList(),
+                    typeaheadItems = emptyList(),
+                    recentItems = emptyList(),
+                    results = null,
+                    activeVideoId = null,
+                    isPlaying = false,
+                    downloadedIds = emptySet(),
+                    hazeState = HazeState(),
+                    frostedGlassEnabled = false,
+                    reduceAnimation = true,
+                    bottomPadding = 0.dp,
+                    onQueryChange = {
+                        changed += it
+                        query = it
+                    },
+                    onSubmitQuery = {
+                        submitted += it
+                        query = it
+                    },
+                    onFilterSelect = {},
+                    onClearRecent = {},
+                    onDeleteRecent = {},
+                    onRecentClick = {},
+                    onItemClick = {},
+                    onSongMore = {},
+                    onPlayNext = {},
+                    onAddToQueue = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        changed.clear()
+
+        // Tap search icon while query has trailing whitespace -> trims to "radio" & submits once without cancelling
+        composeRule.onNodeWithContentDescription(context.getString(R.string.tab_search)).performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("radio"), submitted)
+        assertTrue("Expected no spurious onQueryChange after trimmed submit, got $changed", changed.isEmpty())
     }
 }

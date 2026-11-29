@@ -7,7 +7,6 @@ import android.net.NetworkCapabilities
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.concurrent.ConcurrentHashMap
 
 enum class NetworkType {
     WIFI,
@@ -20,8 +19,6 @@ class NetworkMonitor(context: Context) {
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
-    private val activeNetworks = ConcurrentHashMap<Network, NetworkType>()
-
     private val _networkType = MutableStateFlow(currentType())
     val networkType: StateFlow<NetworkType> = _networkType.asStateFlow()
 
@@ -31,40 +28,20 @@ class NetworkMonitor(context: Context) {
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             val caps = connectivityManager.getNetworkCapabilities(network)
-            val type = caps?.let(::classify) ?: NetworkType.WIFI
-            if (type != NetworkType.OFFLINE) {
-                activeNetworks[network] = type
-            }
-            recompute()
+            _networkType.value = caps?.let(::classify) ?: currentType()
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            val type = classify(capabilities)
-            if (type == NetworkType.OFFLINE) {
-                activeNetworks.remove(network)
-            } else {
-                activeNetworks[network] = type
-            }
-            recompute()
+            _networkType.value = classify(capabilities)
         }
 
         override fun onLost(network: Network) {
-            activeNetworks.remove(network)
-            recompute()
+            _networkType.value = currentType()
         }
     }
 
     init {
         runCatching { connectivityManager.registerDefaultNetworkCallback(callback) }
-    }
-
-    private fun recompute() {
-        val values = activeNetworks.values
-        _networkType.value = when {
-            values.any { it == NetworkType.WIFI } -> NetworkType.WIFI
-            values.any { it == NetworkType.CELLULAR } -> NetworkType.CELLULAR
-            else -> NetworkType.OFFLINE
-        }
     }
 
     private fun currentType(): NetworkType {
@@ -74,14 +51,26 @@ class NetworkMonitor(context: Context) {
     }
 
     private fun classify(caps: NetworkCapabilities): NetworkType {
-        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-            return NetworkType.OFFLINE
-        }
-        return when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkType.WIFI
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkType.CELLULAR
-            else -> NetworkType.WIFI
+        return classifyCapabilities(
+            hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            hasWifiOrEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+            hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+        )
+    }
+
+    internal companion object {
+        fun classifyCapabilities(
+            hasInternet: Boolean,
+            hasWifiOrEthernet: Boolean,
+            hasCellular: Boolean,
+        ): NetworkType {
+            if (!hasInternet) return NetworkType.OFFLINE
+            return when {
+                hasWifiOrEthernet -> NetworkType.WIFI
+                hasCellular -> NetworkType.CELLULAR
+                else -> NetworkType.WIFI
+            }
         }
     }
 }

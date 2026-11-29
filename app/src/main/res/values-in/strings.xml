@@ -109,6 +109,8 @@
     <string name="library_title">Koleksi</string>
     <string name="library_liked_songs">Lagu Disukai</string>
     <string name="library_playlists">Playlist</string>
+    <string name="library_saved_collections">Album &amp; Playlist Tersimpan</string>
+    <string name="library_subscribed_artists">Artis Diikuti</string>
     <string name="library_downloads">Unduhan</string>
     <string name="library_history">Riwayat</string>
     <string name="library_new_playlist">Playlist Baru</string>
@@ -152,7 +154,7 @@
     <string name="toast_playlist_deleted">Playlist dihapus</string>
 
     <!-- Player & Now Playing -->
-    <string name="player_queue">Berikutnya</string>
+    <string name="player_queue">Antrean</string>
     <string name="player_lyrics">Lirik</string>
     <string name="player_autoplay">Putar Otomatis</string>
     <string name="player_autoplay_subtitle">Lanjutkan lagu serupa saat antrean habis</string>
@@ -366,6 +368,10 @@
     <string name="detail_duration_minutes">%1$d mnt</string>
     <string name="search_top_result">Hasil Teratas</string>
     <string name="settings_search_hint">Cari pengaturan…</string>
+    <string name="settings_search_empty">Tidak ada pengaturan yang cocok</string>
+    <string name="toast_no_tracks_found">Tidak ada lagu yang bisa diputar</string>
+    <string name="a11y_selected">Dipilih</string>
+    <string name="a11y_not_selected">Tidak dipilih</string>
     <string name="settings_in_use">AKTIF</string>
     <string name="settings_player_theme">Latar Pemutar</string>
     <string name="player_theme_default">Sampul</string>
