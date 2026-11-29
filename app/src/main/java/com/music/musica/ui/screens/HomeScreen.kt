@@ -351,8 +351,9 @@ fun ErrorStateCard(
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 56.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(
             text = message,
@@ -360,7 +361,6 @@ fun ErrorStateCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(14.dp))
         Button(
             onClick = onRetry,
             colors = ButtonDefaults.buttonColors(

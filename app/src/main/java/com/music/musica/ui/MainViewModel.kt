@@ -28,6 +28,8 @@ import com.music.musica.core.model.TopPickKind
 import com.music.musica.core.model.UiState
 import com.music.musica.core.model.UserPlaylist
 import com.music.musica.core.network.HttpClients
+import com.music.musica.core.network.NetworkType
+import com.music.musica.core.network.toFriendlyMessage
 import com.music.musica.core.settings.UserSettings
 import com.music.musica.data.backup.FullBackupSerializer
 import com.music.musica.data.lyrics.LyricLine
@@ -242,6 +244,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         observeSearchSuggestions()
         observeCurrentTrackForLyrics()
         observeLikedSongsForDetailStack()
+        observeNetworkRecovery()
+    }
+
+    private fun observeNetworkRecovery() {
+        viewModelScope.launch {
+            var wasOffline = container.networkMonitor.networkType.value == NetworkType.OFFLINE
+            container.networkMonitor.networkType.collect { type ->
+                val isOffline = type == NetworkType.OFFLINE
+                if (wasOffline && !isOffline) {
+                    if (_homeState.value is UiState.Error) loadHome(isRefresh = false)
+                    if (exploreLoaded && _exploreState.value is UiState.Error) loadExplore(isRefresh = false)
+                    if (mixesLoaded && _mixesState.value is UiState.Error) loadMixes(isRefresh = false)
+                }
+                wasOffline = isOffline
+            }
+        }
     }
 
     private fun observeLikedSongsForDetailStack() {
@@ -341,7 +359,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         homeLoadMoreJob?.cancel()
         loadingMoreHome = false
         homeJob = viewModelScope.launch {
-            if (isRefresh) _homeRefreshing.value = true else _homeState.value = UiState.Loading
+            if (isRefresh && _homeState.value is UiState.Success) {
+                _homeRefreshing.value = true
+            } else {
+                _homeState.value = UiState.Loading
+            }
             homeContinuation = null
             container.ytMusicRepository.loadHome(null)
                 .onSuccess { page ->
@@ -354,7 +376,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     if (_homeState.value !is UiState.Success) {
-                        _homeState.value = UiState.Error(err.localizedMessage ?: "", err)
+                        _homeState.value = UiState.Error(err.toFriendlyMessage(getApplication()), err)
                     }
                 }
             _homeRefreshing.value = false
@@ -541,7 +563,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         exploreLoaded = true
         exploreJob?.cancel()
         exploreJob = viewModelScope.launch {
-            if (isRefresh) _exploreRefreshing.value = true else _exploreState.value = UiState.Loading
+            if (isRefresh && _exploreState.value is UiState.Success) {
+                _exploreRefreshing.value = true
+            } else {
+                _exploreState.value = UiState.Loading
+            }
             container.ytMusicRepository.loadExploreFeed()
                 .onSuccess { feed ->
                     _exploreState.value = UiState.Success(feed)
@@ -549,7 +575,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     if (_exploreState.value !is UiState.Success) {
-                        _exploreState.value = UiState.Error(err.localizedMessage ?: "", err)
+                        _exploreState.value = UiState.Error(err.toFriendlyMessage(getApplication()), err)
                     }
                 }
             _exploreRefreshing.value = false
@@ -604,7 +630,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mixesLoaded = true
         mixesJob?.cancel()
         mixesJob = viewModelScope.launch {
-            if (isRefresh) _mixesRefreshing.value = true else _mixesState.value = UiState.Loading
+            if (isRefresh && _mixesState.value is UiState.Success) {
+                _mixesRefreshing.value = true
+            } else {
+                _mixesState.value = UiState.Loading
+            }
             val langTag = settings.value.appLanguage.tag.ifBlank { Locale.getDefault().language }
             val isEnglish = langTag.startsWith("en", ignoreCase = true)
             container.ytMusicRepository.loadMixesFeed(
@@ -614,7 +644,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onSuccess { _mixesState.value = UiState.Success(it) }
                 .onFailure { err ->
                     if (_mixesState.value !is UiState.Success) {
-                        _mixesState.value = UiState.Error(err.localizedMessage ?: "", err)
+                        _mixesState.value = UiState.Error(err.toFriendlyMessage(getApplication()), err)
                     }
                 }
             _mixesRefreshing.value = false
@@ -662,7 +692,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _searchHasMore.value = !page.continuation.isNullOrBlank()
                     _searchResults.value = UiState.Success(page.items)
                 }
-                .onFailure { err -> _searchResults.value = UiState.Error(err.localizedMessage ?: "", err) }
+                .onFailure { err -> _searchResults.value = UiState.Error(err.toFriendlyMessage(getApplication()), err) }
         }
     }
 
@@ -905,7 +935,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         entry.copy(
                             state = result.fold(
                                 onSuccess = { UiState.Success(it) },
-                                onFailure = { UiState.Error(it.localizedMessage ?: "", it) },
+                                onFailure = { UiState.Error(it.toFriendlyMessage(getApplication()), it) },
                             ),
                         )
                     } else entry
