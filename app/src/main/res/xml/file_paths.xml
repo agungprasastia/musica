@@ -3,4 +3,7 @@
     <cache-path
         name="shared_lyrics"
         path="shared/" />
+    <cache-path
+        name="app_updates"
+        path="updates/" />
 </paths>

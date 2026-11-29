@@ -27,11 +27,39 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        val ksPath = providers.gradleProperty("RELEASE_KEYSTORE_PATH")
+            .orElse(providers.environmentVariable("RELEASE_KEYSTORE_PATH"))
+            .orNull
+        val ksPassword = providers.gradleProperty("RELEASE_KEYSTORE_PASSWORD")
+            .orElse(providers.environmentVariable("RELEASE_KEYSTORE_PASSWORD"))
+            .orNull
+        val keyAliasValue = providers.gradleProperty("RELEASE_KEY_ALIAS")
+            .orElse(providers.environmentVariable("RELEASE_KEY_ALIAS"))
+            .orNull
+        val keyPasswordValue = providers.gradleProperty("RELEASE_KEY_PASSWORD")
+            .orElse(providers.environmentVariable("RELEASE_KEY_PASSWORD"))
+            .orNull
+        if (!ksPath.isNullOrBlank() &&
+            !ksPassword.isNullOrBlank() &&
+            !keyAliasValue.isNullOrBlank() &&
+            !keyPasswordValue.isNullOrBlank() &&
+            file(ksPath).isFile
+        ) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPassword
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "src/main/keepRules/rules.keep",

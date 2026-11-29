@@ -5,7 +5,12 @@ import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.SingletonImageLoader
+import com.music.musica.BuildConfig
 import com.music.musica.MusicaApplication
+import com.music.musica.data.update.InstallLaunchResult
+import com.music.musica.data.update.UpdateCheckResult
+import com.music.musica.data.update.UpdateDownloadState
+import com.music.musica.data.update.UpdateInfo
 import com.music.musica.core.auth.GoogleSession
 import com.music.musica.core.model.AlbumRef
 import com.music.musica.core.model.AppLanguage
@@ -95,6 +100,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val playerState = container.playerController.state
     val playbackProgress = container.playerController.progress
     val networkType = container.networkMonitor.networkType
+
+    // ---- In-App Auto-Update ----
+    val availableUpdate: StateFlow<UpdateInfo?> = container.updateChecker.availableUpdate
+    val updateDownloadState: StateFlow<UpdateDownloadState> = container.updateChecker.downloadState
+    private val _checkingUpdate = MutableStateFlow(false)
+    val checkingUpdate: StateFlow<Boolean> = _checkingUpdate.asStateFlow()
+    private val _showUpdateDialog = MutableStateFlow(false)
+    val showUpdateDialog: StateFlow<Boolean> = _showUpdateDialog.asStateFlow()
+    private var updateDownloadJob: Job? = null
 
     val likedSongs = container.libraryRepository.likedSongs.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val likedIds = container.libraryRepository.likedIds.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
@@ -245,6 +259,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         observeCurrentTrackForLyrics()
         observeLikedSongsForDetailStack()
         observeNetworkRecovery()
+        checkForUpdateOnLaunch()
+    }
+
+    private fun checkForUpdateOnLaunch() {
+        viewModelScope.launch {
+            container.updateChecker.clearStaleCache(getApplication())
+            val res = container.updateChecker.checkForUpdate(getApplication())
+            if (res is UpdateCheckResult.Available) {
+                _showUpdateDialog.value = true
+            }
+        }
     }
 
     private fun observeNetworkRecovery() {
@@ -1613,6 +1638,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val loader = SingletonImageLoader.get(container.appContext)
             loader.memoryCache?.clear()
             loader.diskCache?.clear()
+        }
+    }
+
+    // ---- App Update Actions ----
+
+    fun checkForUpdatesManually(onMessage: (String) -> Unit) {
+        if (_checkingUpdate.value) return
+        viewModelScope.launch {
+            _checkingUpdate.value = true
+            try {
+                when (val result = container.updateChecker.checkForUpdate(getApplication())) {
+                    is UpdateCheckResult.Available -> _showUpdateDialog.value = true
+                    UpdateCheckResult.UpToDate -> {
+                        onMessage(
+                            getApplication<Application>().getString(
+                                R.string.update_up_to_date,
+                                BuildConfig.VERSION_NAME,
+                            ),
+                        )
+                    }
+                    is UpdateCheckResult.Failed -> onMessage(result.message)
+                }
+            } finally {
+                _checkingUpdate.value = false
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (availableUpdate.value != null) {
+            _showUpdateDialog.value = true
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        val currentState = updateDownloadState.value
+        if (currentState !is UpdateDownloadState.Downloading && currentState !is UpdateDownloadState.Verifying) {
+            _showUpdateDialog.value = false
+        }
+    }
+
+    fun downloadAvailableUpdate() {
+        val info = availableUpdate.value ?: return
+        if (updateDownloadJob?.isActive == true) return
+        updateDownloadJob = viewModelScope.launch {
+            container.updateChecker.downloadApk(getApplication(), info)
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        container.updateChecker.cancelDownload()
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+    }
+
+    fun installDownloadedUpdate(
+        onPermissionNeeded: () -> Unit,
+        onFailed: () -> Unit,
+    ) {
+        val ready = updateDownloadState.value as? UpdateDownloadState.Ready ?: return
+        when (container.updateChecker.installApk(getApplication(), ready.file)) {
+            InstallLaunchResult.LAUNCHED_INSTALLER -> Unit
+            InstallLaunchResult.NEEDS_INSTALL_PERMISSION -> onPermissionNeeded()
+            InstallLaunchResult.FAILED -> onFailed()
         }
     }
 }

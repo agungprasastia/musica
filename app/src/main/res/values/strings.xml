@@ -362,6 +362,24 @@
 
     <string name="settings_version">Version %1$s</string>
     <string name="settings_about_disclaimer">Musica is an independent, open-source YouTube Music client not affiliated with Google LLC or YouTube.</string>
+    <string name="update_available_title">Update Available</string>
+    <string name="update_available_body">Musica v%1$s is ready to download.</string>
+    <string name="update_whats_new">What\'s New</string>
+    <string name="update_download_now">Download Now</string>
+    <string name="update_downloading">Downloading v%1$s…</string>
+    <string name="update_verifying">Verifying integrity…</string>
+    <string name="update_ready_body">Musica v%1$s is downloaded and verified.</string>
+    <string name="update_install_now">Install Now</string>
+    <string name="update_open_releases">View on GitHub</string>
+    <string name="update_later">Later</string>
+    <string name="update_failed_download">Could not download update.</string>
+    <string name="update_checksum_failed">Integrity check failed. Please try downloading again.</string>
+    <string name="update_permission_needed">Allow Musica to install updates, then tap Install Now again.</string>
+    <string name="update_install_failed">Could not open package installer.</string>
+    <string name="update_check_title">Check for Updates</string>
+    <string name="update_checking">Checking…</string>
+    <string name="update_up_to_date">Musica is up to date (v%1$s)</string>
+    <string name="update_badge_desc">Update available</string>
 
     <!-- Extended Player & UI Strings -->
     <string name="player_autoplay_off_hint">Autoplay is turned off</string>

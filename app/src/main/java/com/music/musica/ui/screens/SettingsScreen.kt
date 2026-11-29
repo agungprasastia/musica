@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wifi
@@ -166,6 +167,9 @@ fun SettingsScreen(
     onImportBackup: () -> Unit,
     onSetLanguage: (AppLanguage) -> Unit,
     onOpenModal: (SettingsModalRequest) -> Unit,
+    availableUpdateVersion: String? = null,
+    checkingUpdate: Boolean = false,
+    onCheckUpdates: () -> Unit = {},
 ) {
     val searchState = rememberTextFieldState()
     val searchQuery = searchState.text.toString()
@@ -273,7 +277,8 @@ fun SettingsScreen(
         listOf(
             stringResource(R.string.settings_section_about),
             stringResource(R.string.app_name),
-            "about tentang version versi musica",
+            stringResource(R.string.update_check_title),
+            "about tentang version versi musica update pembaruan cek check github release",
         ),
     )
     val hasAnySection = showAccount || showPlayback || showQuality || showAppearance ||
@@ -819,6 +824,19 @@ fun SettingsScreen(
             if (showAbout) {
                 item(key = "sec_about") {
                     SettingsGroup(title = stringResource(R.string.settings_section_about)) {
+                        val updateTrailing = when {
+                            checkingUpdate -> stringResource(R.string.update_checking)
+                            !availableUpdateVersion.isNullOrBlank() -> "v$availableUpdateVersion"
+                            else -> "v${BuildConfig.VERSION_NAME}"
+                        }
+                        SettingsValueRow(
+                            icon = Icons.Rounded.SystemUpdateAlt,
+                            title = stringResource(R.string.update_check_title),
+                            value = updateTrailing,
+                            showChevron = !checkingUpdate,
+                            onClick = onCheckUpdates,
+                        )
+                        GroupDivider()
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
                                 text = stringResource(R.string.app_name),
