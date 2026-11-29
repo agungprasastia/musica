@@ -1,9 +1,12 @@
 package com.music.musica.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,8 +18,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -42,11 +48,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import com.music.musica.R
 import com.music.musica.core.auth.GoogleSession
 import com.music.musica.core.model.AppLanguage
@@ -130,17 +140,20 @@ private data class LyricsShareRequest(
 @Composable
 internal fun MusicaAppRoot(
     vm: MainViewModel,
+    initialSettings: UserSettings,
     onOpenEqualizer: (Int) -> Unit,
     onApplyLanguage: (AppLanguage) -> Unit,
     onShareSong: (Song) -> Unit,
 ) {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
 
     // Collect ONLY lightweight, low-frequency top-level flows here so per-tab updates
     // and 250ms playback progress ticks NEVER trigger full-tree recompositions.
-    val settings by vm.settings.collectAsStateWithLifecycle()
+    val loadedSettings by vm.loadedSettings.collectAsStateWithLifecycle()
+    val settings = loadedSettings ?: initialSettings
     val authSession by vm.authSession.collectAsStateWithLifecycle()
     val playerState by vm.playerState.collectAsStateWithLifecycle()
     val detailStack by vm.detailStack.collectAsStateWithLifecycle()
@@ -152,11 +165,22 @@ internal fun MusicaAppRoot(
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var nowPlayingExpanded by rememberSaveable { mutableStateOf(false) }
-    var onboardingLoginOpen by remember { mutableStateOf(false) }
+    var onboardingLoginOpen by rememberSaveable { mutableStateOf(false) }
+    var onboardingCompleting by rememberSaveable { mutableStateOf(false) }
+    var btPermissionRequestedOnce by rememberSaveable { mutableStateOf(false) }
     var appForeground by remember { mutableStateOf(true) }
+    var audioOutputRefreshKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(playerState.currentSong) {
+        if (playerState.currentSong == null) nowPlayingExpanded = false
+    }
+    LaunchedEffect(settings.onboardingCompleted) {
+        if (settings.onboardingCompleted) onboardingCompleting = false
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         appForeground = true
+        audioOutputRefreshKey++
         vm.refreshTopPicksIfStale()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -178,7 +202,6 @@ internal fun MusicaAppRoot(
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var detailSortMenu by remember { mutableStateOf<DetailSortMenuRequest?>(null) }
     var lyricsShareRequest by remember { mutableStateOf<LyricsShareRequest?>(null) }
-    var audioOutputRefreshKey by remember { mutableIntStateOf(0) }
 
     val btPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -216,18 +239,21 @@ internal fun MusicaAppRoot(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
+        vm.viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
                     val json = vm.exportFullBackupJson()
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(Charsets.UTF_8))
+                    val out = appContext.contentResolver.openOutputStream(uri, "wt")
+                        ?: return@runCatching false
+                    out.use { stream ->
+                        stream.write(json.toByteArray(Charsets.UTF_8))
+                        stream.flush()
                     }
                     true
                 }.getOrDefault(false)
             }
             val msgRes = if (ok) R.string.settings_backup_saved else R.string.settings_backup_failed
-            Toast.makeText(context, resources.getString(msgRes), Toast.LENGTH_SHORT).show()
+            Toast.makeText(appContext, appContext.getString(msgRes), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -235,16 +261,21 @@ internal fun MusicaAppRoot(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
+        vm.viewModelScope.launch {
+            val (ok, restoredLanguage) = withContext(Dispatchers.IO) {
                 runCatching {
-                    val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                        ?: return@runCatching false
-                    vm.importBackupJson(text)
-                }.getOrDefault(false)
+                    val text = appContext.contentResolver.openInputStream(uri)
+                        ?.bufferedReader()
+                        ?.use { it.readText() }
+                        ?: return@runCatching (false to null)
+                    vm.importBackupReturningLanguage(text)
+                }.getOrDefault(false to null)
+            }
+            if (ok && restoredLanguage != null) {
+                onApplyLanguage(restoredLanguage)
             }
             val msgRes = if (ok) R.string.settings_backup_restored else R.string.settings_backup_failed
-            Toast.makeText(context, resources.getString(msgRes), Toast.LENGTH_SHORT).show()
+            Toast.makeText(appContext, appContext.getString(msgRes), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -327,24 +358,34 @@ internal fun MusicaAppRoot(
 
     // First-launch Onboarding flow
     if (!settings.onboardingCompleted) {
-        BackHandler(enabled = onboardingLoginOpen) {
-            onboardingLoginOpen = false
-        }
-        if (onboardingLoginOpen) {
-            YtMusicLoginWebView(
-                onCookieCaptured = { cookie ->
-                    onboardingLoginOpen = false
-                    vm.onGoogleCookieCaptured(cookie)
-                },
-                onDismiss = { onboardingLoginOpen = false },
-            )
-        } else {
+        Box(modifier = Modifier.fillMaxSize()) {
             OnboardingScreen(
                 reduceAnimation = settings.reduceAnimation,
                 isSignedIn = authSession?.isSignedIn == true,
-                onSignInWithGoogle = { onboardingLoginOpen = true },
-                onContinueGuest = { vm.completeOnboarding() },
+                backEnabled = !onboardingLoginOpen,
+                onSignInWithGoogle = {
+                    if (!onboardingCompleting) onboardingLoginOpen = true
+                },
+                onContinueGuest = {
+                    if (!onboardingCompleting) {
+                        onboardingCompleting = true
+                        vm.completeOnboarding()
+                    }
+                },
             )
+            if (onboardingLoginOpen) {
+                BackHandler {
+                    onboardingLoginOpen = false
+                }
+                YtMusicLoginWebView(
+                    onCookieCaptured = { cookie ->
+                        onboardingCompleting = true
+                        onboardingLoginOpen = false
+                        vm.onGoogleCookieCaptured(cookie)
+                    },
+                    onDismiss = { onboardingLoginOpen = false },
+                )
+            }
         }
         return
     }
@@ -364,7 +405,14 @@ internal fun MusicaAppRoot(
     }
 
     val hasMiniPlayer = playerState.currentSong != null
-    val chromeBottomPadding = if (hasMiniPlayer) 156.dp else 98.dp
+    val nowPlayingOpen = nowPlayingExpanded && playerState.currentSong != null
+    val hideBehindPlayer = if (nowPlayingOpen) {
+        Modifier.clearAndSetSemantics { hideFromAccessibility() }
+    } else {
+        Modifier
+    }
+    val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val chromeBottomPadding = navInset.coerceAtLeast(15.dp) + if (hasMiniPlayer) 138.dp else 80.dp
     val activeVideoId = playerState.currentSong?.videoId
 
     val tabHomeLabel = stringResource(R.string.tab_home)
@@ -387,6 +435,7 @@ internal fun MusicaAppRoot(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(hideBehindPlayer)
                 .hazeSource(state = hazeState),
         ) {
             when {
@@ -409,7 +458,11 @@ internal fun MusicaAppRoot(
                     onOpenEqualizer = { navigator.push(AppRoute.Equalizer) },
                     onOpenDownloads = { navigator.push(AppRoute.Downloads) },
                     onExportBackup = { exportBackupLauncher.launch("musica-backup.json") },
-                    onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain")) },
+                    onImportBackup = {
+                        importBackupLauncher.launch(
+                            arrayOf("application/json", "text/plain", "application/octet-stream", "*/*"),
+                        )
+                    },
                     onApplyLanguage = onApplyLanguage,
                     onOpenModal = { settingsModal = it },
                 )
@@ -446,6 +499,7 @@ internal fun MusicaAppRoot(
                 visibleRoute == AppRoute.History -> HistoryOverlayHost(
                     vm = vm,
                     activeVideoId = activeVideoId,
+                    isPlaying = playerState.isPlaying,
                     downloadedIds = downloadedIds,
                     hazeState = hazeState,
                     frostedGlassEnabled = settings.frostedGlassEnabled,
@@ -478,6 +532,7 @@ internal fun MusicaAppRoot(
                     DetailScreen(
                         state = topDetail.state,
                         activeVideoId = activeVideoId,
+                        isPlaying = playerState.isPlaying,
                         downloadedIds = downloadedIds,
                         subscribedArtistIds = subscribedArtistIds,
                         savedCollectionIds = savedCollectionIds,
@@ -534,6 +589,7 @@ internal fun MusicaAppRoot(
                         vm = vm,
                         authSession = authSession,
                         activeVideoId = activeVideoId,
+                        isPlaying = playerState.isPlaying,
                         downloadedIds = downloadedIds,
                         hazeState = hazeState,
                         settings = settings,
@@ -563,6 +619,7 @@ internal fun MusicaAppRoot(
                         vm = vm,
                         isSignedIn = authSession?.isSignedIn == true,
                         activeVideoId = activeVideoId,
+                        isPlaying = playerState.isPlaying,
                         downloadedIds = downloadedIds,
                         hazeState = hazeState,
                         settings = settings,
@@ -580,6 +637,7 @@ internal fun MusicaAppRoot(
                         isSignedIn = authSession?.isSignedIn == true,
                         listenerName = authSession?.profile?.name,
                         activeVideoId = activeVideoId,
+                        isPlaying = playerState.isPlaying,
                         downloadedIds = downloadedIds,
                         hazeState = hazeState,
                         settings = settings,
@@ -611,6 +669,18 @@ internal fun MusicaAppRoot(
                         settings = settings,
                         bottomPadding = chromeBottomPadding,
                         listState = searchListState,
+                        onPlayBrowse = { item ->
+                            val target = BrowseActionTarget.fromShelfItem(item) ?: return@SearchTabHost
+                            vm.playBrowseTarget(target, shuffled = false) { ok ->
+                                if (!ok) {
+                                    Toast.makeText(
+                                        context,
+                                        resources.getString(R.string.toast_no_tracks_found),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        },
                         onBrowseLongClick = onOpenBrowseMore,
                         onSongMore = onOpenSongMore,
                         onPlayNext = onPlayNextWithToast,
@@ -644,17 +714,18 @@ internal fun MusicaAppRoot(
         // pauses live Haze backdrop capture while full-screen NowPlayingSheet or a modal sheet covers the screen)
         if (visibleRoute != AppRoute.YtLogin) {
             val bottomGlassActive = settings.frostedGlassEnabled && !nowPlayingExpanded && !hasModalOverlay
+            val darkBottomChrome = visibleRoute == AppRoute.Replay
             BottomFadeScrim(
                 hasMiniPlayer = hasMiniPlayer,
-                scrimColor = if (visibleRoute == AppRoute.Replay) Color.Black else MaterialTheme.colorScheme.background,
-                modifier = Modifier.align(Alignment.BottomCenter),
+                scrimColor = if (darkBottomChrome) Color.Black else MaterialTheme.colorScheme.background,
+                modifier = Modifier.align(Alignment.BottomCenter).then(hideBehindPlayer),
             )
             FloatingBarsTapGuard(
                 height = if (hasMiniPlayer) 132.dp else 76.dp,
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier.align(Alignment.BottomCenter).then(hideBehindPlayer),
             )
             Column(
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier.align(Alignment.BottomCenter).then(hideBehindPlayer),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (hasMiniPlayer) {
@@ -662,6 +733,7 @@ internal fun MusicaAppRoot(
                         playerState = playerState,
                         hazeState = hazeState,
                         frostedGlassEnabled = bottomGlassActive,
+                        onDarkBackdrop = darkBottomChrome,
                         onExpand = { nowPlayingExpanded = true },
                         onTogglePlayPause = { vm.container.playerController.togglePlayPause() },
                         onSkipNext = { vm.container.playerController.skipNext() },
@@ -674,6 +746,7 @@ internal fun MusicaAppRoot(
                     selectedIndex = selectedTab,
                     hazeState = hazeState,
                     frostedGlassEnabled = bottomGlassActive,
+                    onDarkBackdrop = darkBottomChrome,
                     onSelectTab = { idx ->
                         navigator.clear()
                         selectedTab = idx
@@ -720,8 +793,10 @@ internal fun MusicaAppRoot(
                 },
                 onOpenAudioOutput = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                        AudioOutputRouter.needsBluetoothConnectPermission(context)
+                        AudioOutputRouter.needsBluetoothConnectPermission(context) &&
+                        !btPermissionRequestedOnce
                     ) {
+                        btPermissionRequestedOnce = true
                         btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
                     }
                     showAudioOutputSheet = true
@@ -790,7 +865,9 @@ internal fun MusicaAppRoot(
                     }
                 },
                 onShare = { onShareSong(song) },
-                onShowStats = { showStatsDialog = true },
+                onShowStats = if (actionMenuFromPlayer || song.videoId == playerState.currentSong?.videoId) {
+                    { showStatsDialog = true }
+                } else null,
                 onOpenSleepTimer = if (actionMenuFromPlayer) ({ showSleepSheet = true }) else null,
                 onOpenPlaybackSpeed = if (actionMenuFromPlayer) ({ showSpeedSheet = true }) else null,
                 onOpenEqualizer = if (actionMenuFromPlayer) {
@@ -799,7 +876,10 @@ internal fun MusicaAppRoot(
                         navigator.push(AppRoute.Equalizer)
                     }
                 } else null,
-                onOpenLyricsOffset = if (actionMenuFromPlayer) ({ showLyricsOffsetSheet = true }) else null,
+                onOpenLyricsOffset = if (
+                    actionMenuFromPlayer &&
+                    (lyricsStateForBadge as? UiState.Success)?.data?.isSynced == true
+                ) ({ showLyricsOffsetSheet = true }) else null,
             )
         }
 
@@ -813,15 +893,31 @@ internal fun MusicaAppRoot(
                 isSavedOrSubscribed = isSavedOrSubscribed,
                 hazeState = activeOverlayHazeState,
                 onDismiss = { browseActionTarget = null },
-                onPlay = { vm.playBrowseTarget(target, shuffled = false) },
-                onShuffle = { vm.playBrowseTarget(target, shuffled = true) },
+                onPlay = {
+                    vm.playBrowseTarget(target, shuffled = false) { ok ->
+                        if (!ok) {
+                            Toast.makeText(context, resources.getString(R.string.toast_no_tracks_found), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onShuffle = {
+                    vm.playBrowseTarget(target, shuffled = true) { ok ->
+                        if (!ok) {
+                            Toast.makeText(context, resources.getString(R.string.toast_no_tracks_found), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
                 onPlayNext = {
-                    vm.queueBrowseTarget(target, playNext = true)
-                    Toast.makeText(context, resources.getString(R.string.toast_added_play_next), Toast.LENGTH_SHORT).show()
+                    vm.queueBrowseTarget(target, playNext = true) { ok ->
+                        val msg = if (ok) R.string.toast_added_play_next else R.string.toast_no_tracks_found
+                        Toast.makeText(context, resources.getString(msg), Toast.LENGTH_SHORT).show()
+                    }
                 },
                 onAddToQueue = {
-                    vm.queueBrowseTarget(target, playNext = false)
-                    Toast.makeText(context, resources.getString(R.string.toast_added_queue), Toast.LENGTH_SHORT).show()
+                    vm.queueBrowseTarget(target, playNext = false) { ok ->
+                        val msg = if (ok) R.string.toast_added_queue else R.string.toast_no_tracks_found
+                        Toast.makeText(context, resources.getString(msg), Toast.LENGTH_SHORT).show()
+                    }
                 },
                 onToggleSaveOrSubscribe = {
                     if (target.type == BrowseType.ARTIST) {
@@ -844,28 +940,24 @@ internal fun MusicaAppRoot(
                 },
                 onDownloadAll = if (target.type != BrowseType.ARTIST) {
                     {
-                        vm.downloadBrowseTarget(target)
-                        Toast.makeText(context, resources.getString(R.string.toast_download_started), Toast.LENGTH_SHORT).show()
+                        vm.downloadBrowseTarget(target) { ok ->
+                            val msg = if (ok) R.string.toast_download_started else R.string.toast_no_tracks_found
+                            Toast.makeText(context, resources.getString(msg), Toast.LENGTH_SHORT).show()
+                        }
                     }
                 } else null,
                 onShare = {
-                    val isLocalPlaylist = target.userPlaylist?.playlistId?.startsWith("local_") == true
-                    val shareText = if (isLocalPlaylist) {
-                        target.title
-                    } else {
-                        val shareUrl = when {
-                            target.type == BrowseType.PLAYLIST ->
-                                "https://music.youtube.com/playlist?list=${target.browseId.removePrefix("VL")}"
-                            target.type == BrowseType.ARTIST ->
-                                "https://music.youtube.com/channel/${target.browseId}"
-                            else ->
-                                "https://music.youtube.com/browse/${target.browseId}"
-                        }
-                        "${target.title}\n$shareUrl"
+                    val shareUrl = when {
+                        target.type == BrowseType.PLAYLIST ->
+                            "https://music.youtube.com/playlist?list=${target.browseId.removePrefix("VL")}"
+                        target.type == BrowseType.ARTIST ->
+                            "https://music.youtube.com/channel/${target.browseId}"
+                        else ->
+                            "https://music.youtube.com/browse/${target.browseId}"
                     }
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, shareText)
+                        putExtra(Intent.EXTRA_TEXT, "${target.title}\n$shareUrl")
                     }
                     context.startActivity(Intent.createChooser(shareIntent, target.title))
                 },
@@ -988,7 +1080,23 @@ internal fun MusicaAppRoot(
                 onSelectDevice = vm::setPreferredAudioDevice,
                 onRequestBluetoothPermission = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        val activity = context as? Activity
+                        val permanentlyDenied = btPermissionRequestedOnce &&
+                            activity != null &&
+                            !ActivityCompat.shouldShowRequestPermissionRationale(
+                                activity,
+                                Manifest.permission.BLUETOOTH_CONNECT,
+                            )
+                        if (permanentlyDenied) {
+                            val settingsIntent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(settingsIntent) }
+                        } else {
+                            btPermissionRequestedOnce = true
+                            btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        }
                     }
                 },
                 onDismiss = { showAudioOutputSheet = false },
@@ -1101,6 +1209,7 @@ private fun HomeTabHost(
     vm: MainViewModel,
     authSession: GoogleSession?,
     activeVideoId: String?,
+    isPlaying: Boolean,
     downloadedIds: Set<String>,
     hazeState: HazeState,
     settings: UserSettings,
@@ -1136,6 +1245,7 @@ private fun HomeTabHost(
         profile = authSession?.profile,
         isSignedIn = authSession?.isSignedIn == true,
         activeVideoId = activeVideoId,
+        isPlaying = isPlaying,
         downloadedIds = downloadedIds,
         isRefreshing = homeRefreshing,
         hazeState = hazeState,
@@ -1191,6 +1301,7 @@ private fun MixesTabHost(
     vm: MainViewModel,
     isSignedIn: Boolean,
     activeVideoId: String?,
+    isPlaying: Boolean,
     downloadedIds: Set<String>,
     hazeState: HazeState,
     settings: UserSettings,
@@ -1208,6 +1319,7 @@ private fun MixesTabHost(
         state = mixesState,
         isSignedIn = isSignedIn,
         activeVideoId = activeVideoId,
+        isPlaying = isPlaying,
         downloadedIds = downloadedIds,
         isRefreshing = mixesRefreshing,
         hazeState = hazeState,
@@ -1231,6 +1343,7 @@ private fun LibraryTabHost(
     isSignedIn: Boolean,
     listenerName: String?,
     activeVideoId: String?,
+    isPlaying: Boolean,
     downloadedIds: Set<String>,
     hazeState: HazeState,
     settings: UserSettings,
@@ -1250,6 +1363,8 @@ private fun LibraryTabHost(
     val likedSongs by vm.likedSongs.collectAsStateWithLifecycle()
     val likedSongsLabel = stringResource(R.string.library_liked_songs)
     val localPlaylists by vm.localPlaylists.collectAsStateWithLifecycle()
+    val savedCollections by vm.savedCollections.collectAsStateWithLifecycle()
+    val subscribedArtists by vm.subscribedArtists.collectAsStateWithLifecycle()
     val remoteLibrary by vm.remoteLibrary.collectAsStateWithLifecycle()
     val replaySummary by vm.allTimeReplaySummary.collectAsStateWithLifecycle()
     val libraryRefreshing by vm.libraryRefreshing.collectAsStateWithLifecycle()
@@ -1262,6 +1377,8 @@ private fun LibraryTabHost(
     LibraryScreen(
         likedSongs = likedSongs,
         playlists = localPlaylists,
+        savedCollections = savedCollections,
+        subscribedArtists = subscribedArtists,
         remoteLibraryShelves = remoteLibrary,
         replaySummary = replaySummary,
         listenerName = listenerName,
@@ -1282,9 +1399,7 @@ private fun LibraryTabHost(
         },
         onOpenLikedSongs = { vm.openLikedSongs(likedSongsLabel) },
         onOpenPlaylist = vm::openLocalPlaylist,
-        onCreatePlaylist = vm::createPlaylist,
         onRequestCreatePlaylist = onRequestCreatePlaylist,
-        onTogglePinPlaylist = vm::togglePlaylistPin,
         onPlaylistLongClick = onPlaylistLongClick,
         onOpenDownloads = onOpenDownloads,
         onOpenHistory = onOpenHistory,
@@ -1295,6 +1410,7 @@ private fun LibraryTabHost(
         onSongMore = onSongMore,
         onPlayNext = onPlayNext,
         onAddToQueue = onAddToQueue,
+        isPlaying = isPlaying,
     )
 }
 
@@ -1308,6 +1424,7 @@ private fun SearchTabHost(
     settings: UserSettings,
     bottomPadding: Dp,
     listState: LazyListState,
+    onPlayBrowse: (ShelfItem) -> Unit,
     onBrowseLongClick: (ShelfItem) -> Unit,
     onSongMore: (Song) -> Unit,
     onPlayNext: (Song) -> Unit,
@@ -1346,6 +1463,7 @@ private fun SearchTabHost(
         onDeleteRecent = vm::deleteRecentSearch,
         onRecentClick = vm::handleRecentSearchClick,
         onItemClick = vm::handleSearchResultClick,
+        onPlayBrowse = onPlayBrowse,
         onBrowseLongClick = onBrowseLongClick,
         onSongMore = onSongMore,
         onPlayNext = onPlayNext,
@@ -1432,6 +1550,7 @@ private fun SettingsOverlayHost(
 private fun HistoryOverlayHost(
     vm: MainViewModel,
     activeVideoId: String?,
+    isPlaying: Boolean,
     downloadedIds: Set<String>,
     hazeState: HazeState,
     frostedGlassEnabled: Boolean,
@@ -1445,12 +1564,12 @@ private fun HistoryOverlayHost(
     HistoryScreen(
         events = recentHistory,
         activeVideoId = activeVideoId,
+        isPlaying = isPlaying,
         downloadedIds = downloadedIds,
         hazeState = hazeState,
         frostedGlassEnabled = frostedGlassEnabled,
         bottomPadding = bottomPadding,
         onBack = onBack,
-        onClearHistory = vm::clearHistory,
         onPlaySong = { vm.container.playerController.playSong(it, sourceLabel = historyLabel) },
         onSongMore = onSongMore,
         onRequestClearConfirm = onRequestClearConfirm,
@@ -1532,7 +1651,8 @@ private fun NowPlayingOverlayHost(
     onOpenLyricsShare: (Song, List<LyricsShareLine>, Bitmap?) -> Unit,
     onOpenAudioOutput: () -> Unit,
 ) {
-    val progress by vm.playbackProgress.collectAsStateWithLifecycle()
+    val progressState = vm.playbackProgress.collectAsStateWithLifecycle()
+    val progressProvider = remember(progressState) { { progressState.value } }
     val lyricsState by vm.lyricsState.collectAsStateWithLifecycle()
     val lyricsProviderStatuses by vm.lyricsProviderStatuses.collectAsStateWithLifecycle()
     val lyricsDisplayMode by vm.lyricsDisplayMode.collectAsStateWithLifecycle()
@@ -1544,10 +1664,9 @@ private fun NowPlayingOverlayHost(
 
     NowPlayingSheet(
         playerState = playerState,
-        progress = progress,
+        progressProvider = progressProvider,
         isLiked = currentSong != null && currentSong.videoId in likedIds,
         lyricsState = lyricsState,
-        lyricsDisplayMode = lyricsDisplayMode,
         lyricsTranslationNotice = lyricsTranslationNotice,
         activeAudioOutput = audioOutputSnapshot.activeDevice,
         playerTheme = settings.playerTheme,
@@ -1563,7 +1682,7 @@ private fun NowPlayingOverlayHost(
             SyncedLyricsPanel(
                 song = currentSong,
                 lyricsState = lyricsState,
-                progress = progress,
+                progressProvider = progressProvider,
                 isPlaying = playerState.isPlaying,
                 playbackSpeed = playerState.playbackSpeed,
                 blurUnfocusedLyrics = settings.blurUnfocusedLyrics,

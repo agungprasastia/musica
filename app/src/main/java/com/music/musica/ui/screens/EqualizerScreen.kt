@@ -38,8 +38,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -182,6 +188,7 @@ fun EqualizerScreen(
                         stringResource(R.string.equalizer_manual),
                     ),
                     selectedIndex = EqualizerMode.entries.indexOf(mode),
+                    enabled = enabled,
                     onSelect = { idx ->
                         if (enabled) onSetMode(EqualizerMode.entries[idx])
                     },
@@ -722,6 +729,19 @@ private fun BandSliders(
     onChange: (List<Float>) -> Unit,
 ) {
     val locale = LocalLocale.current.platformLocale
+    val draftBands = remember {
+        androidx.compose.runtime.mutableStateListOf<Float>().apply {
+            addAll(List(EqLayout.MANUAL_COUNT) { idx -> bands.getOrElse(idx) { 0f } })
+        }
+    }
+    var activeDragCount by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(bands, activeDragCount) {
+        if (activeDragCount == 0) {
+            for (i in 0 until EqLayout.MANUAL_COUNT) {
+                draftBands[i] = bands.getOrElse(i) { 0f }
+            }
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -729,7 +749,7 @@ private fun BandSliders(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         EqLayout.MANUAL_BANDS_HZ.forEachIndexed { index, hz ->
-            val value = bands.getOrElse(index) { 0f }
+            val value = draftBands.getOrElse(index) { 0f }
             Column(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -748,11 +768,12 @@ private fun BandSliders(
                 BandFader(
                     value = value,
                     enabled = enabled,
+                    onDragStateChange = { dragging ->
+                        activeDragCount = (activeDragCount + if (dragging) 1 else -1).coerceAtLeast(0)
+                    },
                     onChange = { updated ->
-                        val next = List(EqLayout.MANUAL_COUNT) { i ->
-                            if (i == index) updated else bands.getOrElse(i) { 0f }
-                        }
-                        onChange(next)
+                        draftBands[index] = updated
+                        onChange(draftBands.toList())
                     },
                 )
                 Spacer(Modifier.height(8.dp))
@@ -772,6 +793,7 @@ private fun BandSliders(
 private fun BandFader(
     value: Float,
     enabled: Boolean,
+    onDragStateChange: (Boolean) -> Unit = {},
     onChange: (Float) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -783,6 +805,7 @@ private fun BandFader(
     val range = EqLayout.MANUAL_RANGE_DB
     val latest by rememberUpdatedState(value)
     val currentOnChange by rememberUpdatedState(onChange)
+    val currentOnDragStateChange by rememberUpdatedState(onDragStateChange)
 
     Canvas(
         modifier = Modifier
@@ -793,31 +816,36 @@ private fun BandFader(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
-                    var last = latest
-                    fun report(offset: Offset) {
-                        val inset = KNOB_RADIUS.toPx()
-                        val usable = (size.height - inset * 2).coerceAtLeast(1f)
-                        val fraction = ((offset.y - inset) / usable).coerceIn(0f, 1f)
-                        val raw = (1f - fraction * 2f) * range
-                        val snapped = snapGain(raw, range)
-                        if (abs(snapped - last) > 0.001f) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            last = snapped
-                            currentOnChange(snapped)
+                    currentOnDragStateChange(true)
+                    try {
+                        var last = latest
+                        fun report(offset: Offset) {
+                            val inset = KNOB_RADIUS.toPx()
+                            val usable = (size.height - inset * 2).coerceAtLeast(1f)
+                            val fraction = ((offset.y - inset) / usable).coerceIn(0f, 1f)
+                            val raw = (1f - fraction * 2f) * range
+                            val snapped = snapGain(raw, range)
+                            if (abs(snapped - last) > 0.001f) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                last = snapped
+                                currentOnChange(snapped)
+                            }
                         }
-                    }
-                    report(down.position)
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            change.consume()
-                            break
+                        report(down.position)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            if (change.positionChanged()) {
+                                change.consume()
+                                report(change.position)
+                            }
                         }
-                        if (change.positionChanged()) {
-                            change.consume()
-                            report(change.position)
-                        }
+                    } finally {
+                        currentOnDragStateChange(false)
                     }
                 }
             },
@@ -905,7 +933,11 @@ private fun BalanceControl(
     val fillColor = MaterialTheme.colorScheme.primary
     val knobColor = Color.White
     val knobStroke = if (isDark) Color.Transparent else Color.Black.copy(alpha = 0.12f)
-    val latest by rememberUpdatedState(balance)
+    var draftBalance by remember { androidx.compose.runtime.mutableFloatStateOf(balance) }
+    var dragging by remember { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(balance, dragging) {
+        if (!dragging) draftBalance = balance
+    }
     val currentOnChange by rememberUpdatedState(onChange)
 
     Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -916,7 +948,7 @@ private fun BalanceControl(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = String.format(locale, "%.2f", balance),
+                text = String.format(locale, "%.2f", draftBalance),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -937,34 +969,66 @@ private fun BalanceControl(
                     if (!enabled) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        down.consume()
-                        var last = latest
-                        fun report(offset: Offset) {
+                        val slop = viewConfiguration.touchSlop
+                        var dragStarted = false
+                        var cancelledByVertical = false
+                        var lastDraft = draftBalance
+                        var lastPersisted = draftBalance
+                        fun computeBalance(x: Float): Float {
                             val inset = KNOB_RADIUS.toPx()
                             val usable = (size.width - inset * 2).coerceAtLeast(1f)
-                            val fraction = ((offset.x - inset) / usable).coerceIn(0f, 1f)
+                            val fraction = ((x - inset) / usable).coerceIn(0f, 1f)
                             val raw = fraction * 2f - 1f
-                            val snapped = if (abs(raw) < BALANCE_DETENT) 0f else raw
-                            if (abs(snapped - last) > 0.004f) {
-                                if (snapped == 0f && last != 0f) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                last = snapped
+                            return if (abs(raw) < BALANCE_DETENT) 0f else raw
+                        }
+                        fun updateDraft(x: Float, forcePersist: Boolean) {
+                            val snapped = computeBalance(x)
+                            if (snapped == 0f && lastDraft != 0f) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            lastDraft = snapped
+                            draftBalance = snapped
+                            if (forcePersist || abs(snapped - lastPersisted) >= 0.04f || snapped == 0f) {
+                                lastPersisted = snapped
                                 currentOnChange(snapped)
                             }
                         }
-                        report(down.position)
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                change.consume()
-                                break
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (change.isConsumed) {
+                                    cancelledByVertical = true
+                                    break
+                                }
+                                if (!change.pressed) {
+                                    change.consume()
+                                    updateDraft(change.position.x, forcePersist = true)
+                                    break
+                                }
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                if (!dragStarted) {
+                                    if (abs(dy) > slop && abs(dy) > abs(dx)) {
+                                        cancelledByVertical = true
+                                        break
+                                    }
+                                    if (abs(dx) > slop) {
+                                        dragStarted = true
+                                        dragging = true
+                                        change.consume()
+                                        updateDraft(change.position.x, forcePersist = false)
+                                    }
+                                } else if (change.positionChanged()) {
+                                    change.consume()
+                                    updateDraft(change.position.x, forcePersist = false)
+                                }
                             }
-                            if (change.positionChanged()) {
-                                change.consume()
-                                report(change.position)
+                        } finally {
+                            if (dragStarted && !cancelledByVertical && abs(lastDraft - lastPersisted) > 0.001f) {
+                                currentOnChange(lastDraft)
                             }
+                            dragging = false
                         }
                     }
                 },
@@ -974,7 +1038,7 @@ private fun BalanceControl(
             val centreY = size.height / 2f
             val centreX = inset + usable / 2f
             val trackHeight = TRACK_WIDTH.toPx()
-            val knobX = inset + usable * (balance + 1f) / 2f
+            val knobX = inset + usable * (draftBalance + 1f) / 2f
 
             drawRoundRect(
                 color = trackColor,
@@ -982,7 +1046,7 @@ private fun BalanceControl(
                 size = Size(usable, trackHeight),
                 cornerRadius = CornerRadius(trackHeight / 2f),
             )
-            if (abs(balance) > 0.004f) {
+            if (abs(draftBalance) > 0.004f) {
                 drawRoundRect(
                     color = fillColor,
                     topLeft = Offset(minOf(centreX, knobX), centreY - trackHeight / 2f),

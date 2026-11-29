@@ -174,6 +174,10 @@ class LyricsRepository(
         forceSource = source,
     )
 
+    suspend fun persistSelection(videoId: String, result: LyricsResult) {
+        runCatching { cacheWrite(videoId, result) }
+    }
+
     suspend fun saveOffset(videoId: String, offsetMs: Long) {
         runCatching { offsetWrite(videoId, offsetMs) }
     }

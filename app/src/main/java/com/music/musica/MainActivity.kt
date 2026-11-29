@@ -57,11 +57,13 @@ class MainActivity : AppCompatActivity() {
             val loadedSettings by vm.loadedSettings.collectAsStateWithLifecycle()
 
             MusicaTheme(themeMode = loadedSettings?.themeMode ?: ThemeMode.SYSTEM) {
-                if (loadedSettings == null) {
+                val resolvedSettings = loadedSettings
+                if (resolvedSettings == null) {
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
                 } else {
                     MusicaAppRoot(
                         vm = vm,
+                        initialSettings = resolvedSettings,
                         onOpenEqualizer = ::openSystemEqualizer,
                         onApplyLanguage = ::applyAppLanguage,
                         onShareSong = ::shareSong,

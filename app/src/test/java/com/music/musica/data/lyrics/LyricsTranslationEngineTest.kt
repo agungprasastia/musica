@@ -100,4 +100,35 @@ class LyricsTranslationEngineTest {
             parsed,
         )
     }
+
+    @Test
+    fun romanize_returnsFailureWithoutCachingWhenEndpointReturnsBlankOrUnchangedText() = runTest {
+        val tmpDir = Files.createTempDirectory("musica_rom_fail").toFile()
+        try {
+            var calls = 0
+            val engine = LyricsTranslationEngine(
+                cacheDir = tmpDir,
+                translateBatchTransport = { text, _, _, _ ->
+                    calls++
+                    // Endpoint echoes back non-Latin script unchanged without transliteration
+                    LyricsTranslationEngine.TranslateBatchResponse(
+                        translatedText = "",
+                        romanizedText = text,
+                        detectedSourceLang = "ja",
+                    )
+                },
+            )
+            val lines = listOf(LyricLine(1_000L, 4_000L, "夜に駆ける"))
+            val first = engine.romanize("vid_jp_fail", lines)
+            assertTrue(first is LyricsTranslationOutcome.Failure)
+            assertEquals(1, calls)
+
+            // Must NOT have cached the failed result; retrying invokes transport again
+            val second = engine.romanize("vid_jp_fail", lines)
+            assertTrue(second is LyricsTranslationOutcome.Failure)
+            assertEquals(2, calls)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

@@ -5,6 +5,7 @@ import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
 import com.music.musica.R
 import com.music.musica.core.auth.SapisidHashSigner
 import com.music.musica.ui.components.FrostedCircleButton
@@ -46,10 +48,25 @@ fun YtMusicLoginWebView(
     onDismiss: () -> Unit,
 ) {
     var captured by remember { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var canGoBack by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = canGoBack) {
+        val wv = webViewRef
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack()
+        } else {
+            canGoBack = false
+            onDismiss()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { CookieManager.getInstance().flush() }
+            runCatching {
+                val cm = CookieManager.getInstance()
+                cm.removeAllCookies { runCatching { cm.flush() } }
+            }
         }
     }
 
@@ -87,19 +104,33 @@ fun YtMusicLoginWebView(
                 cookieManager.setAcceptCookie(true)
 
                 WebView(ctx).apply {
+                    webViewRef = this
                     cookieManager.setAcceptThirdPartyCookies(this, true)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
                     webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
-                            false
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val scheme = request?.url?.scheme?.lowercase()
+                            return scheme != "https"
+                        }
+
+                        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                            canGoBack = view?.canGoBack() == true
+                        }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
+                            canGoBack = view?.canGoBack() == true
                             if (captured || url == null) return
-                            if (url.startsWith("https://music.youtube.com")) {
+                            val uri = runCatching { url.toUri() }.getOrNull() ?: return
+                            if (uri.scheme.equals("https", ignoreCase = true) &&
+                                uri.host.equals("music.youtube.com", ignoreCase = true)
+                            ) {
                                 val cookie = cookieManager.getCookie("https://music.youtube.com")
                                 if (SapisidHashSigner.extractSapisid(cookie) != null && !cookie.isNullOrBlank()) {
                                     captured = true
+                                    cookieManager.removeAllCookies { runCatching { cookieManager.flush() } }
                                     onCookieCaptured(cookie)
                                 }
                             }
@@ -111,6 +142,7 @@ fun YtMusicLoginWebView(
                 }
             },
             onRelease = { webView ->
+                if (webViewRef === webView) webViewRef = null
                 webView.stopLoading()
                 webView.destroy()
             },

@@ -105,8 +105,16 @@ class KeystoreAuthStoreTest {
     }
 
     @Test
-    fun saveVisitorData_usedAsFallbackWhenSessionHasNoVisitorData() {
+    fun saveVisitorData_usedAsFallbackWhenSessionHasNoVisitorDataAndClearedOnSignOut() {
         authStore.saveVisitorData("guest_visitor_123")
+        assertEquals("guest_visitor_123", authStore.getVisitorData())
+
+        authStore.saveSession(
+            GoogleSession(
+                cookie = "SAPISID=token_1",
+                visitorData = null,
+            ),
+        )
         assertEquals("guest_visitor_123", authStore.getVisitorData())
 
         authStore.saveSession(
@@ -117,8 +125,9 @@ class KeystoreAuthStoreTest {
         )
         assertEquals("session_visitor_456", authStore.getVisitorData())
 
+        // Clearing session also wipes visitorData so signed-in account identifiers never leak
         authStore.clearSession()
-        assertEquals("guest_visitor_123", authStore.getVisitorData())
+        assertNull(authStore.getVisitorData())
     }
 
     @Test

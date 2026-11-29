@@ -2,6 +2,7 @@ package com.music.musica.data.stream
 
 import com.music.musica.core.network.HttpClients
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -73,6 +74,7 @@ class StreamResolver(
     private data class CacheEntry(val stream: ResolvedStream, val expiresAtMs: Long)
 
     private val cache = ConcurrentHashMap<CacheKey, CacheEntry>()
+    private val inFlight = ConcurrentHashMap<CacheKey, CompletableDeferred<Result<ResolvedStream>>>()
 
     suspend fun resolve(
         videoId: String,
@@ -87,33 +89,53 @@ class StreamResolver(
             cache[key]?.takeIf { it.expiresAtMs > now }?.let { cached ->
                 return Result.success(cached.stream)
             }
+            inFlight[key]?.let { existing ->
+                return existing.await()
+            }
         } else {
             invalidate(videoId)
+        }
+
+        val mine = CompletableDeferred<Result<ResolvedStream>>()
+        if (!forceRefresh) {
+            val prev = inFlight.putIfAbsent(key, mine)
+            if (prev != null) return prev.await()
         }
 
         val shouldProbe = forceRefresh || probeOnFirstResolve
         val candidates = listOfNotNull(primary, fallback)
         var lastError: Throwable? = null
 
-        for (source in candidates) {
-            val resolved = runCatching { source.resolve(videoId, ceilingKbps) }
-                .onFailure {
-                    if (it is CancellationException) throw it
-                    lastError = it
+        return try {
+            for (source in candidates) {
+                val resolved = runCatching { source.resolve(videoId, ceilingKbps) }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        lastError = it
+                    }
+                    .getOrNull()
+                    ?: continue
+
+                if (!shouldProbe || prober.isPlayable(resolved)) {
+                    val stamped = resolved.copy(resolvedAtMs = now)
+                    cache[key] = CacheEntry(stamped, now + cacheTtlMs)
+                    val ok = Result.success(stamped)
+                    mine.complete(ok)
+                    return ok
                 }
-                .getOrNull()
-                ?: continue
-
-            if (!shouldProbe || prober.isPlayable(resolved)) {
-                val stamped = resolved.copy(resolvedAtMs = now)
-                cache[key] = CacheEntry(stamped, now + cacheTtlMs)
-                return Result.success(stamped)
             }
-        }
 
-        return Result.failure(
-            lastError ?: IOException("Unable to resolve playable audio stream for $videoId"),
-        )
+            val failure = Result.failure<ResolvedStream>(
+                lastError ?: IOException("Unable to resolve playable audio stream for $videoId"),
+            )
+            mine.complete(failure)
+            failure
+        } catch (ce: CancellationException) {
+            mine.cancel(ce)
+            throw ce
+        } finally {
+            inFlight.remove(key, mine)
+        }
     }
 
     fun invalidate(videoId: String) {

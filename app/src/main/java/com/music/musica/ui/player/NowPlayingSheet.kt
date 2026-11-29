@@ -116,6 +116,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -139,7 +140,6 @@ import com.music.musica.core.model.UiState
 import com.music.musica.core.model.formatDuration
 import com.music.musica.core.model.upsizeArtworkUrl
 import com.music.musica.data.lyrics.LyricLine
-import com.music.musica.data.lyrics.LyricsDisplayMode
 import com.music.musica.data.lyrics.LyricsResult
 import com.music.musica.data.lyrics.SyncedLyricsParser
 import com.music.musica.playback.AudioOutputDevice
@@ -169,7 +169,7 @@ enum class NowPlayingTab {
 private const val COLLAPSE_DURATION_MS = 420
 private const val LYRICS_DECK_IDLE_HIDE_MS = 5_000L
 private const val UNAVAILABLE_FADE_MS = 5_000L
-private val TOP_STRIP_HEIGHT = 44.dp
+private val TOP_STRIP_HEIGHT = 50.dp
 private val COLLAPSED_THUMB_SIZE = 54.dp
 private val COLLAPSED_HEADER_GAP = 12.dp
 private val CREDITS_COLLAPSED_INSET = COLLAPSED_THUMB_SIZE + COLLAPSED_HEADER_GAP // 66.dp
@@ -195,10 +195,9 @@ private val LYRIC_STRIP_HEIGHT = 34.dp
 @Composable
 fun NowPlayingSheet(
     playerState: PlayerUiState,
-    progress: PlaybackProgress,
+    progressProvider: () -> PlaybackProgress,
     isLiked: Boolean,
     lyricsState: UiState<LyricsResult?> = UiState.Success(null),
-    lyricsDisplayMode: LyricsDisplayMode = LyricsDisplayMode.ORIGINAL,
     lyricsTranslationNotice: String? = null,
     activeAudioOutput: AudioOutputDevice? = null,
     playerTheme: PlayerTheme = PlayerTheme.DEFAULT,
@@ -246,8 +245,8 @@ fun NowPlayingSheet(
     val backdropLayer = rememberGraphicsLayer()
 
     var activeTab by remember { mutableStateOf(NowPlayingTab.ARTWORK) }
-    var scrubbing by remember { mutableStateOf(false) }
-    var scrubValue by remember { mutableFloatStateOf(0f) }
+    var scrubbing by remember(song.videoId) { mutableStateOf(false) }
+    var scrubValue by remember(song.videoId) { mutableFloatStateOf(0f) }
     var lyricsDeckVisible by remember { mutableStateOf(true) }
     var lyricsDeckInteractionTick by remember { mutableIntStateOf(0) }
     var lastSwipeDirection by remember { mutableIntStateOf(0) }
@@ -266,6 +265,11 @@ fun NowPlayingSheet(
 
     val targetCollapse = if (activeTab != NowPlayingTab.ARTWORK) 1f else 0f
     LaunchedEffect(targetCollapse, reduceAnimation) {
+        if (targetCollapse == 1f) {
+            val start = maxOf(collapseAnim.value, queuePullAnim.value).coerceIn(0f, 1f)
+            collapseAnim.snapTo(start)
+            queuePullAnim.snapTo(0f)
+        }
         if (reduceAnimation) {
             collapseAnim.snapTo(targetCollapse)
         } else {
@@ -285,6 +289,14 @@ fun NowPlayingSheet(
             lyricsDeckVisible = true
             if (lyricsPickingActive) onLyricsPickingChange(false)
         } else {
+            lyricsDeckVisible = true
+            lyricsDeckInteractionTick++
+        }
+    }
+
+    // Auto-reveal lower deck when a translation/romanization notice arrives so it is never hidden off-screen
+    LaunchedEffect(lyricsTranslationNotice) {
+        if (!lyricsTranslationNotice.isNullOrBlank() && activeTab == NowPlayingTab.LYRICS) {
             lyricsDeckVisible = true
             lyricsDeckInteractionTick++
         }
@@ -310,16 +322,13 @@ fun NowPlayingSheet(
     val syncedResult = lyricsData?.takeIf { it.isSynced && it.lines.isNotEmpty() }
     val previewClock = rememberLyricClock(
         trackKey = song.videoId,
-        positionMs = progress.positionMs,
-        sampledAtNanos = progress.sampledAtNanos,
-        seekGeneration = progress.seekGeneration,
+        progressProvider = progressProvider,
         offsetMs = lyricsData?.offsetMs ?: 0L,
         isPlaying = playerState.isPlaying,
         playbackSpeed = playerState.playbackSpeed,
         active = activeTab != NowPlayingTab.LYRICS && showLyricsPreviewStrip && syncedResult != null,
     )
 
-    val sheetCorner = ((dismissOffsetY.value / dismissThresholdPx).coerceIn(0f, 1f) * 32f).dp
     val showDeckInLyrics = activeTab != NowPlayingTab.LYRICS || (lyricsDeckVisible && !lyricsPickingActive)
     val deckVisibilityAnim by animateFloatAsState(
         targetValue = if (showDeckInLyrics) 1f else 0f,
@@ -341,7 +350,11 @@ fun NowPlayingSheet(
         modifier = Modifier
             .fillMaxSize()
             .offset { IntOffset(0, dismissOffsetY.value.roundToInt()) }
-            .clip(RoundedCornerShape(topStart = sheetCorner, topEnd = sheetCorner))
+            .graphicsLayer {
+                val cornerPx = ((dismissOffsetY.value / dismissThresholdPx).coerceIn(0f, 1f) * 32.dp.toPx())
+                shape = RoundedCornerShape(topStart = cornerPx, topEnd = cornerPx)
+                clip = cornerPx > 0.5f
+            }
             .then(if (playerHazeState != null) Modifier.hazeSource(playerHazeState) else Modifier),
     ) {
         val screenW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -386,15 +399,19 @@ fun NowPlayingSheet(
             maxOf(collapseAnim.value, queuePullAnim.value).coerceIn(0f, 1f)
         }
 
-        // ---- 1. Seamless Backdrop (recorded into GraphicsLayer for PNG LyricsShareSheet) ----
+        // ---- 1. Seamless Backdrop (recorded into GraphicsLayer only while Lyrics tab is active) ----
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .drawWithContent {
-                    backdropLayer.record {
-                        this@drawWithContent.drawContent()
+                    if (activeTab == NowPlayingTab.LYRICS) {
+                        backdropLayer.record {
+                            this@drawWithContent.drawContent()
+                        }
+                        drawLayer(backdropLayer)
+                    } else {
+                        drawContent()
                     }
-                    drawLayer(backdropLayer)
                 },
         ) {
             PlayerBackdrop(
@@ -409,7 +426,9 @@ fun NowPlayingSheet(
         }
 
         // ---- 2. Subview Layer (Lyrics or Queue) fading in below collapsed header ----
-        val showingQueuePull = activeTab == NowPlayingTab.ARTWORK && queuePullAnim.value > 0.02f
+        val showingQueuePull by remember {
+            derivedStateOf { activeTab == NowPlayingTab.ARTWORK && queuePullAnim.value > 0.02f }
+        }
         val effectiveSubview = when {
             activeTab != NowPlayingTab.ARTWORK -> activeTab
             showingQueuePull -> NowPlayingTab.QUEUE
@@ -418,19 +437,22 @@ fun NowPlayingSheet(
 
         if (effectiveSubview != null) {
             val scrollSlopPx = with(density) { 20.dp.toPx() }
+            val currentActiveTab by rememberUpdatedState(activeTab)
+            val currentPicking by rememberUpdatedState(lyricsPickingActive)
+            val currentDeckVisible by rememberUpdatedState(lyricsDeckVisible)
             val lyricsNestedScroll = remember(scrollSlopPx) {
                 var accumY = 0f
                 object : NestedScrollConnection {
                     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                        if (source == NestedScrollSource.UserInput && activeTab == NowPlayingTab.LYRICS && !lyricsPickingActive) {
+                        if (source == NestedScrollSource.UserInput && currentActiveTab == NowPlayingTab.LYRICS && !currentPicking) {
                             if ((available.y < 0f && accumY > 0f) || (available.y > 0f && accumY < 0f)) {
                                 accumY = 0f
                             }
                             accumY += available.y
-                            if (accumY <= -scrollSlopPx && lyricsDeckVisible) {
+                            if (accumY <= -scrollSlopPx && currentDeckVisible) {
                                 lyricsDeckVisible = false
                                 accumY = 0f
-                            } else if (accumY >= scrollSlopPx && !lyricsDeckVisible) {
+                            } else if (accumY >= scrollSlopPx && !currentDeckVisible) {
                                 lyricsDeckVisible = true
                                 lyricsDeckInteractionTick++
                                 accumY = 0f
@@ -464,11 +486,9 @@ fun NowPlayingSheet(
                     .nestedScroll(lyricsNestedScroll)
                     .pointerInput(activeTab, lyricsDeckVisible, lyricsPickingActive) {
                         if (activeTab == NowPlayingTab.LYRICS && !lyricsDeckVisible && !lyricsPickingActive) {
-                            detectTapGestures { offset ->
-                                if (offset.y >= size.height * 0.45f) {
-                                    lyricsDeckVisible = true
-                                    lyricsDeckInteractionTick++
-                                }
+                            detectTapGestures {
+                                lyricsDeckVisible = true
+                                lyricsDeckInteractionTick++
                             }
                         }
                     },
@@ -486,8 +506,12 @@ fun NowPlayingSheet(
                         QueuePanel(
                             queue = playerState.queue,
                             currentIndex = playerState.currentIndex,
+                            isPlaying = playerState.isPlaying,
                             autoplayEnabled = playerState.autoplayEnabled,
-                            onSelectIndex = onSelectQueueIndex,
+                            onSelectIndex = { idx ->
+                                lastSwipeDirection = 0
+                                onSelectQueueIndex(idx)
+                            },
                             onMoveItem = onMoveQueueItem,
                             onRemoveItem = onRemoveQueueItem,
                             onClearUpcoming = onClearUpcomingQueue,
@@ -571,6 +595,8 @@ fun NowPlayingSheet(
                                     val dx = artSwipeX.value
                                     val dy = dismissOffsetY.value
                                     val qPull = queuePullAnim.value
+                                    var dismissed = false
+                                    var openedQueue = false
                                     when {
                                         lockedAxis == 1 && abs(dx) >= skipThresholdPx -> {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -578,9 +604,11 @@ fun NowPlayingSheet(
                                             if (dx < 0f) currentOnSkipNext() else currentOnSkipPrevious()
                                         }
                                         lockedAxis == 2 && dy >= dismissThresholdPx -> {
+                                            dismissed = true
                                             currentOnDismiss()
                                         }
                                         lockedAxis == 2 && qPull >= 0.34f -> {
+                                            openedQueue = true
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             activeTab = NowPlayingTab.QUEUE
                                         }
@@ -588,10 +616,12 @@ fun NowPlayingSheet(
                                     scope.launch {
                                         artSwipeX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
                                     }
-                                    scope.launch {
-                                        dismissOffsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                    if (!dismissed) {
+                                        scope.launch {
+                                            dismissOffsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                        }
                                     }
-                                    if (activeTab == NowPlayingTab.ARTWORK) {
+                                    if (!openedQueue && activeTab == NowPlayingTab.ARTWORK) {
                                         scope.launch {
                                             queuePullAnim.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 380f))
                                         }
@@ -708,7 +738,7 @@ fun NowPlayingSheet(
             Box(
                 modifier = Modifier
                     .width(96.dp)
-                    .height(16.dp)
+                    .height(22.dp)
                     .clip(CircleShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -750,7 +780,7 @@ fun NowPlayingSheet(
                             activeTab = if (activeTab == NowPlayingTab.QUEUE) NowPlayingTab.ARTWORK else NowPlayingTab.QUEUE
                         }
                     }
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
 
@@ -778,7 +808,8 @@ fun NowPlayingSheet(
                     .layout { measurable, constraints ->
                         val p = collapseProgress()
                         val startPad = (collapsedInsetPx * p).roundToInt()
-                        val maxW = (constraints.maxWidth - startPad).coerceAtLeast(0)
+                        val sc = (1f - 0.16f * p).coerceAtLeast(0.5f)
+                        val maxW = ((constraints.maxWidth - startPad) / sc).roundToInt().coerceAtLeast(0)
                         val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = maxW))
                         layout(constraints.maxWidth, placeable.height) {
                             placeable.place(startPad, 0)
@@ -823,13 +854,21 @@ fun NowPlayingSheet(
                             ),
                             color = Color.White,
                             maxLines = 1,
+                            overflow = if (reduceAnimation) TextOverflow.Ellipsis else TextOverflow.Clip,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .fadingEndMarquee()
-                                .basicMarquee(
-                                    iterations = Int.MAX_VALUE,
-                                    initialDelayMillis = 3500,
-                                    velocity = 28.dp,
+                                .then(
+                                    if (!reduceAnimation) {
+                                        Modifier
+                                            .fadingEndMarquee()
+                                            .basicMarquee(
+                                                iterations = Int.MAX_VALUE,
+                                                initialDelayMillis = 3500,
+                                                velocity = 28.dp,
+                                            )
+                                    } else {
+                                        Modifier
+                                    },
                                 ),
                         )
                     }
@@ -837,6 +876,7 @@ fun NowPlayingSheet(
                     TappableArtistsLine(
                         song = song,
                         interactive = activeTab == NowPlayingTab.ARTWORK && onGoToArtist != null,
+                        reduceAnimation = reduceAnimation,
                         onArtistClick = { artistId ->
                             onDismiss()
                             onGoToArtist?.invoke(artistId)
@@ -845,10 +885,10 @@ fun NowPlayingSheet(
                 }
             }
 
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(8.dp))
 
             // Frosted GlassDiscPair: Star favorite + context-aware More / Share / Close
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 GlassDiscButton(
                     icon = if (isLiked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                     contentDescription = stringResource(if (isLiked) R.string.menu_unlike else R.string.menu_like),
@@ -888,14 +928,6 @@ fun NowPlayingSheet(
         }
 
         // ---- 6. Sliding Lower Player Deck (Auto-hides cleanly in Lyrics mode) ----
-        val durationMs = progress.durationMs.coerceAtLeast(1L)
-        val displayPosMs = if (scrubbing) (scrubValue * durationMs).toLong() else progress.positionMs
-        val sliderFraction = if (scrubbing) {
-            scrubValue
-        } else {
-            (progress.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-        }
-        val remainingMs = (durationMs - displayPosMs).coerceAtLeast(0L)
         val isHighQuality = playerState.nerdStats.isHighQuality
 
         Column(
@@ -915,7 +947,6 @@ fun NowPlayingSheet(
                 song = song,
                 activeTab = activeTab,
                 lyricsState = lyricsState,
-                lyricsDisplayMode = lyricsDisplayMode,
                 lyricsTranslationNotice = lyricsTranslationNotice,
                 showPreviewStrip = showLyricsPreviewStrip,
                 clock = previewClock,
@@ -924,66 +955,29 @@ fun NowPlayingSheet(
                 onOpenProviders = onOpenLyricsProviders,
             )
 
-            // Scrubber + Lifted Timestamps + Borderless High Quality Label (>= 256 kbps only)
-            ThinSlider(
-                value = sliderFraction,
-                onValueChange = {
+            // Scrubber + Lifted Timestamps + Borderless High Quality Label (isolated 4Hz recomposition scope)
+            NowPlayingScrubberSection(
+                progressProvider = progressProvider,
+                scrubbing = scrubbing,
+                scrubValue = scrubValue,
+                showRemainingTime = showRemainingTime,
+                isHighQuality = isHighQuality,
+                onScrubChange = { next ->
                     scrubbing = true
-                    scrubValue = it
+                    scrubValue = next
                     lyricsDeckInteractionTick++
                 },
-                onValueChangeFinished = {
-                    onSeekTo((scrubValue * durationMs).toLong())
+                onScrubFinish = { seekMs ->
+                    onSeekTo(seekMs)
                     scrubbing = false
                     lyricsDeckInteractionTick++
                 },
-                activeColor = Color.White,
-                inactiveColor = Color.White.copy(alpha = 0.26f),
-                restHeight = 7.dp,
-                dragHeight = 12.dp,
+                onScrubCancel = { scrubbing = false },
+                onToggleRemainingTime = {
+                    lyricsDeckInteractionTick++
+                    onToggleRemainingTime()
+                },
             )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .offset(y = (-7).dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = formatDuration(displayPosMs),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                        color = Color.White.copy(alpha = 0.70f),
-                    )
-
-                    Text(
-                        text = if (showRemainingTime) "-${formatDuration(remainingMs)}" else formatDuration(progress.durationMs),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                        color = Color.White.copy(alpha = 0.70f),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                lyricsDeckInteractionTick++
-                                onToggleRemainingTime()
-                            }
-                            .padding(horizontal = 2.dp),
-                    )
-                }
-
-                if (isHighQuality) {
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .padding(horizontal = 48.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        HighQualityCenterLabel()
-                    }
-                }
-            }
 
             // Tactile Transport Row: Conveyor SkipPrev | Cross-Blur Play/Pause | Conveyor SkipNext
             Row(
@@ -1068,7 +1062,11 @@ fun NowPlayingSheet(
                 AnimatedContent(
                     targetState = activeTab == NowPlayingTab.QUEUE,
                     transitionSpec = {
-                        fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+                        if (reduceAnimation) {
+                            fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                        } else {
+                            fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+                        }
                     },
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.TopCenter,
@@ -1164,7 +1162,6 @@ private fun CurrentLyricStrip(
     song: Song,
     activeTab: NowPlayingTab,
     lyricsState: UiState<LyricsResult?>,
-    lyricsDisplayMode: LyricsDisplayMode,
     lyricsTranslationNotice: String?,
     showPreviewStrip: Boolean,
     clock: androidx.compose.runtime.MutableLongState,
@@ -1184,9 +1181,9 @@ private fun CurrentLyricStrip(
 
     // In LYRICS tab, the fixed slot transforms into the clickable underlined provider/status link
     if (activeTab == NowPlayingTab.LYRICS) {
+        val showingNotice = !lyricsTranslationNotice.isNullOrBlank()
         val statusText = when {
-            !lyricsTranslationNotice.isNullOrBlank() && lyricsDisplayMode != LyricsDisplayMode.ORIGINAL ->
-                lyricsTranslationNotice
+            showingNotice -> lyricsTranslationNotice
             lyricsState is UiState.Loading -> loadingLine
             lyricsData != null && lyricsData.lines.isNotEmpty() ->
                 stringResource(R.string.player_lyrics_by, lyricsData.source.displayName)
@@ -1203,14 +1200,18 @@ private fun CurrentLyricStrip(
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
-                    textDecoration = if (lyricsState !is UiState.Loading) TextDecoration.Underline else TextDecoration.None,
+                    textDecoration = if (!showingNotice && lyricsState !is UiState.Loading) {
+                        TextDecoration.Underline
+                    } else {
+                        TextDecoration.None
+                    },
                 ),
-                color = Color.White.copy(alpha = 0.72f),
+                color = Color.White.copy(alpha = if (showingNotice) 0.90f else 0.72f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onOpenProviders)
+                    .then(if (!showingNotice) Modifier.clickable(onClick = onOpenProviders) else Modifier)
                     .padding(vertical = 4.dp),
             )
         }
@@ -1392,6 +1393,75 @@ private fun StripIconTextRow(
     }
 }
 
+@Composable
+private fun NowPlayingScrubberSection(
+    progressProvider: () -> PlaybackProgress,
+    scrubbing: Boolean,
+    scrubValue: Float,
+    showRemainingTime: Boolean,
+    isHighQuality: Boolean,
+    onScrubChange: (Float) -> Unit,
+    onScrubFinish: (Long) -> Unit,
+    onScrubCancel: () -> Unit,
+    onToggleRemainingTime: () -> Unit,
+) {
+    val progress = progressProvider()
+    val durationMs = progress.durationMs.coerceAtLeast(1L)
+    val displayPosMs = if (scrubbing) (scrubValue * durationMs).toLong() else progress.positionMs
+    val sliderFraction = if (scrubbing) {
+        scrubValue
+    } else {
+        (progress.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    }
+    val remainingMs = (durationMs - displayPosMs).coerceAtLeast(0L)
+
+    ThinSlider(
+        value = sliderFraction,
+        onValueChange = onScrubChange,
+        onValueChangeFinished = { onScrubFinish((scrubValue * durationMs).toLong()) },
+        onValueChangeCancel = onScrubCancel,
+        activeColor = Color.White,
+        inactiveColor = Color.White.copy(alpha = 0.26f),
+        restHeight = 7.dp,
+        dragHeight = 12.dp,
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .offset(y = (-7).dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = formatDuration(displayPosMs),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+            color = Color.White.copy(alpha = 0.70f),
+            maxLines = 1,
+        )
+
+        if (isHighQuality) {
+            HighQualityCenterLabel(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
+            )
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+
+        Text(
+            text = if (showRemainingTime) "-${formatDuration(remainingMs)}" else formatDuration(progress.durationMs),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+            color = Color.White.copy(alpha = 0.70f),
+            maxLines = 1,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onToggleRemainingTime)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+    }
+}
+
 // ---- Credits, GlassDiscPair & Dock Controls ----
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1399,6 +1469,7 @@ private fun StripIconTextRow(
 private fun TappableArtistsLine(
     song: Song,
     interactive: Boolean,
+    reduceAnimation: Boolean,
     onArtistClick: (String) -> Unit,
 ) {
     val artists = song.artists
@@ -1412,16 +1483,24 @@ private fun TappableArtistsLine(
             ),
             color = Color.White.copy(alpha = 0.74f),
             maxLines = 1,
+            overflow = if (reduceAnimation) TextOverflow.Ellipsis else TextOverflow.Clip,
             modifier = Modifier
                 .fillMaxWidth()
-                .fadingEndMarquee()
                 .let { mod ->
                     if (interactive && singleId != null) mod.clickable { onArtistClick(singleId) } else mod
                 }
-                .basicMarquee(
-                    iterations = Int.MAX_VALUE,
-                    initialDelayMillis = 5000,
-                    velocity = 26.dp,
+                .then(
+                    if (!reduceAnimation) {
+                        Modifier
+                            .fadingEndMarquee()
+                            .basicMarquee(
+                                iterations = Int.MAX_VALUE,
+                                initialDelayMillis = 5000,
+                                velocity = 26.dp,
+                            )
+                    } else {
+                        Modifier
+                    },
                 ),
         )
         return
@@ -1430,11 +1509,18 @@ private fun TappableArtistsLine(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .fadingEndMarquee()
-            .basicMarquee(
-                iterations = Int.MAX_VALUE,
-                initialDelayMillis = 5000,
-                velocity = 26.dp,
+            .then(
+                if (!reduceAnimation) {
+                    Modifier
+                        .fadingEndMarquee()
+                        .basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            initialDelayMillis = 5000,
+                            velocity = 26.dp,
+                        )
+                } else {
+                    Modifier
+                },
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1493,25 +1579,32 @@ private fun GlassDiscButton(
 ) {
     Box(
         modifier = Modifier
-            .size(34.dp)
-            .then(
-                if (activeHighlight) {
-                    Modifier
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.28f))
-                } else {
-                    Modifier.lightweightGlass(CircleShape, onDarkBackdrop = true)
-                },
-            )
+            .size(42.dp)
+            .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(19.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .then(
+                    if (activeHighlight) {
+                        Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.28f))
+                    } else {
+                        Modifier.lightweightGlass(CircleShape, onDarkBackdrop = true)
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(19.dp),
+            )
+        }
     }
 }
 
@@ -1524,17 +1617,20 @@ private fun LyricsQuoteDockButton(
     contentDescription: String,
     onClick: () -> Unit,
 ) {
+    val selectedStateLabel = stringResource(if (active) R.string.a11y_selected else R.string.a11y_not_selected)
+    val tailPath = remember { Path() }
     Box(
         modifier = Modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .size(44.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(
                 role = Role.Button,
                 onClickLabel = contentDescription,
                 onClick = onClick,
             )
             .semantics {
-                stateDescription = if (active) "Selected" else "Not selected"
+                this.contentDescription = contentDescription
+                stateDescription = selectedStateLabel
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -1557,12 +1653,11 @@ private fun LyricsQuoteDockButton(
             val bubbleW = w * 0.64f
             val bubbleH = h * 0.50f
             val bubbleRadius = 4.dp.toPx()
-            val tailPath = Path().apply {
-                moveTo(bubbleLeft + bubbleW * 0.24f, bubbleTop + bubbleH - 1f)
-                lineTo(bubbleLeft + bubbleW * 0.16f, bubbleTop + bubbleH + h * 0.14f)
-                lineTo(bubbleLeft + bubbleW * 0.44f, bubbleTop + bubbleH - 1f)
-                close()
-            }
+            tailPath.reset()
+            tailPath.moveTo(bubbleLeft + bubbleW * 0.24f, bubbleTop + bubbleH - 1f)
+            tailPath.lineTo(bubbleLeft + bubbleW * 0.16f, bubbleTop + bubbleH + h * 0.14f)
+            tailPath.lineTo(bubbleLeft + bubbleW * 0.44f, bubbleTop + bubbleH - 1f)
+            tailPath.close()
             val fgColor = if (active) Color.Black else Color.White.copy(alpha = 0.86f)
             val blend = if (active) BlendMode.SrcOut else BlendMode.SrcOver
             if (active) {
@@ -1603,6 +1698,7 @@ private fun AudioOutputDockButton(
     onClick: () -> Unit,
 ) {
     val externalConnected = device != null && !device.isBuiltIn
+    val triPath = remember { Path() }
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
@@ -1646,13 +1742,12 @@ private fun AudioOutputDockButton(
                             style = stroke,
                         )
                     }
-                    val tri = Path().apply {
-                        moveTo(w * 0.50f, h * 0.62f)
-                        lineTo(w * 0.30f, h * 0.92f)
-                        lineTo(w * 0.70f, h * 0.92f)
-                        close()
-                    }
-                    drawPath(path = tri, color = Color.White.copy(alpha = 0.92f))
+                    triPath.reset()
+                    triPath.moveTo(w * 0.50f, h * 0.62f)
+                    triPath.lineTo(w * 0.30f, h * 0.92f)
+                    triPath.lineTo(w * 0.70f, h * 0.92f)
+                    triPath.close()
+                    drawPath(path = triPath, color = Color.White.copy(alpha = 0.92f))
                 }
             }
         }
@@ -1680,8 +1775,8 @@ private fun BottomDeckTileButton(
 ) {
     Box(
         modifier = Modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .size(44.dp)
+            .clip(RoundedCornerShape(12.dp))
             .background(if (active) Color.White else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -1704,7 +1799,7 @@ private fun CapsuleIconToggle(
 ) {
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(40.dp)
             .clip(CircleShape)
             .background(if (active) Color.White else Color.Transparent)
             .clickable(onClick = onClick),

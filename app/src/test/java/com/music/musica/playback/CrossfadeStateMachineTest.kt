@@ -55,4 +55,35 @@ class CrossfadeStateMachineTest {
         assertFalse(sm.canStart(6, false, false, false, 180_000L, 175_000L, 1))
         assertFalse(sm.canStart(6, true, false, false, 180_000L, 175_000L, null))
     }
+
+    @Test
+    fun canStart_scalesRemainingMediaTimeByPlaybackSpeed() {
+        val sm = CrossfadeStateMachine()
+        // 5s of media left at 0.5x speed = 10s wall time -> must NOT trigger a 6s crossfade yet
+        assertFalse(
+            sm.canStart(
+                crossfadeSeconds = 6,
+                isPlaying = true,
+                repeatOne = false,
+                sleepAfterTrack = false,
+                durationMs = 180_000L,
+                positionMs = 175_000L,
+                nextIndex = 1,
+                playbackSpeed = 0.5f,
+            ),
+        )
+        // 10s of media left at 2.0x speed = 5s wall time -> SHOULD trigger a 6s crossfade
+        assertTrue(
+            sm.canStart(
+                crossfadeSeconds = 6,
+                isPlaying = true,
+                repeatOne = false,
+                sleepAfterTrack = false,
+                durationMs = 180_000L,
+                positionMs = 170_000L,
+                nextIndex = 1,
+                playbackSpeed = 2.0f,
+            ),
+        )
+    }
 }

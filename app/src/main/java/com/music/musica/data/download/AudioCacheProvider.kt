@@ -12,7 +12,6 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.music.musica.core.network.HttpClients
 import com.music.musica.data.stream.ChunkedDataSource
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Provides two isolated Media3 SimpleCaches:
@@ -28,7 +27,8 @@ class AudioCacheProvider(context: Context) {
     private val streamCacheDir = File(context.cacheDir, "musica_audio_cache").apply { mkdirs() }
 
     /** Only videoIds verified as fully completed in Room are treated as offline-playable. */
-    private val completedDownloadIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    @Volatile
+    private var completedDownloadIds: Set<String> = emptySet()
 
     val downloadCache: SimpleCache by lazy {
         SimpleCache(downloadDir, NoOpCacheEvictor(), databaseProvider)
@@ -72,17 +72,19 @@ class AudioCacheProvider(context: Context) {
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
+    @Synchronized
     fun syncCompletedIds(ids: Collection<String>) {
-        completedDownloadIds.clear()
-        completedDownloadIds.addAll(ids)
+        completedDownloadIds = ids.toSet()
     }
 
+    @Synchronized
     fun markCompleted(videoId: String) {
-        completedDownloadIds.add(videoId)
+        completedDownloadIds = completedDownloadIds + videoId
     }
 
+    @Synchronized
     fun unmarkCompleted(videoId: String) {
-        completedDownloadIds.remove(videoId)
+        completedDownloadIds = completedDownloadIds - videoId
     }
 
     fun isDownloadCompleted(videoId: String): Boolean =
@@ -108,7 +110,7 @@ class AudioCacheProvider(context: Context) {
     }
 
     fun removeDownload(videoId: String) {
-        completedDownloadIds.remove(videoId)
+        unmarkCompleted(videoId)
         runCatching { downloadCache.removeResource(videoId) }
     }
 

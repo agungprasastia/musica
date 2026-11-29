@@ -62,4 +62,33 @@ class LyricClockTest {
         val onResume = clock.observe(reportedMs = 5_200L, sampledAtNanos = 2_000L * msToNs, isPlaying = true, discontinuity = 1L)
         assertTrue("Clock dipped on resume: $onResume < $beforePause", onResume >= beforePause)
     }
+
+    @Test
+    fun observe_snapsShortOffsetAdjustmentImmediatelyWhenPaused() {
+        val clock = LyricClock()
+        clock.observe(reportedMs = 20_000L, sampledAtNanos = 0L, isPlaying = false, discontinuity = 1L)
+        // Small 300ms offset nudge while paused must snap immediately (not freeze in an unfinished glide)
+        val nudged = clock.observe(reportedMs = 20_300L, sampledAtNanos = 100L * msToNs, isPlaying = false, discontinuity = 2L)
+        assertEquals(20_300L, nudged)
+    }
+
+    @Test
+    fun observe_reactsImmediatelyToMidSongPlaybackSpeedChange() {
+        val clock = LyricClock(initialRate = 1.0)
+        clock.observe(
+            reportedMs = 10_000L,
+            sampledAtNanos = 0L,
+            isPlaying = true,
+            discontinuity = 1L,
+            playbackSpeedHint = 1.0f,
+        )
+        clock.observe(
+            reportedMs = 10_250L,
+            sampledAtNanos = 250L * msToNs,
+            isPlaying = true,
+            discontinuity = 1L,
+            playbackSpeedHint = 2.0f,
+        )
+        assertEquals(2.0, clock.rate, 0.05)
+    }
 }

@@ -49,8 +49,10 @@ class KeystoreAuthStore(context: Context) {
 
     fun saveSession(session: GoogleSession) {
         val raw = json.encodeToString(session)
-        val encrypted = encrypt(raw)
-        prefs.edit { putString(KEY_SESSION, encrypted) }
+        val encrypted = runCatching { encryptWithRecovery(raw) }.getOrNull()
+        if (encrypted != null) {
+            prefs.edit { putString(KEY_SESSION, encrypted) }
+        }
         _session.value = session
     }
 
@@ -68,7 +70,10 @@ class KeystoreAuthStore(context: Context) {
             ?: prefs.getString(KEY_VISITOR_DATA, null)?.takeIf { it.isNotBlank() }
 
     fun clearSession() {
-        prefs.edit { remove(KEY_SESSION) }
+        prefs.edit {
+            remove(KEY_SESSION)
+            remove(KEY_VISITOR_DATA)
+        }
         _session.value = null
     }
 
@@ -78,10 +83,14 @@ class KeystoreAuthStore(context: Context) {
         return runCatching { json.decodeFromString<GoogleSession>(plain) }.getOrNull()
     }
 
-    private fun getOrCreateKey(): SecretKey {
+    private fun getOrCreateKey(forceRecreate: Boolean = false): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+        if (forceRecreate) {
+            runCatching { keyStore.deleteEntry(KEY_ALIAS) }
+        } else {
+            val existing = runCatching { keyStore.getKey(KEY_ALIAS, null) as? SecretKey }.getOrNull()
+            if (existing != null) return existing
+        }
 
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
@@ -96,9 +105,13 @@ class KeystoreAuthStore(context: Context) {
         return generator.generateKey()
     }
 
-    private fun encrypt(plainText: String): String {
+    private fun encryptWithRecovery(plainText: String): String =
+        runCatching { encrypt(plainText, getOrCreateKey(forceRecreate = false)) }
+            .getOrElse { encrypt(plainText, getOrCreateKey(forceRecreate = true)) }
+
+    private fun encrypt(plainText: String, key: SecretKey): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
         val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
         val combined = ByteArray(iv.size + cipherBytes.size)

@@ -129,6 +129,13 @@ object FullBackupSerializer {
         "lyricsSourceOrder",
         "translationLanguage",
         "showLyricsCardLogo",
+        "equalizerEnabled",
+        "equalizerMode",
+        "equalizerToneX",
+        "equalizerToneY",
+        "equalizerFocused",
+        "equalizerBalance",
+        "equalizerBands",
     )
 
     fun encodeV2(backup: MusicaBackupV2): String =
@@ -157,75 +164,75 @@ object FullBackupSerializer {
         db: MusicaDatabase,
         settings: UserSettings,
     ): String {
-        val songs = db.songDao().getAllSongs().map { entity ->
-            val artists = runCatching {
-                HttpClients.json.decodeFromString<List<ArtistRef>>(entity.artistsJson)
-            }.getOrDefault(emptyList())
-            SongBackup(
-                videoId = entity.videoId,
-                title = entity.title,
-                artists = artists,
-                albumName = entity.albumName,
-                albumBrowseId = entity.albumBrowseId,
-                durationMs = entity.durationMs,
-                thumbnailUrl = entity.thumbnailUrl,
-                isExplicit = entity.isExplicit,
-                isLiked = entity.isLiked,
-                likedAtMs = entity.likedAtMs,
-                isDisliked = entity.isDisliked,
-            )
-        }
+        val backup = db.withTransaction {
+            val songs = db.songDao().getAllSongs().map { entity ->
+                val artists = runCatching {
+                    HttpClients.json.decodeFromString<List<ArtistRef>>(entity.artistsJson)
+                }.getOrDefault(emptyList())
+                SongBackup(
+                    videoId = entity.videoId,
+                    title = entity.title,
+                    artists = artists,
+                    albumName = entity.albumName,
+                    albumBrowseId = entity.albumBrowseId,
+                    durationMs = entity.durationMs,
+                    thumbnailUrl = entity.thumbnailUrl,
+                    isExplicit = entity.isExplicit,
+                    isLiked = entity.isLiked,
+                    likedAtMs = entity.likedAtMs,
+                    isDisliked = entity.isDisliked,
+                )
+            }
 
-        val crossRefsByPlaylist = db.playlistDao().getAllCrossRefs().groupBy { it.playlistId }
-        val playlists = db.playlistDao().getAllPlaylists().map { pl ->
-            val orderedRefs = crossRefsByPlaylist[pl.playlistId]
-                .orEmpty()
-                .sortedBy { it.position }
-            PlaylistBackup(
-                playlistId = pl.playlistId,
-                title = pl.title,
-                description = pl.description,
-                thumbnailUrl = pl.thumbnailUrl,
-                isRemoteYtm = pl.isRemoteYtm,
-                updatedAtMs = pl.updatedAtMs,
-                isPinned = pl.isPinned,
-                pinnedAtMs = pl.pinnedAtMs,
-                trackVideoIds = orderedRefs.map { it.videoId },
-                trackSetVideoIds = orderedRefs.mapNotNull { ref ->
-                    ref.setVideoId?.takeIf { it.isNotBlank() }?.let { ref.videoId to it }
-                }.toMap(),
-            )
-        }
+            val crossRefsByPlaylist = db.playlistDao().getAllCrossRefs().groupBy { it.playlistId }
+            val playlists = db.playlistDao().getAllPlaylists().map { pl ->
+                val orderedRefs = crossRefsByPlaylist[pl.playlistId]
+                    .orEmpty()
+                    .sortedBy { it.position }
+                PlaylistBackup(
+                    playlistId = pl.playlistId,
+                    title = pl.title,
+                    description = pl.description,
+                    thumbnailUrl = pl.thumbnailUrl,
+                    isRemoteYtm = pl.isRemoteYtm,
+                    updatedAtMs = pl.updatedAtMs,
+                    isPinned = pl.isPinned,
+                    pinnedAtMs = pl.pinnedAtMs,
+                    trackVideoIds = orderedRefs.map { it.videoId },
+                    trackSetVideoIds = orderedRefs.mapNotNull { ref ->
+                        ref.setVideoId?.takeIf { it.isNotBlank() }?.let { ref.videoId to it }
+                    }.toMap(),
+                )
+            }
 
-        val history = db.historyDao().getAllHistoryRaw().map { h ->
-            PlayHistoryBackup(
-                videoId = h.videoId,
-                playedAtMs = h.playedAtMs,
-                listenedDurationMs = h.listenedDurationMs,
-            )
-        }
+            val history = db.historyDao().getAllHistoryRaw().map { h ->
+                PlayHistoryBackup(
+                    videoId = h.videoId,
+                    playedAtMs = h.playedAtMs,
+                    listenedDurationMs = h.listenedDurationMs,
+                )
+            }
 
-        val artists = db.subscribedArtistDao().getAll().map { a ->
-            SubscribedArtistBackup(
-                browseId = a.browseId,
-                name = a.name,
-                thumbnailUrl = a.thumbnailUrl,
-                subscribedAtMs = a.subscribedAtMs,
-            )
-        }
+            val artists = db.subscribedArtistDao().getAll().map { a ->
+                SubscribedArtistBackup(
+                    browseId = a.browseId,
+                    name = a.name,
+                    thumbnailUrl = a.thumbnailUrl,
+                    subscribedAtMs = a.subscribedAtMs,
+                )
+            }
 
-        val collections = db.savedCollectionDao().getAll().map { c ->
-            SavedCollectionBackup(
-                browseId = c.browseId,
-                type = c.type,
-                title = c.title,
-                subtitle = c.subtitle,
-                thumbnailUrl = c.thumbnailUrl,
-                savedAtMs = c.savedAtMs,
-            )
-        }
+            val collections = db.savedCollectionDao().getAll().map { c ->
+                SavedCollectionBackup(
+                    browseId = c.browseId,
+                    type = c.type,
+                    title = c.title,
+                    subtitle = c.subtitle,
+                    thumbnailUrl = c.thumbnailUrl,
+                    savedAtMs = c.savedAtMs,
+                )
+            }
 
-        return encodeV2(
             MusicaBackupV2(
                 settings = settings,
                 songs = songs,
@@ -233,8 +240,9 @@ object FullBackupSerializer {
                 playHistory = history,
                 subscribedArtists = artists,
                 savedCollections = collections,
-            ),
-        )
+            )
+        }
+        return encodeV2(backup)
     }
 
     suspend fun importIntoDatabase(

@@ -176,6 +176,10 @@ class LyricsTranslationEngine(
         val outcome = runBatched(slots, sourceLang = "auto", targetLang = "en", romanizeOnly = true)
             ?: return LyricsTranslationOutcome.Failure("Romanization request failed")
 
+        if (unchangedRatio(slots, outcome.slots) >= 0.99f) {
+            return LyricsTranslationOutcome.Failure("Romanization unavailable for this script")
+        }
+
         writeCache(cacheKey, CachedTranslationPayload(slots = outcome.slots, detectedSourceLang = outcome.detectedSourceLang))
         return LyricsTranslationOutcome.Success(
             lines = rebuildLines(lines, outcome.slots),
@@ -214,6 +218,7 @@ class LyricsTranslationEngine(
                     } else {
                         resp.translatedText
                     }
+                    if (rawOut.isBlank()) return@withPermit null
                     val parsed = splitDelimitedSlots(rawOut, batch)
                     parsed to resp.detectedSourceLang
                 }

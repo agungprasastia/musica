@@ -389,6 +389,41 @@ class MusicaDatabaseDaoTest {
         assertTrue(collectionDao.observeIds().first().isEmpty())
     }
 
+    @Test
+    fun songDao_updateMetadataPreservesExistingAlbumAndDurationWhenIncomingNullOrZero() = runTest {
+        songDao.insertIgnore(SongEntity.fromSong(sampleSong("meta_1", "Original Title", album = "OK Computer")))
+
+        songDao.updateMetadata(
+            videoId = "meta_1",
+            title = "Updated Title",
+            artistsJson = """[{"name":"Radiohead","browseId":"UC_rh"}]""",
+            albumName = null,
+            albumBrowseId = null,
+            durationMs = 0L,
+            thumbnailUrl = "https://img/updated.jpg",
+            isExplicit = true,
+        )
+
+        val stored = songDao.getById("meta_1")!!
+        assertEquals("Updated Title", stored.title)
+        assertEquals("OK Computer", stored.albumName)
+        assertEquals("MPRE_meta_1", stored.albumBrowseId)
+        assertEquals(180_000L, stored.durationMs)
+        assertEquals("https://img/updated.jpg", stored.thumbnailUrl)
+        assertTrue(stored.isExplicit)
+    }
+
+    @Test
+    fun playlistDao_deleteRemoteYtmPlaylistsLeavesLocalPlaylistsIntact() = runTest {
+        playlistDao.upsertPlaylist(PlaylistEntity("local_keep", "My Local Mix", isRemoteYtm = false))
+        playlistDao.upsertPlaylist(PlaylistEntity("VLPL_remote", "Synced YTM Mix", isRemoteYtm = true))
+
+        playlistDao.deleteRemoteYtmPlaylists()
+
+        val remaining = playlistDao.observePlaylistsWithCounts().first().map { it.playlist.playlistId }
+        assertEquals(listOf("local_keep"), remaining)
+    }
+
     private fun sampleSong(
         videoId: String,
         title: String,

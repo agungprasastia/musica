@@ -115,16 +115,10 @@ fun ExploreScreen(
                         val categories = state.data.categories
                         if (categories.isEmpty()) {
                             item(key = "explore_empty") {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 80.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.musica_empty_state),
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                ErrorStateCard(
+                                    message = stringResource(R.string.musica_empty_state),
+                                    onRetry = onRefresh,
+                                )
                             }
                         } else {
                             val rows = categories.chunked(columns)

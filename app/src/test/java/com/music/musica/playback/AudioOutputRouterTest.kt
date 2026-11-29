@@ -76,4 +76,15 @@ class AudioOutputRouterTest {
         // Empty list returns null cleanly
         assertNull(AudioOutputRouter.resolveActiveDevice(emptyList(), preferredDeviceId = null))
     }
+
+    @Test
+    fun doesNotMisclassifyEarbudsContainingCarSubstringAsCar() {
+        val raw = listOf(
+            RawOutputDescriptor(id = 21, productName = "Oscar's AirPods", deviceType = AudioOutputRouter.TYPE_BLUETOOTH_A2DP),
+            RawOutputDescriptor(id = 22, productName = "My Car Audio", deviceType = AudioOutputRouter.TYPE_BLUETOOTH_A2DP),
+        )
+        val result = AudioOutputRouter.classifyAndDeduplicate(raw, phoneLabel = "This phone")
+        assertEquals(AudioOutputKind.BUDS, result.first { it.id == 21 }.kind)
+        assertEquals(AudioOutputKind.CAR, result.first { it.id == 22 }.kind)
+    }
 }

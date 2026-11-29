@@ -91,10 +91,11 @@ fun OnboardingScreen(
     onContinueGuest: () -> Unit,
     modifier: Modifier = Modifier,
     isSignedIn: Boolean = false,
+    backEnabled: Boolean = true,
 ) {
     var page by rememberSaveable { mutableIntStateOf(PAGE_WELCOME) }
 
-    BackHandler(enabled = page == PAGE_CONNECT) { page = PAGE_WELCOME }
+    BackHandler(enabled = backEnabled && page == PAGE_CONNECT) { page = PAGE_WELCOME }
 
     LaunchedEffect(isSignedIn, page) {
         if (isSignedIn && page == PAGE_CONNECT) onContinueGuest()

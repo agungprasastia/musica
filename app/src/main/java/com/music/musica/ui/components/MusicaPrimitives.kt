@@ -183,7 +183,6 @@ fun ExplicitSongTitle(
     color: Color,
     modifier: Modifier = Modifier,
     badgeTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    fadeOverflow: Boolean = false,
 ) {
     Row(
         modifier = modifier,
@@ -193,91 +192,41 @@ fun ExplicitSongTitle(
             ExplicitBadge(tint = badgeTint)
             Spacer(Modifier.width(5.dp))
         }
-        if (fadeOverflow) {
-            FadingLine(
-                text = title,
-                style = style,
-                color = color,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-        } else {
-            Text(
-                text = title,
-                style = style,
-                color = color,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = title,
+            style = style,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 /**
- * Single-line text that dissolves softly across its trailing 32dp edge instead of cutting off
- * abruptly with an ellipsis when space is tight.
- */
-@Composable
-fun FadingLine(
-    text: String,
-    style: TextStyle,
-    color: Color,
-    modifier: Modifier = Modifier,
-    fadeWidth: Dp = 32.dp,
-) {
-    var overflows by remember(text) { mutableStateOf(false) }
-    val density = LocalDensity.current
-    val fadePx = with(density) { fadeWidth.toPx() }
-
-    Text(
-        text = text,
-        style = style,
-        color = color,
-        maxLines = 1,
-        softWrap = false,
-        overflow = TextOverflow.Clip,
-        onTextLayout = { layout ->
-            overflows = layout.didOverflowWidth
-        },
-        modifier = modifier
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                if (overflows && size.width > fadePx) {
-                    val startX = (size.width - fadePx).coerceAtLeast(0f)
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(Color.Black, Color.Transparent),
-                            startX = startX,
-                            endX = size.width,
-                        ),
-                        topLeft = Offset(startX, 0f),
-                        size = Size(fadePx, size.height),
-                        blendMode = BlendMode.DstIn,
-                    )
-                }
-            },
-    )
-}
-
-/**
  * Smooth 3-bar dancing audio equalizer overlay drawn directly over active artwork.
+ * Only ticks an infinite animation when [isPlaying] is true and [reduceAnimation] is false.
  */
 @Composable
 fun AnimatedPlayingBars(
     modifier: Modifier = Modifier,
     isPlaying: Boolean = true,
+    reduceAnimation: Boolean = false,
     color: Color = Color.White,
 ) {
-    val transition = rememberInfiniteTransition(label = "playing_bars")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 950, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "bars_phase",
-    )
+    val phaseState = if (isPlaying && !reduceAnimation) {
+        val transition = rememberInfiniteTransition(label = "playing_bars")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 950, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "bars_phase",
+        )
+    } else {
+        null
+    }
 
     Canvas(modifier = modifier) {
         val barCount = 3
@@ -286,8 +235,9 @@ fun AnimatedPlayingBars(
         val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
 
         val phases = floatArrayOf(0f, 1.9f, 3.7f)
+        val phase = phaseState?.value
         for (i in 0 until barCount) {
-            val fraction = if (isPlaying) {
+            val fraction = if (phase != null) {
                 val wave = (sin(phase + phases[i]) + 1f) * 0.5f
                 0.28f + 0.72f * wave
             } else {
@@ -506,6 +456,7 @@ fun PillSegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     onDarkBackdrop: Boolean = false,
+    enabled: Boolean = true,
 ) {
     if (options.isEmpty()) return
     val glassEnabled = LocalLiquidGlassEnabled.current
@@ -580,10 +531,11 @@ fun PillSegmentedControl(
                         .fillMaxHeight()
                         .clip(shape)
                         .clickable(
+                            enabled = enabled,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) {
-                            if (!selected) {
+                            if (enabled && !selected) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelect(idx)
                             }
@@ -773,6 +725,7 @@ fun ThinSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     onValueChangeFinished: () -> Unit = {},
+    onValueChangeCancel: (() -> Unit)? = null,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     activeColor: Color = Color.White,
     inactiveColor: Color = Color.White.copy(alpha = 0.24f),
@@ -790,30 +743,75 @@ fun ThinSlider(
     val currentRange by androidx.compose.runtime.rememberUpdatedState(valueRange)
     val currentOnValueChange by androidx.compose.runtime.rememberUpdatedState(onValueChange)
     val currentOnValueChangeFinished by androidx.compose.runtime.rememberUpdatedState(onValueChangeFinished)
+    val currentOnValueChangeCancel by androidx.compose.runtime.rememberUpdatedState(onValueChangeCancel)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(28.dp)
+            .height(32.dp)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    dragging = true
+                    var started = false
+                    var completed = false
+                    var cancelledByVertical = false
+                    fun emitAt(x: Float) {
+                        val r = currentRange
+                        val s = (r.endInclusive - r.start).coerceAtLeast(0.0001f)
+                        val f = (x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        currentOnValueChange(r.start + f * s)
+                    }
                     try {
-                        fun emitAt(x: Float) {
-                            val r = currentRange
-                            val s = (r.endInclusive - r.start).coerceAtLeast(0.0001f)
-                            val f = (x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                            currentOnValueChange(r.start + f * s)
+                        val slop = viewConfiguration.touchSlop
+                        var dragStarted = false
+                        var lastX = down.position.x
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed) {
+                                cancelledByVertical = true
+                                break
+                            }
+                            if (!change.pressed) {
+                                if (!dragStarted) {
+                                    emitAt(change.position.x)
+                                    started = true
+                                }
+                                change.consume()
+                                completed = true
+                                break
+                            }
+                            val dx = change.position.x - down.position.x
+                            val dy = change.position.y - down.position.y
+                            if (!dragStarted) {
+                                if (abs(dy) > slop && abs(dy) > abs(dx)) {
+                                    cancelledByVertical = true
+                                    break
+                                }
+                                if (abs(dx) > slop) {
+                                    dragStarted = true
+                                    started = true
+                                    dragging = true
+                                    change.consume()
+                                    lastX = change.position.x
+                                    emitAt(lastX)
+                                }
+                            } else {
+                                change.consume()
+                                if (change.position.x != lastX) {
+                                    lastX = change.position.x
+                                    emitAt(lastX)
+                                }
+                            }
                         }
-                        emitAt(down.position.x)
-                        horizontalDrag(down.id) { change ->
-                            change.consume()
-                            emitAt(change.position.x)
+                        if (completed && !cancelledByVertical) {
+                            currentOnValueChangeFinished()
                         }
-                        currentOnValueChangeFinished()
                     } finally {
                         dragging = false
+                        if (started && !completed) {
+                            currentOnValueChangeCancel?.invoke()
+                        }
                     }
                 }
             },

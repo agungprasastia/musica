@@ -238,25 +238,26 @@ fun Modifier.frostedGlass(
     shape: Shape,
     enabled: Boolean = LocalLiquidGlassEnabled.current,
     tintAlpha: Float = 0.88f,
+    onDarkBackdrop: Boolean = false,
 ): Modifier {
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val isDark = onDarkBackdrop || MaterialTheme.colorScheme.background.luminance() < 0.5f
     val specularRim = rememberGlassRimBrush(isDark)
     val topSheen = rememberGlassSheenBrush(isDark, subtle = false)
 
     val base = this.clip(shape)
     return if (enabled) {
-        val style = remember(isDark) {
+        val style = remember(isDark, onDarkBackdrop) {
             if (isDark) {
                 HazeStyle(
                     backgroundColor = Color(0xFF0E0E10),
-                    tint = HazeTint(Color(0xFF121215).copy(alpha = 0.46f)),
+                    tint = HazeTint(Color(0xFF121215).copy(alpha = if (onDarkBackdrop) 0.56f else 0.46f)),
                     blurRadius = 11.dp,
                     noiseFactor = 0f,
                 )
             } else {
                 HazeStyle(
                     backgroundColor = Color(0xFFF6F6F9),
-                    tint = HazeTint(Color(0xFFFAFAFA).copy(alpha = 0.52f)),
+                    tint = HazeTint(Color(0xFFFAFAFA).copy(alpha = 0.68f)),
                     blurRadius = 12.dp,
                     noiseFactor = 0f,
                 )
@@ -269,8 +270,13 @@ fun Modifier.frostedGlass(
             .background(topSheen)
             .border(0.8.dp, specularRim, shape)
     } else {
+        val fallbackBg = if (onDarkBackdrop) {
+            Color(0xFF1C1C21).copy(alpha = tintAlpha.coerceAtLeast(0.92f))
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = tintAlpha.coerceAtLeast(0.92f))
+        }
         base
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = tintAlpha.coerceAtLeast(0.92f)))
+            .background(fallbackBg)
             .border(0.6.dp, specularRim, shape)
     }
 }

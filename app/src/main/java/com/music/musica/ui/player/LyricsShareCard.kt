@@ -1,5 +1,6 @@
 package com.music.musica.ui.player
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -12,6 +13,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -55,9 +57,9 @@ object LyricsShareCardRenderer {
     private const val CARD_MIN_HEIGHT = 960
     private const val CARD_MAX_HEIGHT = 1920
 
-    private val CARD_FONT_LADDER = floatArrayOf(88f, 80f, 72f, 64f, 56f, 50f, 44f, 38f, 32f)
-    private val STORY_FONT_LADDER = floatArrayOf(60f, 54f, 48f, 42f, 36f, 32f)
-    private const val SUB_FONT_FLOOR = 24f
+    private val CARD_FONT_LADDER = floatArrayOf(88f, 80f, 72f, 64f, 56f, 50f, 44f, 38f, 32f, 28f, 24f)
+    private val STORY_FONT_LADDER = floatArrayOf(60f, 54f, 48f, 42f, 36f, 32f, 28f, 24f)
+    private const val SUB_FONT_FLOOR = 18f
 
     fun buildPickedLines(
         lines: List<com.music.musica.data.lyrics.LyricLine>,
@@ -86,9 +88,26 @@ object LyricsShareCardRenderer {
     fun charCountOf(
         lines: List<com.music.musica.data.lyrics.LyricLine>,
         selectedIndices: Set<Int>,
-    ): Int = selectedIndices
-        .filter { it in lines.indices && !lines[it].isGap }
-        .sumOf { lines[it].text.trim().length }
+        subLines: List<com.music.musica.data.lyrics.LyricLine>? = null,
+    ): Int {
+        val sorted = selectedIndices.sorted().filter { it in lines.indices && !lines[it].isGap }
+        var total = 0
+        for (i in sorted.indices) {
+            val idx = sorted[i]
+            if (i > 0) {
+                val prev = sorted[i - 1]
+                if (((prev + 1) until idx).any { !lines[it].isGap && lines[it].text.isNotBlank() }) {
+                    total += 5
+                }
+            }
+            val lead = lines[idx].text.trim()
+            total += lead.length
+            val sub = subLines?.getOrNull(idx)?.text?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals(lead, ignoreCase = true) }
+            if (sub != null) total += sub.length
+        }
+        return total
+    }
 
     fun render(
         song: Song,
@@ -101,9 +120,14 @@ object LyricsShareCardRenderer {
     ): Bitmap {
         val safeBackdrop = backdropBitmap?.toSoftwareArgb()
         val safeCover = coverBitmap?.toSoftwareArgb()
-        return when (format) {
-            LyricsShareFormat.STORY -> renderStory(song, pickedLines, showLogo, safeBackdrop, safeCover, fallbackAccentArgb)
-            LyricsShareFormat.CARD -> renderCard(song, pickedLines, showLogo, safeBackdrop, safeCover, fallbackAccentArgb)
+        return try {
+            when (format) {
+                LyricsShareFormat.STORY -> renderStory(song, pickedLines, showLogo, safeBackdrop, safeCover, fallbackAccentArgb)
+                LyricsShareFormat.CARD -> renderCard(song, pickedLines, showLogo, safeBackdrop, safeCover, fallbackAccentArgb)
+            }
+        } finally {
+            if (safeBackdrop != null && safeBackdrop !== backdropBitmap) safeBackdrop.recycle()
+            if (safeCover != null && safeCover !== coverBitmap) safeCover.recycle()
         }
     }
 
@@ -144,15 +168,17 @@ object LyricsShareCardRenderer {
             drawMusicaEmblem(canvas, cx = CARD_WIDTH - CARD_PADDING_H - 26f, cy = 92f, size = 48f, color = 0xE6FFFFFF.toInt())
         }
 
-        // Center lyric lines vertically between header and footer
+        // Center lyric lines vertically between header and footer, clipped strictly above footer
         val availTop = headerSpace
         val availBottom = totalHeight - footerSpace
         var cursorY = availTop + ((availBottom - availTop - bodyHeight) / 2f).coerceAtLeast(0f)
-        for (entry in layouts) {
-            canvas.withTranslation(CARD_PADDING_H, cursorY) {
-                entry.layout.draw(this)
+        canvas.withClip(0f, availTop, CARD_WIDTH.toFloat(), availBottom) {
+            for (entry in layouts) {
+                withTranslation(CARD_PADDING_H, cursorY) {
+                    entry.layout.draw(this)
+                }
+                cursorY += entry.layout.height + entry.spacingAfter
             }
-            cursorY += entry.layout.height + entry.spacingAfter
         }
 
         drawFooter(
@@ -231,16 +257,18 @@ object LyricsShareCardRenderer {
         }
         canvas.drawRoundRect(panelRect, STORY_RADIUS, STORY_RADIUS, rimPaint)
 
+        val divY = panelRect.bottom - footerHeight + 12f
         var cursorY = panelTop + panelPadTop
-        for (entry in layouts) {
-            canvas.withTranslation(panelLeft + panelPadH, cursorY) {
-                entry.layout.draw(this)
+        canvas.withClip(panelLeft + panelPadH, panelTop + panelPadTop, panelRect.right - panelPadH, divY - 12f) {
+            for (entry in layouts) {
+                withTranslation(panelLeft + panelPadH, cursorY) {
+                    entry.layout.draw(this)
+                }
+                cursorY += entry.layout.height + entry.spacingAfter
             }
-            cursorY += entry.layout.height + entry.spacingAfter
         }
 
         // Subtle divider above story credit footer
-        val divY = panelRect.bottom - footerHeight + 12f
         canvas.drawLine(
             panelLeft + panelPadH,
             divY,
@@ -501,9 +529,15 @@ object LyricsShareCardRenderer {
             }
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
-            resolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            } ?: return@runCatching false
+            val wrote = runCatching {
+                resolver.openOutputStream(uri)?.use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                } ?: false
+            }.getOrDefault(false)
+            if (!wrote) {
+                runCatching { resolver.delete(uri, null, null) }
+                return@runCatching false
+            }
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
@@ -513,28 +547,46 @@ object LyricsShareCardRenderer {
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Musica")
             if (!dir.exists()) dir.mkdirs()
             val target = File(dir, fileName)
-            FileOutputStream(target).use { out ->
+            val wrote = FileOutputStream(target).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
-            true
+            if (wrote) {
+                MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), arrayOf("image/png"), null)
+            } else {
+                target.delete()
+            }
+            wrote
         }
     }.getOrDefault(false)
 
-    fun sharePng(context: Context, bitmap: Bitmap, songTitle: String): Boolean = runCatching {
+    fun writeSharePng(context: Context, bitmap: Bitmap): Uri? = runCatching {
         val dir = File(context.cacheDir, "shared")
         if (!dir.exists()) dir.mkdirs()
         val file = File(dir, "musica-lyrics-share.png")
-        FileOutputStream(file).use { out ->
+        val wrote = FileOutputStream(file).use { out ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
-        val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        if (!wrote) return@runCatching null
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }.getOrNull()
+
+    fun launchShareChooser(context: Context, uri: Uri, songTitle: String): Boolean = runCatching {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, songTitle)
+            clipData = ClipData.newUri(context.contentResolver, songTitle, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, songTitle))
+        val chooser = Intent.createChooser(intent, songTitle).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooser)
         true
     }.getOrDefault(false)
+
+    fun sharePng(context: Context, bitmap: Bitmap, songTitle: String): Boolean {
+        val uri = writeSharePng(context, bitmap) ?: return false
+        return launchShareChooser(context, uri, songTitle)
+    }
 }

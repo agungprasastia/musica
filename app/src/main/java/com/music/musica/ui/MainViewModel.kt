@@ -50,12 +50,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -75,6 +79,7 @@ data class DetailStackEntry(
     val params: String? = null,
     val isLocalPlaylist: Boolean = false,
     val state: UiState<DetailPage> = UiState.Loading,
+    val entryId: Long = 0L,
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -94,7 +99,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val dislikedIds = container.libraryRepository.dislikedIds.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
     val localPlaylists = container.libraryRepository.localPlaylists.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val subscribedArtistIds = container.libraryRepository.subscribedArtistIds.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    val subscribedArtists = container.libraryRepository.subscribedArtists.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val savedCollectionIds = container.libraryRepository.savedCollectionIds.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    val savedCollections = container.libraryRepository.savedCollections.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val recentHistory = container.libraryRepository.recentHistory.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
     val recentlyPlayedSongs = container.libraryRepository.recentlyPlayedSongs.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val recentSearches = container.libraryRepository.recentSearchEntities.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -108,6 +115,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val homeRefreshing: StateFlow<Boolean> = _homeRefreshing.asStateFlow()
     private var homeContinuation: String? = null
     private var loadingMoreHome = false
+    private var homeJob: Job? = null
+    private var homeLoadMoreJob: Job? = null
 
     // ---- Top Picks for You ----
     private val _topPicks = MutableStateFlow<List<TopPick>?>(null)
@@ -125,12 +134,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val exploreState: StateFlow<UiState<ExploreFeed>> = _exploreState.asStateFlow()
     private val _exploreRefreshing = MutableStateFlow(false)
     val exploreRefreshing: StateFlow<Boolean> = _exploreRefreshing.asStateFlow()
+    private var exploreJob: Job? = null
     private var exploreHydrationJob: Job? = null
 
     private val _mixesState = MutableStateFlow<UiState<MixesFeed>>(UiState.Loading)
     val mixesState: StateFlow<UiState<MixesFeed>> = _mixesState.asStateFlow()
     private val _mixesRefreshing = MutableStateFlow(false)
     val mixesRefreshing: StateFlow<Boolean> = _mixesRefreshing.asStateFlow()
+    private var mixesJob: Job? = null
 
     private val _remoteLibrary = MutableStateFlow<List<HomeShelf>>(emptyList())
     val remoteLibrary: StateFlow<List<HomeShelf>> = _remoteLibrary.asStateFlow()
@@ -168,6 +179,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val detailLoadingMore: StateFlow<Boolean> = _detailLoadingMore.asStateFlow()
     private var detailLoadMoreJob: Job? = null
     private val failedDetailContinuations = mutableSetOf<String>()
+    private val detailEntrySeq = AtomicLong(0L)
 
     val navigator: AppNavigator = AppNavigator(
         detailDepth = { _detailStack.value.size },
@@ -198,6 +210,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lyricsTranslationNotice = MutableStateFlow<String?>(null)
     val lyricsTranslationNotice: StateFlow<String?> = _lyricsTranslationNotice.asStateFlow()
     private var translationJob: Job? = null
+    private var noticeClearJob: Job? = null
 
     // ---- Replay ----
     private val _replayPeriod = MutableStateFlow(ReplayPeriod.ALL_TIME)
@@ -220,8 +233,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         container.playerController.connect()
-        loadHome(isRefresh = false)
-        loadTopPicks(rebuild = false)
+        viewModelScope.launch {
+            container.loadedSettings.filterNotNull().first()
+            loadHome(isRefresh = false)
+            loadTopPicks(rebuild = false)
+        }
         refreshAccountProfileOnly()
         observeSearchSuggestions()
         observeCurrentTrackForLyrics()
@@ -258,34 +274,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun ensureExploreLoaded() {
         if (exploreLoaded) return
-        exploreLoaded = true
         loadExplore(isRefresh = false)
     }
 
     fun ensureMixesLoaded() {
         if (mixesLoaded) return
-        mixesLoaded = true
         loadMixes(isRefresh = false)
     }
 
     fun ensureRemoteLibraryLoaded() {
         if (remoteLibraryLoaded || !container.authStore.isSignedIn) return
-        remoteLibraryLoaded = true
         refreshLibrary()
     }
 
     private fun observeSearchSuggestions() {
         viewModelScope.launch {
-            _searchQuery
-                .debounce(260L)
+            combine(
+                _searchQuery.debounce(260L),
+                _searchResults.map { it == null }.distinctUntilChanged(),
+            ) { q, resultsCleared -> q to resultsCleared }
                 .distinctUntilChanged()
-                .collect { q ->
+                .collectLatest { (q, resultsCleared) ->
                     if (q.isBlank()) {
                         _searchSuggestions.value = emptyList()
                         _searchTypeaheadItems.value = emptyList()
-                    } else if (_searchResults.value == null) {
+                    } else if (resultsCleared) {
                         val bundle = container.ytMusicRepository.suggestionBundle(q)
-                        if (_searchQuery.value != q || _searchResults.value != null) return@collect
+                        if (_searchQuery.value != q || _searchResults.value != null) return@collectLatest
                         _searchSuggestions.value = bundle.queries
                         _searchTypeaheadItems.value = bundle.entities
 
@@ -294,7 +309,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (bundle.entities.size < 2 && trimmed.length >= 2) {
                             val fallback = container.ytMusicRepository.search(trimmed, SearchFilter.ALL)
                                 .getOrNull()?.items.orEmpty()
-                            if (_searchQuery.value != q || _searchResults.value != null) return@collect
+                            if (_searchQuery.value != q || _searchResults.value != null) return@collectLatest
                             if (fallback.isNotEmpty()) {
                                 val seen = bundle.entities.mapTo(HashSet()) { it.id + it::class.simpleName }
                                 val merged = bundle.entities + fallback.filter { seen.add(it.id + it::class.simpleName) }
@@ -322,7 +337,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadHome(isRefresh: Boolean = true) {
-        viewModelScope.launch {
+        homeJob?.cancel()
+        homeLoadMoreJob?.cancel()
+        loadingMoreHome = false
+        homeJob = viewModelScope.launch {
             if (isRefresh) _homeRefreshing.value = true else _homeState.value = UiState.Loading
             homeContinuation = null
             container.ytMusicRepository.loadHome(null)
@@ -500,23 +518,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val token = homeContinuation ?: return
         if (loadingMoreHome) return
         loadingMoreHome = true
-        viewModelScope.launch {
-            container.ytMusicRepository.loadHome(token)
-                .onSuccess { page ->
-                    homeContinuation = page.continuation
-                    val existing = (_homeState.value as? UiState.Success)?.data.orEmpty()
-                    val seenTitles = existing.map { it.title }.toSet()
-                    val added = page.shelves.filter { it.title.isBlank() || it.title !in seenTitles }
-                    if (added.isNotEmpty()) {
-                        _homeState.value = UiState.Success(existing + added)
+        homeLoadMoreJob?.cancel()
+        homeLoadMoreJob = viewModelScope.launch {
+            try {
+                container.ytMusicRepository.loadHome(token)
+                    .onSuccess { page ->
+                        homeContinuation = page.continuation
+                        val existing = (_homeState.value as? UiState.Success)?.data.orEmpty()
+                        val seenTitles = existing.map { it.title }.toSet()
+                        val added = page.shelves.filter { it.title.isBlank() || it.title !in seenTitles }
+                        if (added.isNotEmpty()) {
+                            _homeState.value = UiState.Success(existing + added)
+                        }
                     }
-                }
-            loadingMoreHome = false
+            } finally {
+                loadingMoreHome = false
+            }
         }
     }
 
     fun loadExplore(isRefresh: Boolean = true) {
-        viewModelScope.launch {
+        exploreLoaded = true
+        exploreJob?.cancel()
+        exploreJob = viewModelScope.launch {
             if (isRefresh) _exploreRefreshing.value = true else _exploreState.value = UiState.Loading
             container.ytMusicRepository.loadExploreFeed()
                 .onSuccess { feed ->
@@ -577,7 +601,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadMixes(isRefresh: Boolean = true) {
-        viewModelScope.launch {
+        mixesLoaded = true
+        mixesJob?.cancel()
+        mixesJob = viewModelScope.launch {
             if (isRefresh) _mixesRefreshing.value = true else _mixesState.value = UiState.Loading
             val langTag = settings.value.appLanguage.tag.ifBlank { Locale.getDefault().language }
             val isEnglish = langTag.startsWith("en", ignoreCase = true)
@@ -599,6 +625,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onSearchQueryChange(newQuery: String) {
         _searchQuery.value = newQuery
+        if (newQuery.isBlank()) {
+            _searchSuggestions.value = emptyList()
+            _searchTypeaheadItems.value = emptyList()
+        }
         // Editing the query returns cleanly to live suggestions instead of showing stale results
         if (_searchResults.value != null) {
             searchJob?.cancel()
@@ -700,11 +730,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Detail navigation ----
 
     fun openDetail(browseId: String, params: String? = null) {
+        val top = _detailStack.value.lastOrNull()
+        if (top != null && top.browseId == browseId && top.params == params && !top.isLocalPlaylist) {
+            return
+        }
         detailLoadMoreJob?.cancel()
         _detailLoadingMore.value = false
-        val entry = DetailStackEntry(browseId = browseId, params = params, isLocalPlaylist = false, state = UiState.Loading)
+        val id = detailEntrySeq.incrementAndGet()
+        val entry = DetailStackEntry(browseId = browseId, params = params, isLocalPlaylist = false, state = UiState.Loading, entryId = id)
         _detailStack.update { it + entry }
-        fetchDetailForTop(browseId, params, isLocal = false, forceRefresh = false)
+        fetchDetailForEntry(id, browseId, params, isLocal = false, forceRefresh = false)
     }
 
     fun openLocalPlaylist(playlist: UserPlaylist) {
@@ -713,14 +748,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             openDetail(browseId)
             return
         }
+        val top = _detailStack.value.lastOrNull()
+        if (top != null && top.browseId == playlist.playlistId && top.isLocalPlaylist) {
+            return
+        }
         detailLoadMoreJob?.cancel()
         _detailLoadingMore.value = false
-        val entry = DetailStackEntry(browseId = playlist.playlistId, isLocalPlaylist = true, state = UiState.Loading)
+        val id = detailEntrySeq.incrementAndGet()
+        val entry = DetailStackEntry(browseId = playlist.playlistId, isLocalPlaylist = true, state = UiState.Loading, entryId = id)
         _detailStack.update { it + entry }
-        fetchDetailForTop(playlist.playlistId, null, isLocal = true, forceRefresh = true)
+        fetchDetailForEntry(id, playlist.playlistId, null, isLocal = true, forceRefresh = true)
     }
 
     fun openLikedSongs(title: String = getApplication<Application>().getString(R.string.library_liked_songs)) {
+        val top = _detailStack.value.lastOrNull()
+        if (top != null && top.browseId == LOCAL_LIKED_SONGS_BROWSE_ID) {
+            return
+        }
         detailLoadMoreJob?.cancel()
         _detailLoadingMore.value = false
         val songs = likedSongs.value
@@ -736,6 +780,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             browseId = LOCAL_LIKED_SONGS_BROWSE_ID,
             isLocalPlaylist = true,
             state = UiState.Success(page),
+            entryId = detailEntrySeq.incrementAndGet(),
         )
         _detailStack.update { it + entry }
     }
@@ -745,7 +790,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _detailLoadingMore.value = false
         failedDetailContinuations.clear()
         val top = _detailStack.value.lastOrNull() ?: return
-        fetchDetailForTop(top.browseId, top.params, top.isLocalPlaylist, forceRefresh = true)
+        fetchDetailForEntry(top.entryId, top.browseId, top.params, top.isLocalPlaylist, forceRefresh = true)
     }
 
     fun loadMoreDetail() {
@@ -828,7 +873,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         navigator.onDetailStackShrunk(0)
     }
 
-    private fun fetchDetailForTop(browseId: String, params: String?, isLocal: Boolean, forceRefresh: Boolean) {
+    private fun fetchDetailForEntry(
+        entryId: Long,
+        browseId: String,
+        params: String?,
+        isLocal: Boolean,
+        forceRefresh: Boolean,
+    ) {
         viewModelScope.launch {
             val result = if (browseId == LOCAL_LIKED_SONGS_BROWSE_ID) {
                 val songs = likedSongs.value
@@ -850,7 +901,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _detailStack.update { stack ->
                 stack.map { entry ->
-                    if (entry.browseId == browseId && entry.params == params) {
+                    if (entry.entryId == entryId) {
                         entry.copy(
                             state = result.fold(
                                 onSuccess = { UiState.Success(it) },
@@ -872,6 +923,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onGoogleCookieCaptured(cookie: String) {
         container.authStore.saveSession(GoogleSession(cookie = cookie))
         container.innertubeClient.clearSessionScope()
+        container.playbackTracker.reset()
         container.ytMusicRepository.clearCache()
         container.streamResolver.clearCache()
         viewModelScope.launch { container.settingsStore.setOnboardingCompleted(true) }
@@ -884,11 +936,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         container.authStore.clearSession()
         container.innertubeClient.clearSessionScope()
+        container.playbackTracker.reset()
+        remoteLibraryLoaded = false
         runCatching {
             val cm = CookieManager.getInstance()
             cm.removeAllCookies(null)
             cm.flush()
         }
+        viewModelScope.launch { container.libraryRepository.clearRemoteYtmPlaylists() }
         container.ytMusicRepository.clearCache()
         container.streamResolver.clearCache()
         _remoteLibrary.value = emptyList()
@@ -908,13 +963,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun refreshAccountAndRemoteLibrary() {
         if (!container.authStore.isSignedIn) return
-        remoteLibraryLoaded = true
         viewModelScope.launch {
             container.ytMusicRepository.fetchAccountProfile()?.let { profile ->
                 container.authStore.updateProfile(profile)
             }
             container.libraryRepository.syncFromYouTubeMusic()
             container.ytMusicRepository.loadRemoteLibrary().onSuccess { shelves ->
+                remoteLibraryLoaded = true
                 _remoteLibrary.value = shelves
             }
         }
@@ -1039,10 +1094,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun removeSongFromPlaylist(playlistId: String, song: Song) {
-        viewModelScope.launch { container.libraryRepository.removeSongFromPlaylist(playlistId, song) }
-    }
-
     fun togglePlaylistPin(playlistId: String) {
         viewModelScope.launch { container.libraryRepository.togglePlaylistPin(playlistId) }
     }
@@ -1076,7 +1127,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return container.ytMusicRepository.loadDetail(browseId, target.params).getOrNull()?.tracks.orEmpty()
     }
 
-    fun playBrowseTarget(target: BrowseActionTarget, shuffled: Boolean) {
+    fun playBrowseTarget(target: BrowseActionTarget, shuffled: Boolean, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
             val tracks = resolveTracksForTarget(target)
             if (tracks.isNotEmpty()) {
@@ -1088,38 +1139,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sourceBrowseId = target.browseId,
                 )
             }
+            onResult?.invoke(tracks.isNotEmpty())
         }
     }
 
-    fun queueBrowseTarget(target: BrowseActionTarget, playNext: Boolean) {
+    fun queueBrowseTarget(target: BrowseActionTarget, playNext: Boolean, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
             val tracks = resolveTracksForTarget(target)
-            if (tracks.isEmpty()) return@launch
+            if (tracks.isEmpty()) {
+                onResult?.invoke(false)
+                return@launch
+            }
             if (playNext) {
                 container.playerController.playNextAll(tracks)
             } else {
                 container.playerController.addAllToQueue(tracks)
             }
+            onResult?.invoke(true)
         }
     }
 
-    fun downloadBrowseTarget(target: BrowseActionTarget) {
+    fun downloadBrowseTarget(target: BrowseActionTarget, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
             val tracks = resolveTracksForTarget(target)
             if (tracks.isNotEmpty()) {
                 container.downloadRepository.downloadSongs(tracks, target.browseId, target.title)
             }
+            onResult?.invoke(tracks.isNotEmpty())
         }
     }
 
     fun addSongToPlaylist(playlistId: String, song: Song) {
-        viewModelScope.launch { container.libraryRepository.addSongToPlaylist(playlistId, song) }
+        viewModelScope.launch {
+            container.libraryRepository.addSongToPlaylist(playlistId, song)
+            container.ytMusicRepository.invalidateDetail(playlistId)
+            refreshOpenLocalPlaylist(playlistId)
+        }
     }
 
     fun createPlaylistAndAddSong(title: String, song: Song) {
         viewModelScope.launch {
             val created = container.libraryRepository.createPlaylist(title)
             container.libraryRepository.addSongToPlaylist(created.playlistId, song)
+            container.ytMusicRepository.invalidateDetail(created.playlistId)
+            refreshOpenLocalPlaylist(created.playlistId)
+        }
+    }
+
+    private suspend fun refreshOpenLocalPlaylist(playlistId: String) {
+        if (_detailStack.value.none { it.isLocalPlaylist && it.browseId == playlistId }) return
+        val refreshed = container.libraryRepository.loadLocalPlaylistDetail(playlistId) ?: return
+        _detailStack.update { stack ->
+            stack.map { entry ->
+                if (entry.isLocalPlaylist && entry.browseId == playlistId) {
+                    entry.copy(state = UiState.Success(refreshed))
+                } else entry
+            }
         }
     }
 
@@ -1212,37 +1287,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectOrFetchLyricsProvider(song: Song, source: LyricsSourceId) {
+        lyricsJob?.cancel()
         val cached = lyricsProviderResults[source]
         if (cached != null && activeLyricsVideoId == song.videoId) {
+            singleProviderJob?.cancel()
             resetLyricsTranslationState()
             val curOffset = (_lyricsState.value as? UiState.Success)?.data?.offsetMs ?: cached.offsetMs
             val applied = cached.copy(offsetMs = curOffset)
             _lyricsState.value = UiState.Success(applied)
             viewModelScope.launch {
-                container.lyricsRepository.saveOffset(song.videoId, curOffset)
+                container.lyricsRepository.persistSelection(song.videoId, applied)
             }
             return
         }
         singleProviderJob?.cancel()
         _lyricsProviderStatuses.update { it + (source to LyricsProviderStatus.FETCHING) }
         singleProviderJob = viewModelScope.launch {
-            val query = LyricsQuery(
-                videoId = song.videoId,
-                title = song.title,
-                artist = song.artists.firstOrNull()?.name ?: song.artistText,
-                album = song.album?.name,
-                durationMs = song.durationMs,
-            )
-            val fetched = container.lyricsRepository.fetchSingleProvider(query, source)
-            if (activeLyricsVideoId != song.videoId) return@launch
-            if (fetched != null) {
-                lyricsProviderResults[source] = fetched
-                _lyricsProviderStatuses.update { it + (source to LyricsProviderStatus.FOUND) }
-                resetLyricsTranslationState()
-                val curOffset = (_lyricsState.value as? UiState.Success)?.data?.offsetMs ?: 0L
-                _lyricsState.value = UiState.Success(fetched.copy(offsetMs = curOffset))
-            } else {
-                _lyricsProviderStatuses.update { it + (source to LyricsProviderStatus.NOT_FOUND) }
+            try {
+                val query = LyricsQuery(
+                    videoId = song.videoId,
+                    title = song.title,
+                    artist = song.artists.firstOrNull()?.name ?: song.artistText,
+                    album = song.album?.name,
+                    durationMs = song.durationMs,
+                )
+                val fetched = container.lyricsRepository.fetchSingleProvider(query, source)
+                if (activeLyricsVideoId != song.videoId) return@launch
+                if (fetched != null) {
+                    val curOffset = (_lyricsState.value as? UiState.Success)?.data?.offsetMs ?: 0L
+                    val applied = fetched.copy(offsetMs = curOffset)
+                    lyricsProviderResults[source] = applied
+                    _lyricsProviderStatuses.update { it + (source to LyricsProviderStatus.FOUND) }
+                    resetLyricsTranslationState()
+                    _lyricsState.value = UiState.Success(applied)
+                    container.lyricsRepository.persistSelection(song.videoId, applied)
+                } else {
+                    _lyricsProviderStatuses.update { it + (source to LyricsProviderStatus.NOT_FOUND) }
+                }
+            } catch (ce: CancellationException) {
+                if (activeLyricsVideoId == song.videoId &&
+                    _lyricsProviderStatuses.value[source] == LyricsProviderStatus.FETCHING
+                ) {
+                    _lyricsProviderStatuses.update { it + (source to LyricsProviderStatus.NOT_FETCHED) }
+                }
+                throw ce
+            }
+        }
+    }
+
+    private fun scheduleTransientNoticeClear() {
+        noticeClearJob?.cancel()
+        noticeClearJob = viewModelScope.launch {
+            delay(4_000L)
+            if (_lyricsDisplayMode.value == LyricsDisplayMode.ORIGINAL && !_lyricsTranslationLoading.value) {
+                _lyricsTranslationNotice.value = null
             }
         }
     }
@@ -1275,6 +1373,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _lyricsDisplayMode.value = LyricsDisplayMode.ORIGINAL
                     _lyricsSubLines.value = null
                     _lyricsTranslationNotice.value = getApplication<Application>().getString(R.string.lyrics_already_romanized)
+                    scheduleTransientNoticeClear()
                 }
                 is LyricsTranslationOutcome.AlreadyInTargetLanguage,
                 is LyricsTranslationOutcome.Failure,
@@ -1282,6 +1381,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _lyricsDisplayMode.value = LyricsDisplayMode.ORIGINAL
                     _lyricsSubLines.value = null
                     _lyricsTranslationNotice.value = getApplication<Application>().getString(R.string.lyrics_translation_failed)
+                    scheduleTransientNoticeClear()
                 }
             }
         }
@@ -1328,6 +1428,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _lyricsDisplayMode.value = LyricsDisplayMode.ORIGINAL
                     _lyricsSubLines.value = null
                     _lyricsTranslationNotice.value = getApplication<Application>().getString(R.string.lyrics_already_in_language, outcome.targetDisplayName)
+                    scheduleTransientNoticeClear()
                 }
                 LyricsTranslationOutcome.AlreadyRomanized,
                 is LyricsTranslationOutcome.Failure,
@@ -1335,6 +1436,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _lyricsDisplayMode.value = LyricsDisplayMode.ORIGINAL
                     _lyricsSubLines.value = null
                     _lyricsTranslationNotice.value = getApplication<Application>().getString(R.string.lyrics_translation_failed)
+                    scheduleTransientNoticeClear()
                 }
             }
         }
@@ -1342,6 +1444,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun resetLyricsTranslationState() {
         translationJob?.cancel()
+        noticeClearJob?.cancel()
         _lyricsDisplayMode.value = LyricsDisplayMode.ORIGINAL
         _lyricsSubLines.value = null
         _lyricsTranslationLoading.value = false
@@ -1388,7 +1491,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _libraryRefreshing.value = true
             if (container.authStore.isSignedIn) {
                 container.libraryRepository.syncFromYouTubeMusic()
-                container.ytMusicRepository.loadRemoteLibrary().onSuccess { _remoteLibrary.value = it }
+                container.ytMusicRepository.loadRemoteLibrary().onSuccess {
+                    remoteLibraryLoaded = true
+                    _remoteLibrary.value = it
+                }
             }
             _libraryRefreshing.value = false
         }
@@ -1403,6 +1509,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun importBackupJson(raw: String): Boolean =
         FullBackupSerializer.importIntoDatabase(container.database, container.settingsStore, raw)
+
+    suspend fun importBackupReturningLanguage(raw: String): Pair<Boolean, AppLanguage?> {
+        val ok = FullBackupSerializer.importIntoDatabase(container.database, container.settingsStore, raw)
+        if (!ok) return false to null
+        val restoredLang = runCatching { container.settingsStore.settings.first().appLanguage }.getOrNull()
+        return true to restoredLang
+    }
     fun setCrossfadeSeconds(seconds: Int) = viewModelScope.launch { container.settingsStore.setCrossfadeSeconds(seconds) }
     fun setSkipSilence(enabled: Boolean) = viewModelScope.launch {
         container.settingsStore.setSkipSilence(enabled)

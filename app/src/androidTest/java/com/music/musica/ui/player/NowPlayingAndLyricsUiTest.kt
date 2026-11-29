@@ -110,7 +110,7 @@ class NowPlayingAndLyricsUiTest {
             MusicaTheme(themeMode = ThemeMode.DARK) {
                 NowPlayingSheet(
                     playerState = playerState,
-                    progress = progress,
+                    progressProvider = { progress },
                     isLiked = false,
                     lyricsState = lyricsState,
                     activeAudioOutput = phoneDevice,
@@ -120,7 +120,7 @@ class NowPlayingAndLyricsUiTest {
                         SyncedLyricsPanel(
                             song = sampleSong,
                             lyricsState = lyricsState,
-                            progress = progress,
+                            progressProvider = { progress },
                             isPlaying = false,
                             playbackSpeed = 1f,
                             reduceAnimation = true,
@@ -209,7 +209,7 @@ class NowPlayingAndLyricsUiTest {
             MusicaTheme(themeMode = ThemeMode.DARK) {
                 NowPlayingSheet(
                     playerState = playerState,
-                    progress = progress,
+                    progressProvider = { progress },
                     isLiked = true,
                     lyricsState = UiState.Success(sampleLyrics),
                     fullBleedCoverArt = true,
@@ -220,7 +220,7 @@ class NowPlayingAndLyricsUiTest {
                         SyncedLyricsPanel(
                             song = sampleSong,
                             lyricsState = UiState.Success(sampleLyrics),
-                            progress = progress,
+                            progressProvider = { progress },
                             isPlaying = false,
                             playbackSpeed = 1f,
                             reduceAnimation = true,
@@ -336,7 +336,7 @@ class NowPlayingAndLyricsUiTest {
                         isPlaying = true,
                         nerdStats = nerdStats,
                     ),
-                    progress = progress,
+                    progressProvider = { progress },
                     isLiked = false,
                     fullBleedCoverArt = true,
                     reduceAnimation = true,
@@ -368,5 +368,55 @@ class NowPlayingAndLyricsUiTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText(context.getString(R.string.player_quality_high_quality)).assertIsDisplayed()
+    }
+
+    @Test
+    fun nowPlayingSheet_exposesLyricsDockAccessibilityAndDisplaysTranslationNoticeInOriginalMode() {
+        val noticeText = "Lyrics are already in Latin script"
+        val progress = PlaybackProgress(positionMs = 7_500L, durationMs = 299_000L)
+
+        composeRule.setContent {
+            MusicaTheme(themeMode = ThemeMode.DARK) {
+                NowPlayingSheet(
+                    playerState = PlayerUiState(
+                        currentSong = sampleSong,
+                        queue = listOf(sampleSong),
+                        currentIndex = 0,
+                        isPlaying = false,
+                    ),
+                    progressProvider = { progress },
+                    isLiked = false,
+                    lyricsState = UiState.Success(sampleLyrics),
+                    lyricsTranslationNotice = noticeText,
+                    fullBleedCoverArt = true,
+                    reduceAnimation = true,
+                    lyricsContent = { _, _ -> },
+                    onDismiss = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekTo = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onToggleLike = {},
+                    onToggleAutoplay = {},
+                    onSelectQueueIndex = {},
+                    onMoveQueueItem = { _, _ -> },
+                    onRemoveQueueItem = {},
+                    onOpenMoreActions = {},
+                )
+            }
+        }
+
+        // Canvas Lyrics & Skip buttons expose explicit contentDescriptions for TalkBack/UIAutomator
+        composeRule.onNodeWithContentDescription(context.getString(R.string.action_previous)).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.action_next)).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.player_lyrics))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        // Translation / romanization notice renders even while displayMode remains ORIGINAL
+        composeRule.onNodeWithText(noticeText).assertIsDisplayed()
     }
 }

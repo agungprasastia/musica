@@ -1,7 +1,13 @@
 package com.music.musica.ui.player
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -95,6 +101,32 @@ fun LyricsShareSheet(
                     .build()
                 (SingletonImageLoader.get(context).execute(req) as? SuccessResult)?.image?.toBitmap()
             }.getOrNull()
+        }
+    }
+
+    val savedMsg = stringResource(R.string.lyrics_share_saved)
+    val failedMsg = stringResource(R.string.lyrics_share_failed)
+
+    fun performGallerySave(bmp: Bitmap) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                LyricsShareCardRenderer.saveToGallery(context, bmp, song.title)
+            }
+            busy = false
+            Toast.makeText(context, if (ok) savedMsg else failedMsg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val legacyWritePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val bmp = previewBitmap
+        if (granted && bmp != null) {
+            performGallerySave(bmp)
+        } else {
+            Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -204,19 +236,19 @@ fun LyricsShareSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                val savedMsg = stringResource(R.string.lyrics_share_saved)
-                val failedMsg = stringResource(R.string.lyrics_share_failed)
                 OutlinedButton(
                     onClick = {
                         val bmp = previewBitmap ?: return@OutlinedButton
                         if (busy) return@OutlinedButton
-                        busy = true
-                        scope.launch {
-                            val ok = withContext(Dispatchers.IO) {
-                                LyricsShareCardRenderer.saveToGallery(context, bmp, song.title)
-                            }
-                            busy = false
-                            Toast.makeText(context, if (ok) savedMsg else failedMsg, Toast.LENGTH_SHORT).show()
+                        val needsLegacyPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                            ) != PackageManager.PERMISSION_GRANTED
+                        if (needsLegacyPermission) {
+                            legacyWritePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        } else {
+                            performGallerySave(bmp)
                         }
                     },
                     enabled = previewBitmap != null && !busy,
@@ -239,9 +271,10 @@ fun LyricsShareSheet(
                         if (busy) return@Button
                         busy = true
                         scope.launch {
-                            val ok = withContext(Dispatchers.IO) {
-                                LyricsShareCardRenderer.sharePng(context, bmp, song.title)
+                            val uri = withContext(Dispatchers.IO) {
+                                LyricsShareCardRenderer.writeSharePng(context, bmp)
                             }
+                            val ok = uri != null && LyricsShareCardRenderer.launchShareChooser(context, uri, song.title)
                             busy = false
                             if (!ok) {
                                 Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()

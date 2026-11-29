@@ -91,8 +91,6 @@ import com.music.musica.core.model.upsizeArtworkUrl
 import com.music.musica.ui.components.ArtworkImage
 import com.music.musica.ui.components.DetailSkeleton
 import com.music.musica.ui.components.FrostedCircleButton
-import com.music.musica.ui.components.LiquidGlassMenuRow
-import com.music.musica.ui.components.LiquidGlassPopoverMenu
 import com.music.musica.ui.components.PagedTrackCarousel
 import com.music.musica.ui.components.ShelfSection
 import com.music.musica.ui.components.SongRow
@@ -122,6 +120,7 @@ enum class TrackSortOrder {
 fun DetailScreen(
     state: UiState<DetailPage>,
     activeVideoId: String?,
+    isPlaying: Boolean = false,
     downloadedIds: Set<String>,
     subscribedArtistIds: Set<String> = emptySet(),
     savedCollectionIds: Set<String> = emptySet(),
@@ -163,7 +162,6 @@ fun DetailScreen(
     }
 
     var searchOpen by remember(page?.browseId) { mutableStateOf(false) }
-    var sortMenuOpen by remember(page?.browseId) { mutableStateOf(false) }
     val filterState = remember(page?.browseId) { TextFieldState() }
     val filterQuery = filterState.text.toString()
     var sortOrder by remember(page?.browseId) { mutableStateOf(TrackSortOrder.DEFAULT) }
@@ -179,15 +177,16 @@ fun DetailScreen(
     val hasContinuation = !page?.continuation.isNullOrBlank()
     val currentLoadingMore by rememberUpdatedState(isLoadingMore)
     val currentOnLoadMore by rememberUpdatedState(onLoadMoreTracks)
-    LaunchedEffect(listState, page?.browseId, hasContinuation) {
-        if (!hasContinuation) return@LaunchedEffect
+    LaunchedEffect(listState, page?.browseId, hasContinuation, isLoadingMore) {
+        if (!hasContinuation || isLoadingMore) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
             val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-            layout.totalItemsCount > 0 && lastVisible >= layout.totalItemsCount - 6
+            val nearEnd = layout.totalItemsCount > 0 && lastVisible >= layout.totalItemsCount - 6
+            nearEnd to layout.totalItemsCount
         }
             .distinctUntilChanged()
-            .collect { nearEnd ->
+            .collect { (nearEnd, _) ->
                 if (nearEnd && !currentLoadingMore) currentOnLoadMore()
             }
     }
@@ -298,12 +297,16 @@ fun DetailScreen(
                             }
 
                             else -> {
+                                val isLocalOrOwned = detail.browseId == com.music.musica.ui.LOCAL_LIKED_SONGS_BROWSE_ID ||
+                                    detail.browseId.startsWith("local_") ||
+                                    detail.isOwnedPlaylist
                                 val isSaved = detail.browseId in savedCollectionIds
                                 ReleaseHeroHeader(
                                     detail = detail,
                                     palette = palette,
                                     fullBleed = fullBleedCoverArt,
                                     isSaved = isSaved,
+                                    showSaveButton = !isLocalOrOwned,
                                     onArtistClick = detail.artist?.browseId?.let { id -> { onOpenArtist(id) } },
                                     onPlay = {
                                         if (detail.tracks.isNotEmpty()) onPlayTracks(detail.tracks, 0, false)
@@ -404,6 +407,7 @@ fun DetailScreen(
                                 PagedTrackCarousel(
                                     tracks = detail.tracks.take(20),
                                     activeVideoId = activeVideoId,
+                                    isPlaying = isPlaying,
                                     downloadedIds = downloadedIds,
                                     onTrackClick = { _, idx -> onPlayTracks(detail.tracks, idx, false) },
                                     onSongMore = onSongMore,
@@ -422,6 +426,7 @@ fun DetailScreen(
                             SongRow(
                                 song = song,
                                 isActive = song.videoId == activeVideoId,
+                                isPlaying = isPlaying,
                                 isDownloaded = song.videoId in downloadedIds,
                                 indexNumber = if (detail.type == BrowseType.ALBUM) originalNumber else null,
                                 showDivider = listIdx < indexedTracks.lastIndex,
@@ -479,6 +484,7 @@ fun DetailScreen(
                             ShelfSection(
                                 shelf = section,
                                 activeVideoId = activeVideoId,
+                                isPlaying = isPlaying,
                                 downloadedIds = downloadedIds,
                                 onItemClick = onItemClick,
                                 onSongMore = onSongMore,
@@ -633,49 +639,13 @@ fun DetailScreen(
                         frostedGlassEnabled = frostedGlassEnabled,
                         liveBlur = true,
                         onClick = {
-                            if (onRequestOpenSortMenu != null) {
-                                onRequestOpenSortMenu(sortOrder) { chosen -> sortOrder = chosen }
-                            } else {
-                                sortMenuOpen = true
-                            }
+                            onRequestOpenSortMenu?.invoke(sortOrder) { chosen -> sortOrder = chosen }
                         },
                     )
                 }
             } else {
                 Spacer(Modifier.size(44.dp))
             }
-        }
-    }
-
-    if (sortMenuOpen) {
-        LiquidGlassPopoverMenu(
-            hazeState = detailHazeState,
-            onDismiss = { sortMenuOpen = false },
-        ) {
-            LiquidGlassMenuRow(
-                label = stringResource(R.string.detail_sort_default),
-                selected = sortOrder == TrackSortOrder.DEFAULT,
-                onClick = {
-                    sortOrder = TrackSortOrder.DEFAULT
-                    sortMenuOpen = false
-                },
-            )
-            LiquidGlassMenuRow(
-                label = stringResource(R.string.detail_sort_title_asc),
-                selected = sortOrder == TrackSortOrder.TITLE_ASC,
-                onClick = {
-                    sortOrder = TrackSortOrder.TITLE_ASC
-                    sortMenuOpen = false
-                },
-            )
-            LiquidGlassMenuRow(
-                label = stringResource(R.string.detail_sort_title_desc),
-                selected = sortOrder == TrackSortOrder.TITLE_DESC,
-                onClick = {
-                    sortOrder = TrackSortOrder.TITLE_DESC
-                    sortMenuOpen = false
-                },
-            )
         }
     }
     }
@@ -738,13 +708,14 @@ private fun ArtistHeroHeader(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            0.00f to Color.Black.copy(alpha = 0.46f),
-                            0.58f to Color.Black.copy(alpha = 0.16f),
+                            0.00f to Color.Black.copy(alpha = 0.62f),
+                            0.52f to Color.Black.copy(alpha = 0.36f),
+                            0.80f to Color.Black.copy(alpha = 0.12f),
                             1.00f to Color.Transparent,
                         ),
                     )
                     .statusBarsPadding()
-                    .height(74.dp),
+                    .height(96.dp),
             )
 
             Box(
@@ -907,6 +878,7 @@ private fun ReleaseHeroHeader(
     palette: com.music.musica.ui.theme.ArtworkPalette,
     fullBleed: Boolean,
     isSaved: Boolean = false,
+    showSaveButton: Boolean = true,
     onArtistClick: (() -> Unit)? = null,
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
@@ -988,13 +960,14 @@ private fun ReleaseHeroHeader(
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                0.00f to Color.Black.copy(alpha = 0.46f),
-                                0.58f to Color.Black.copy(alpha = 0.16f),
+                                0.00f to Color.Black.copy(alpha = 0.62f),
+                                0.52f to Color.Black.copy(alpha = 0.36f),
+                                0.80f to Color.Black.copy(alpha = 0.12f),
                                 1.00f to Color.Transparent,
                             ),
                         )
                         .statusBarsPadding()
-                        .height(74.dp),
+                        .height(96.dp),
                 )
             }
         } else {
@@ -1094,21 +1067,23 @@ private fun ReleaseHeroHeader(
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .lightweightGlass(CircleShape)
-                            .clickable(onClick = onToggleSave),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                            contentDescription = stringResource(
-                                if (isSaved) R.string.menu_remove_from_library else R.string.menu_save_to_library,
-                            ),
-                            tint = if (isSaved) palette.accent else palette.onBackground,
-                            modifier = Modifier.size(20.dp),
-                        )
+                    if (showSaveButton) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .lightweightGlass(CircleShape)
+                                .clickable(onClick = onToggleSave),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                contentDescription = stringResource(
+                                    if (isSaved) R.string.menu_remove_from_library else R.string.menu_save_to_library,
+                                ),
+                                tint = if (isSaved) palette.accent else palette.onBackground,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
 
                     Box(

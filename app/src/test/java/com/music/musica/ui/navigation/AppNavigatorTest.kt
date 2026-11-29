@@ -41,4 +41,32 @@ class AppNavigatorTest {
         assertEquals(0, details.size)
         assertFalse(nav.pop()) // stack empty
     }
+
+    @Test
+    fun pushDeduplicatesConsecutiveSameRouteAndShrunkDetailClampsDepths() {
+        val details = mutableListOf("a1", "a2")
+        val nav = AppNavigator(
+            detailDepth = { details.size },
+            popDetail = {
+                if (details.isNotEmpty()) {
+                    details.removeAt(details.lastIndex)
+                    true
+                } else false
+            },
+            clearDetails = { details.clear() },
+        )
+
+        nav.push(AppRoute.Settings)
+        nav.push(AppRoute.Settings) // consecutive duplicate at same depth is ignored
+        assertEquals(AppRoute.Settings, nav.visibleRoute())
+
+        // Shrinking detail stack externally clamps stored depth so Settings stays visible
+        details.removeAt(details.lastIndex)
+        nav.onDetailStackShrunk(details.size)
+        assertEquals(AppRoute.Settings, nav.visibleRoute())
+
+        nav.clear()
+        assertNull(nav.visibleRoute())
+        assertTrue(details.isEmpty())
+    }
 }

@@ -367,7 +367,7 @@ private fun buildArtworkMeshTexture(source: Bitmap, seedKey: String): Bitmap {
     val grid = source.scale(6, 6)
     val raw = IntArray(36)
     grid.getPixels(raw, 0, 6, 0, 0, 6, 6)
-    grid.recycle()
+    if (grid !== source) grid.recycle()
 
     val rearranged = IntArray(36)
     val seed = seedKey.hashCode()
@@ -418,7 +418,7 @@ private fun buildFullBlurBackdrop(source: Bitmap): Bitmap {
     val scaled = source.scale(size, size)
     val pixels = IntArray(size * size)
     scaled.getPixels(pixels, 0, size, 0, 0, size, size)
-    scaled.recycle()
+    if (scaled !== source) scaled.recycle()
 
     val tmp = IntArray(size * size)
     val radius = 10
@@ -487,6 +487,14 @@ private fun boxBlurVertical(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int
 }
 
 const val MESH_CYCLE_MILLIS = 3_600
+
+private val MESH_ANCHORS = listOf(
+    Offset(0.20f, 0.24f),
+    Offset(0.80f, 0.22f),
+    Offset(0.76f, 0.78f),
+    Offset(0.24f, 0.76f),
+)
+private val MESH_SPEEDS = floatArrayOf(1f, -0.7f, 0.85f, -1.15f)
 
 /**
  * Cycles smoothly through [palettes] every [stepMillis]. When [reduceAnimation] is enabled,
@@ -584,19 +592,13 @@ fun MeshGradientBackground(
             val h = size.height
             val phase = drift.value
             val radius = maxOf(w, h) * 0.68f
-            val anchors = listOf(
-                Offset(0.20f, 0.24f),
-                Offset(0.80f, 0.22f),
-                Offset(0.76f, 0.78f),
-                Offset(0.24f, 0.76f),
-            )
-            val speeds = floatArrayOf(1f, -0.7f, 0.85f, -1.15f)
 
             animatedColors.forEachIndexed { idx, colorState ->
-                val anchor = anchors[idx]
+                val anchor = MESH_ANCHORS[idx]
+                val speed = MESH_SPEEDS[idx]
                 val center = Offset(
-                    x = (anchor.x + 0.16f * cos(phase * speeds[idx] + idx * 1.7f)) * w,
-                    y = (anchor.y + 0.16f * sin(phase * speeds[idx] * 0.9f + idx * 2.3f)) * h,
+                    x = (anchor.x + 0.16f * cos(phase * speed + idx * 1.7f)) * w,
+                    y = (anchor.y + 0.16f * sin(phase * speed * 0.9f + idx * 2.3f)) * h,
                 )
                 drawCircle(
                     brush = smootherRadial(colorState.value, center, radius),

@@ -32,8 +32,6 @@ class AppNavigator(
     private val stack = mutableStateListOf<RouteEntry>()
     private var nextId = 1L
 
-    val entries: List<RouteEntry> get() = stack
-
     fun visibleRoute(depth: Int = detailDepth()): AppRoute? =
         stack.lastOrNull()?.takeIf { depth <= it.detailDepth }?.route
 

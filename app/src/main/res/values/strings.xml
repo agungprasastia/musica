@@ -109,6 +109,8 @@
     <string name="library_title">Library</string>
     <string name="library_liked_songs">Liked Songs</string>
     <string name="library_playlists">Playlists</string>
+    <string name="library_saved_collections">Saved Albums &amp; Playlists</string>
+    <string name="library_subscribed_artists">Subscribed Artists</string>
     <string name="library_downloads">Downloads</string>
     <string name="library_history">History</string>
     <string name="library_new_playlist">New Playlist</string>
@@ -372,6 +374,10 @@
     <string name="detail_duration_minutes">%1$d min</string>
     <string name="search_top_result">Top Result</string>
     <string name="settings_search_hint">Search settings…</string>
+    <string name="settings_search_empty">No matching settings</string>
+    <string name="toast_no_tracks_found">No playable tracks found</string>
+    <string name="a11y_selected">Selected</string>
+    <string name="a11y_not_selected">Not selected</string>
     <string name="settings_in_use">IN USE</string>
     <string name="settings_player_theme">Player Backdrop</string>
     <string name="player_theme_default">Artwork</string>

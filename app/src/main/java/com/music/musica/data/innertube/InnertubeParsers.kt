@@ -88,13 +88,18 @@ object InnertubeParsers {
                 ?.obj("tabRenderer")?.obj("content")?.obj("sectionListRenderer")
                 ?.arr("contents")?.firstOrNull()?.asObj()
 
-        val headerRenderer = headerNode?.obj("musicResponsiveHeaderRenderer")
-            ?: headerNode?.obj("musicDetailHeaderRenderer")
-            ?: headerNode?.obj("musicImmersiveHeaderRenderer")
-            ?: headerNode?.obj("musicVisualHeaderRenderer")
-            ?: headerNode?.obj("musicHeaderRenderer")
+        val editableHeader = headerNode?.obj("musicEditablePlaylistDetailHeaderRenderer")
+        val effectiveHeaderNode = editableHeader?.obj("header") ?: headerNode
+        val editHeader = editableHeader?.obj("editHeader")?.obj("musicPlaylistEditHeaderRenderer")
 
-        val title = headerRenderer?.obj("title")?.runsText().orEmpty()
+        val headerRenderer = effectiveHeaderNode?.obj("musicResponsiveHeaderRenderer")
+            ?: effectiveHeaderNode?.obj("musicDetailHeaderRenderer")
+            ?: effectiveHeaderNode?.obj("musicImmersiveHeaderRenderer")
+            ?: effectiveHeaderNode?.obj("musicVisualHeaderRenderer")
+            ?: effectiveHeaderNode?.obj("musicHeaderRenderer")
+
+        val title = headerRenderer?.obj("title")?.runsText()?.takeIf { it.isNotBlank() }
+            ?: editHeader?.obj("title")?.runsText().orEmpty()
         val straplineRuns = headerRenderer?.obj("straplineTextOne")?.arr("runs")
         val straplineArtist = straplineRuns?.firstOrNull()?.asObj()?.let { run ->
             val artistName = run.str("text")?.trim()?.takeIf { it.isNotBlank() } ?: return@let null
@@ -110,34 +115,48 @@ object InnertubeParsers {
         val description = headerRenderer?.obj("description")
             ?.obj("musicDescriptionShelfRenderer")?.obj("description")?.runsText()
             ?: headerRenderer?.obj("description")?.runsText()
+            ?: editHeader?.obj("description")?.runsText()?.takeIf { it.isNotBlank() }
 
-        val thumbnailUrl = extractBestThumbnail(headerRenderer?.obj("thumbnail"))
+        val headerThumbnailUrl = extractBestThumbnail(headerRenderer?.obj("thumbnail"))
             ?: extractBestThumbnail(headerRenderer?.obj("foregroundThumbnail"))
 
         val secondarySectionList = twoCol?.obj("secondaryContents")?.obj("sectionListRenderer")
             ?: findSectionList(root)
 
+        val secondaryContents = secondarySectionList?.arr("contents")
+        val hasPlaylistShelf = secondaryContents?.any {
+            it.asObj()?.obj("musicPlaylistShelfRenderer") != null
+        } == true
+
         val tracks = mutableListOf<Song>()
         val sections = mutableListOf<HomeShelf>()
         var shelfContinuation: String? = null
 
-        secondarySectionList?.arr("contents")?.forEach { entry ->
+        secondaryContents?.forEach { entry ->
             val obj = entry.asObj() ?: return@forEach
-            val shelfObj = obj.obj("musicShelfRenderer")
-                ?: obj.obj("musicPlaylistShelfRenderer")
+            val isPlaylistShelf = obj.obj("musicPlaylistShelfRenderer") != null
+            val isMusicShelf = obj.obj("musicShelfRenderer") != null
+            val shelfObj = obj.obj("musicPlaylistShelfRenderer")
+                ?: obj.obj("musicShelfRenderer")
                 ?: obj.obj("musicCarouselShelfRenderer")
                 ?: obj.obj("gridRenderer")
                 ?: return@forEach
 
-            if (shelfContinuation == null) {
+            val shelfTitle = extractShelfTitle(shelfObj)
+            val isPrimaryTrackShelf = when (type) {
+                BrowseType.PLAYLIST -> isPlaylistShelf || (!hasPlaylistShelf && isMusicShelf && tracks.isEmpty() && shelfTitle.isBlank())
+                BrowseType.ALBUM -> isPlaylistShelf || (isMusicShelf && (tracks.isEmpty() || shelfTitle.isBlank()))
+                else -> false
+            }
+
+            if (shelfContinuation == null && (isPrimaryTrackShelf || (type != BrowseType.PLAYLIST && type != BrowseType.ALBUM))) {
                 shelfContinuation = extractContinuation(shelfObj)
                     ?: extractInlineContinuation(shelfObj.arr("contents"))
             }
 
-            val shelfTitle = extractShelfTitle(shelfObj)
             val parsedItems = parseRendererItems(
                 shelfObj.arr("contents") ?: shelfObj.arr("items"),
-                fallbackCover = thumbnailUrl,
+                fallbackCover = headerThumbnailUrl,
                 fallbackAlbum = if (type == BrowseType.ALBUM && title.isNotBlank()) AlbumRef(title, browseId) else null,
                 fallbackArtist = when (type) {
                     BrowseType.ARTIST -> if (title.isNotBlank()) ArtistRef(title, browseId) else null
@@ -147,7 +166,9 @@ object InnertubeParsers {
             )
 
             if (type == BrowseType.ALBUM || type == BrowseType.PLAYLIST) {
-                parsedItems.filterIsInstance<ShelfItem.Track>().forEach { tracks += it.song }
+                if (isPrimaryTrackShelf) {
+                    parsedItems.filterIsInstance<ShelfItem.Track>().forEach { tracks += it.song }
+                }
                 if (parsedItems.any { it !is ShelfItem.Track } && shelfTitle.isNotBlank()) {
                     sections += HomeShelf(title = shelfTitle, items = parsedItems)
                 }
@@ -170,7 +191,14 @@ object InnertubeParsers {
             }
         }
 
-        val continuation = shelfContinuation ?: secondarySectionList?.let(::extractContinuation)
+        val thumbnailUrl = headerThumbnailUrl
+            ?: if (type == BrowseType.PLAYLIST) tracks.firstOrNull()?.thumbnailUrl else null
+
+        val continuation = shelfContinuation ?: if (!hasPlaylistShelf) {
+            secondarySectionList?.let(::extractContinuation)
+        } else {
+            null
+        }
         val audioPlaylistId = extractAudioPlaylistId(headerRenderer, root)
             ?: tracks.firstOrNull()?.playlistId?.takeIf { it.startsWith("OLAK5uy_") }
         val resolvedArtist = straplineArtist
@@ -179,7 +207,7 @@ object InnertubeParsers {
             } else {
                 null
             }
-        val immersiveHeader = headerNode?.obj("musicImmersiveHeaderRenderer")
+        val immersiveHeader = effectiveHeaderNode?.obj("musicImmersiveHeaderRenderer")
         val monthlyListenerCount = immersiveHeader?.obj("monthlyListenerCount")?.runsText()
             ?.trim()?.takeIf { it.isNotBlank() }
         val subscriberCountText = extractArtistSubscriberCount(immersiveHeader)
@@ -201,6 +229,7 @@ object InnertubeParsers {
             subscriberCountText = subscriberCountText,
             radioTarget = radioTarget,
             shuffleTarget = shuffleTarget,
+            isOwnedPlaylist = editableHeader != null,
         )
     }
 
@@ -319,6 +348,7 @@ object InnertubeParsers {
             ?: return SearchPage(emptyList())
 
         val items = mutableListOf<ShelfItem>()
+        val videoFallbackItems = mutableListOf<ShelfItem>()
         var continuation: String? = null
 
         sectionList.arr("contents")?.forEach { elem ->
@@ -329,15 +359,49 @@ object InnertubeParsers {
                 val topArtist = (top as? ShelfItem.Artist)?.let {
                     ArtistRef(name = it.title, browseId = it.browseId)
                 }
-                items += parseRendererItems(card.arr("contents"), fallbackArtist = topArtist)
+                val cardContents = card.arr("contents")
+                cardContents?.forEach { entry ->
+                    val renderer = entry.asObj()?.obj("musicResponsiveListItemRenderer") ?: return@forEach
+                    val parsed = parseResponsiveListItem(
+                        renderer = renderer,
+                        fallbackCover = null,
+                        fallbackAlbum = null,
+                        fallbackArtist = topArtist,
+                    ) ?: return@forEach
+                    if (parsed is ShelfItem.Track && isVideoSuggestionRenderer(renderer)) {
+                        videoFallbackItems += parsed
+                    } else {
+                        items += parsed
+                    }
+                }
             }
             obj.obj("musicShelfRenderer")?.let { shelf ->
-                items += parseRendererItems(shelf.arr("contents"))
-                if (continuation == null) continuation = extractContinuation(shelf)
+                val shelfTitle = shelf.obj("title")?.runsText()?.trim().orEmpty()
+                val isVideoShelf = shelfTitle.equals("Videos", ignoreCase = true) ||
+                    shelfTitle.equals("Video", ignoreCase = true) ||
+                    shelfTitle.equals("Music videos", ignoreCase = true)
+                val shelfContents = shelf.arr("contents")
+                if (isVideoShelf) {
+                    videoFallbackItems += parseRendererItems(shelfContents)
+                } else {
+                    shelfContents?.forEach { entry ->
+                        val renderer = entry.asObj()?.obj("musicResponsiveListItemRenderer")
+                        if (renderer != null && isVideoSuggestionRenderer(renderer)) {
+                            parseResponsiveListItem(renderer, null, null, null)?.let { videoFallbackItems += it }
+                        } else {
+                            entry.asObj()?.let { itemObj ->
+                                parseRendererItems(JsonArray(listOf(itemObj))).let { items += it }
+                            }
+                        }
+                    }
+                }
+                if (continuation == null && !isVideoShelf) continuation = extractContinuation(shelf)
             }
         }
 
-        return SearchPage(items = items.distinctBy { it.id + it::class.simpleName }, continuation = continuation)
+        val hasAudioTracks = items.any { it is ShelfItem.Track }
+        val combined = if (hasAudioTracks) items else items + videoFallbackItems
+        return SearchPage(items = combined.distinctBy { it.id + it::class.simpleName }, continuation = continuation)
     }
 
     data class SearchSuggestionBundle(

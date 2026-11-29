@@ -73,7 +73,6 @@ private val MusicaLightColors = lightColorScheme(
 @Composable
 fun MusicaTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
-    forceDarkStatusBarIcons: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val isDark = when (themeMode) {
@@ -87,7 +86,7 @@ fun MusicaTheme(
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             val insets = WindowCompat.getInsetsController(window, view)
-            insets.isAppearanceLightStatusBars = !isDark && !forceDarkStatusBarIcons
+            insets.isAppearanceLightStatusBars = !isDark
             insets.isAppearanceLightNavigationBars = !isDark
         }
     }

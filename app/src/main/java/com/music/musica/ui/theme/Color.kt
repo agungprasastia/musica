@@ -4,6 +4,8 @@ import androidx.compose.ui.graphics.Color
 
 // Reserved for semantic states: Liked heart, destructive actions, and Replay #1 highlight.
 val MusicaAccentRed = Color(0xFFFA2D48)
+// Deeper crimson for text/badges over bright Light Mode surfaces (WCAG AA >= 5.5:1 on white).
+val MusicaAccentRedLight = Color(0xFFC91834)
 
 val IosGreenDark = Color(0xFF30D158)
 val IosGreenLight = Color(0xFF34C759)

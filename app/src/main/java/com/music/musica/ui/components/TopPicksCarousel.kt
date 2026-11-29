@@ -488,16 +488,6 @@ private fun ReleaseReflectionArt(
                     .fillMaxHeight(0.46f),
             )
         }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.56f to Color.Black.copy(alpha = 0.08f),
-                        1.00f to Color.Black.copy(alpha = 0.44f),
-                    ),
-                ),
-        )
         if (!coverUrl.isNullOrBlank()) {
             AsyncImage(
                 model = coverUrl,
@@ -526,6 +516,19 @@ private fun ReleaseReflectionArt(
                     },
             )
         }
+        // Bottom gradient scrim sits ABOVE both the cover art and reflection so white captions
+        // stay legible even over bright white album sleeves.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.48f to Color.Transparent,
+                        0.76f to Color.Black.copy(alpha = 0.42f),
+                        1.00f to Color.Black.copy(alpha = 0.74f),
+                    ),
+                ),
+        )
     }
 }
 
@@ -637,6 +640,16 @@ private fun ArtistCollageArt(
                     .background(Color.Black.copy(alpha = 0.18f)),
             )
         }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.50f to Color.Transparent,
+                        1.00f to Color.Black.copy(alpha = 0.48f),
+                    ),
+                ),
+        )
     }
 }
 
@@ -965,6 +978,14 @@ private fun MoodCardArt(
             color = style.stroke,
             stroke = stroke,
             cache = cache,
+        )
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.50f to Color.Transparent,
+                1.00f to Color.Black.copy(alpha = 0.48f),
+                startY = 0f,
+                endY = h,
+            ),
         )
     }
 }

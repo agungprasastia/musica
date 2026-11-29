@@ -126,6 +126,7 @@ fun SearchScreen(
     onDeleteRecent: (String) -> Unit,
     onRecentClick: (SearchHistoryEntity) -> Unit,
     onItemClick: (ShelfItem) -> Unit,
+    onPlayBrowse: ((ShelfItem) -> Unit)? = null,
     onBrowseLongClick: ((ShelfItem) -> Unit)? = null,
     onSongMore: (Song) -> Unit,
     onPlayNext: (Song) -> Unit,
@@ -137,6 +138,16 @@ fun SearchScreen(
     val queryState = rememberTextFieldState(initialText = query)
     val latestQuery by rememberUpdatedState(query)
     val latestOnQueryChange by rememberUpdatedState(onQueryChange)
+    val submitNormalized: (String) -> Unit = { raw ->
+        val trimmed = raw.trim()
+        if (trimmed.isNotEmpty()) {
+            if (queryState.text.toString() != trimmed) {
+                queryState.setTextAndPlaceCursorAtEnd(trimmed)
+            }
+            keyboard?.hide()
+            onSubmitQuery(trimmed)
+        }
+    }
     LaunchedEffect(query) {
         if (queryState.text.toString() != query) {
             queryState.setTextAndPlaceCursorAtEnd(query)
@@ -146,18 +157,23 @@ fun SearchScreen(
         snapshotFlow { queryState.text.toString() }
             .distinctUntilChanged()
             .collect { text ->
-                if (text != latestQuery) latestOnQueryChange(text)
+                val semanticallySame = text == latestQuery ||
+                    (text.isNotEmpty() && text.trim() == latestQuery.trim())
+                if (!semanticallySame) {
+                    latestOnQueryChange(text)
+                }
             }
     }
-    LaunchedEffect(listState, hasMore, query, filter) {
-        if (!hasMore) return@LaunchedEffect
+    LaunchedEffect(listState, hasMore, isLoadingMore, query, filter) {
+        if (!hasMore || isLoadingMore) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
             val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-            layout.totalItemsCount > 0 && lastVisible >= layout.totalItemsCount - 5
+            val nearEnd = layout.totalItemsCount > 0 && lastVisible >= layout.totalItemsCount - 5
+            nearEnd to layout.totalItemsCount
         }
             .distinctUntilChanged()
-            .collect { nearEnd ->
+            .collect { (nearEnd, _) ->
                 if (nearEnd && !currentLoadingMore) currentOnLoadMore()
             }
     }
@@ -193,12 +209,7 @@ fun SearchScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
-                    onClick = {
-                        if (query.isNotBlank()) {
-                            keyboard?.hide()
-                            onSubmitQuery(query)
-                        }
-                    },
+                    onClick = { submitNormalized(queryState.text.toString()) },
                     modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
@@ -210,7 +221,7 @@ fun SearchScreen(
                 }
                 Spacer(Modifier.width(2.dp))
                 Box(modifier = Modifier.weight(1f)) {
-                    if (query.isEmpty()) {
+                    if (queryState.text.isEmpty()) {
                         Text(
                             text = stringResource(R.string.search_placeholder),
                             style = MaterialTheme.typography.bodyLarge,
@@ -225,14 +236,11 @@ fun SearchScreen(
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        onKeyboardAction = {
-                            keyboard?.hide()
-                            onSubmitQuery(queryState.text.toString())
-                        },
+                        onKeyboardAction = { submitNormalized(queryState.text.toString()) },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                if (query.isNotEmpty()) {
+                if (queryState.text.isNotEmpty()) {
                     IconButton(
                         onClick = {
                             queryState.clearText()
@@ -488,6 +496,12 @@ fun SearchScreen(
                                     TopResultCard(
                                         item = topResult,
                                         onClick = { onItemClick(topResult) },
+                                        onPlayClick = {
+                                            when (topResult) {
+                                                is ShelfItem.Track -> onItemClick(topResult)
+                                                else -> onPlayBrowse?.invoke(topResult) ?: onItemClick(topResult)
+                                            }
+                                        },
                                         onLongClick = when (topResult) {
                                             is ShelfItem.Track -> {
                                                 { onSongMore(topResult.song) }
@@ -506,6 +520,7 @@ fun SearchScreen(
                                         SongRow(
                                             song = track.song,
                                             isActive = track.song.videoId == activeVideoId,
+                                            isPlaying = isPlaying,
                                             isDownloaded = track.song.videoId in downloadedIds,
                                             showDivider = idx < tracks.lastIndex,
                                             onClick = { onItemClick(track) },
@@ -566,6 +581,7 @@ fun SearchScreen(
                                         is ShelfItem.Track -> SongRow(
                                             song = item.song,
                                             isActive = item.song.videoId == activeVideoId,
+                                            isPlaying = isPlaying,
                                             isDownloaded = item.song.videoId in downloadedIds,
                                             showDivider = idx < results.data.lastIndex,
                                             onClick = { onItemClick(item) },
@@ -628,6 +644,7 @@ fun SearchScreen(
 private fun TopResultCard(
     item: ShelfItem,
     onClick: () -> Unit,
+    onPlayClick: () -> Unit = onClick,
     onLongClick: (() -> Unit)? = null,
     onQueue: (() -> Unit)?,
 ) {
@@ -690,7 +707,7 @@ private fun TopResultCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Button(
-                onClick = onClick,
+                onClick = onPlayClick,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,

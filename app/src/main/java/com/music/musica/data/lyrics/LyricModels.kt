@@ -512,7 +512,6 @@ data class LyricsResult(
 )
 
 enum class LyricsProviderStatus {
-    IDLE,
     FETCHING,
     FOUND,
     NOT_FOUND,

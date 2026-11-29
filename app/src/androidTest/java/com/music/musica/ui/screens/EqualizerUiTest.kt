@@ -131,4 +131,42 @@ class EqualizerUiTest {
             .performClick()
         assertEquals(EqualizerPreset.ROCK, picked)
     }
+
+    @Test
+    fun equalizerScreen_blocksModeSelectionWhileDisabled() {
+        var settings by mutableStateOf(UserSettings(equalizerEnabled = false, equalizerMode = EqualizerMode.DYNAMIC))
+        var modeChangeCount = 0
+
+        composeRule.setContent {
+            MusicaTheme(themeMode = ThemeMode.DARK) {
+                EqualizerScreen(
+                    settings = settings,
+                    hazeState = null,
+                    frostedGlassEnabled = false,
+                    bottomPadding = 0.dp,
+                    onBack = {},
+                    onSetEnabled = { settings = settings.copy(equalizerEnabled = it) },
+                    onSetMode = {
+                        modeChangeCount++
+                        settings = settings.copy(equalizerMode = it)
+                    },
+                    onSetTone = { _, _ -> },
+                    onSetFocused = {},
+                    onSetBands = {},
+                    onResetFlat = {},
+                    onSetBalance = {},
+                    onOpenPresets = {},
+                    onOpenSystemEqualizer = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(context.getString(R.string.equalizer_manual))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(0, modeChangeCount)
+        assertEquals(EqualizerMode.DYNAMIC, settings.equalizerMode)
+    }
 }

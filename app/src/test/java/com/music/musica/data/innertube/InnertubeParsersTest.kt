@@ -704,4 +704,89 @@ class InnertubeParsersTest {
         assertEquals(listOf("v_recent", "v_older"), history.map { it.videoId })
         assertEquals("UC_alpha", history[0].primaryArtistId)
     }
+
+    @Test
+    fun parseDetailPage_unwrapsEditablePlaylistHeaderAndExcludesSuggestionShelfTracks() {
+        val raw = """
+        {
+          "contents": {
+            "twoColumnBrowseResultsRenderer": {
+              "tabs": [{
+                "tabRenderer": {
+                  "content": {
+                    "sectionListRenderer": {
+                      "contents": [{
+                        "musicEditablePlaylistDetailHeaderRenderer": {
+                          "header": {
+                            "musicResponsiveHeaderRenderer": {
+                              "title": { "runs": [{ "text": "QA E2E Playlist" }] },
+                              "subtitle": { "runs": [{ "text": "Playlist • 2026" }] },
+                              "secondSubtitle": { "runs": [{ "text": "1 song • 4 minutes" }] },
+                              "thumbnail": {
+                                "musicThumbnailRenderer": {
+                                  "thumbnail": { "thumbnails": [{ "url": "https://img/pl_cover.jpg", "width": 544, "height": 544 }] }
+                                }
+                              }
+                            }
+                          },
+                          "editHeader": {
+                            "musicPlaylistEditHeaderRenderer": {
+                              "title": { "runs": [{ "text": "QA E2E Playlist" }] },
+                              "description": { "runs": [{ "text": "My test playlist" }] }
+                            }
+                          }
+                        }
+                      }]
+                    }
+                  }
+                }
+              }],
+              "secondaryContents": {
+                "sectionListRenderer": {
+                  "contents": [
+                    {
+                      "musicPlaylistShelfRenderer": {
+                        "contents": [{
+                          "musicResponsiveListItemRenderer": {
+                            "playlistItemData": { "videoId": "added_song_1", "playlistSetVideoId": "sv_1" },
+                            "flexColumns": [
+                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Yoru ni Kakeru" }] } } },
+                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "YOASOBI" }] } } }
+                            ]
+                          }
+                        }]
+                      }
+                    },
+                    {
+                      "musicShelfRenderer": {
+                        "title": { "runs": [{ "text": "Suggestions" }] },
+                        "contents": [{
+                          "musicResponsiveListItemRenderer": {
+                            "playlistItemData": { "videoId": "suggested_song_2" },
+                            "flexColumns": [
+                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Idol" }] } } },
+                              { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "YOASOBI" }] } } }
+                            ]
+                          }
+                        }],
+                        "continuations": [{ "nextContinuationData": { "continuation": "SUGGESTIONS_CONT_SHOULD_IGNORE" } }]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+        """.trimIndent()
+
+        val page = InnertubeParsers.parseDetailPage("VLPL_user_123", json.parseToJsonElement(raw).jsonObject)
+        assertEquals(BrowseType.PLAYLIST, page.type)
+        assertEquals("QA E2E Playlist", page.title)
+        assertEquals("https://img/pl_cover.jpg", page.thumbnailUrl)
+        assertEquals("My test playlist", page.description)
+        assertTrue(page.isOwnedPlaylist)
+        assertEquals(listOf("added_song_1"), page.tracks.map { it.videoId })
+        assertNull(page.continuation)
+    }
 }
