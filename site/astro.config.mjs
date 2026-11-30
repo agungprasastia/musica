@@ -17,7 +17,7 @@ export default defineConfig({
   site:
     process.env.SITE_URL?.trim() ||
     process.env.CF_PAGES_URL?.trim() ||
-    'https://musica-app.pages.dev',
+    'https://musica.agungprasastiiaa.workers.dev',
   base: resolvedBase,
   vite: {
     plugins: [tailwindcss()],
