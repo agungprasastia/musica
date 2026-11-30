@@ -4,6 +4,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -40,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -107,6 +111,9 @@ fun HomeScreen(
     onOpenLogin: () -> Unit,
     hasUpdate: Boolean = false,
     onOpenUpdate: () -> Unit = {},
+    signInBannerDismissed: Boolean = false,
+    onDismissSignInBanner: (() -> Unit)? = null,
+    isOffline: Boolean = false,
 ) {
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -137,7 +144,7 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            // Compact Liquid Glass utility pill (History, Downloads, Settings)
+                            // Compact Liquid Glass utility pill (48dp touch targets per action)
                             val glassTint = if (frostedGlassEnabled) {
                                 glassContentColor()
                             } else {
@@ -145,11 +152,9 @@ fun HomeScreen(
                             }
                             Row(
                                 modifier = Modifier
-                                    .height(42.dp)
-                                    .lightweightGlass(RoundedCornerShape(percent = 50))
-                                    .padding(horizontal = 4.dp),
+                                    .height(48.dp)
+                                    .lightweightGlass(RoundedCornerShape(percent = 50)),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 TopPillIcon(
                                     icon = Icons.Rounded.History,
@@ -179,43 +184,53 @@ fun HomeScreen(
                                 }
                             }
 
-                            // Standalone circular frosted Profile Avatar button (zero live Haze capture)
+                            // Standalone circular frosted Profile Avatar button (48dp hit target, 40dp visual disc)
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .lightweightGlass(CircleShape)
-                                    .clickable { if (!isSignedIn) onOpenLogin() else onOpenSettings() },
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        if (!isSignedIn) onOpenLogin() else onOpenSettings()
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (!profile?.avatarUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = profile.avatarUrl,
-                                        contentDescription = profile.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .clip(CircleShape),
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Person,
-                                        contentDescription = stringResource(R.string.auth_sign_in),
-                                        tint = glassTint,
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .lightweightGlass(CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (!profile?.avatarUrl.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = profile.avatarUrl,
+                                            contentDescription = profile.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .clip(CircleShape),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Person,
+                                            contentDescription = stringResource(R.string.auth_sign_in),
+                                            tint = glassTint,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                if (!isSignedIn) {
+                if (!isSignedIn && !signInBannerDismissed) {
                     item(key = "home_signin_banner") {
                         AnimatedSignInBanner(
                             title = stringResource(R.string.onboarding_connect_title),
                             subtitle = stringResource(R.string.onboarding_connect_subtitle),
                             onSignIn = onOpenLogin,
                             reduceAnimation = reduceAnimation,
+                            onDismiss = onDismissSignInBanner,
                             modifier = Modifier.padding(bottom = 12.dp),
                         )
                     }
@@ -280,6 +295,8 @@ fun HomeScreen(
                             ErrorStateCard(
                                 message = state.message.ifBlank { stringResource(R.string.state_error_generic) },
                                 onRetry = onRefresh,
+                                secondaryActionLabel = if (isOffline) stringResource(R.string.home_open_downloads) else null,
+                                onSecondaryAction = if (isOffline) onOpenDownloads else null,
                             )
                         }
                     }
@@ -341,30 +358,33 @@ private fun TopPillIcon(
 ) {
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(48.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = tint,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(20.dp),
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ErrorStateCard(
     message: String,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
             text = message,
@@ -372,15 +392,28 @@ fun ErrorStateCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        Button(
-            onClick = onRetry,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-            shape = RoundedCornerShape(percent = 50),
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(stringResource(R.string.action_retry))
+            Button(
+                onClick = onRetry,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                shape = RoundedCornerShape(percent = 50),
+            ) {
+                Text(stringResource(R.string.action_retry))
+            }
+            if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
+                OutlinedButton(
+                    onClick = onSecondaryAction,
+                    shape = RoundedCornerShape(percent = 50),
+                ) {
+                    Text(secondaryActionLabel)
+                }
+            }
         }
     }
 }

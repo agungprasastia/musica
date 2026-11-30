@@ -15,7 +15,7 @@
     <string name="onboarding_feature_lyrics_title">Word-Synced Lyrics</string>
     <string name="onboarding_feature_lyrics_desc">Follow every beat with real-time syllable highlights</string>
     <string name="onboarding_feature_offline_title">Gapless &amp; Offline Ready</string>
-    <string name="onboarding_feature_offline_desc">Seamless album playback and downloads anywhere</string>
+    <string name="onboarding_feature_offline_desc">Play albums straight through and save tracks for flights or commutes</string>
     <string name="onboarding_feature_glass_title">Dynamic Colors &amp; Glass</string>
     <string name="onboarding_feature_glass_desc">Living artwork backdrops that react to every song</string>
     <string name="onboarding_next">Continue</string>
@@ -53,7 +53,7 @@
     <string name="action_more">More</string>
     <string name="action_show_all">See All</string>
     <string name="musica_empty_state">Nothing here yet</string>
-    <string name="state_error_generic">Something went wrong. Please try again.</string>
+    <string name="state_error_generic">Could not load content from YouTube Music. Check your connection and try again.</string>
     <string name="error_no_internet">No internet connection</string>
     <string name="error_connection_timeout">Connection timed out. Please try again.</string>
     <string name="error_request_rejected">YouTube Music rejected the request. Try signing in again.</string>
@@ -397,8 +397,6 @@
     <string name="settings_search_hint">Search settings…</string>
     <string name="settings_search_empty">No matching settings</string>
     <string name="toast_no_tracks_found">No playable tracks found</string>
-    <string name="a11y_selected">Selected</string>
-    <string name="a11y_not_selected">Not selected</string>
     <string name="settings_in_use">IN USE</string>
     <string name="settings_player_theme">Player Backdrop</string>
     <string name="player_theme_default">Artwork</string>
@@ -478,6 +476,24 @@
     <string name="toast_subscribed">Subscribed to artist</string>
     <string name="toast_unsubscribed">Unsubscribed from artist</string>
     <string name="a11y_move_up">Move up</string>
+    <string name="a11y_move_down">Move down</string>
+    <string name="a11y_remove_from_queue">Remove from queue</string>
+    <string name="a11y_expand_player">Open full-screen player</string>
+    <string name="a11y_collapse_player">Close player</string>
+    <string name="a11y_seek_bar">Playback position</string>
+    <string name="a11y_volume_slider">Media volume</string>
+    <string name="a11y_step_progress">Step %1$d of %2$d</string>
+    <string name="a11y_repeat_off">Repeat off</string>
+    <string name="a11y_repeat_all">Repeat all</string>
+    <string name="a11y_repeat_one">Repeat one</string>
+    <string name="a11y_toggle_remaining_time">Toggle remaining time</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="home_open_downloads">Open Downloads</string>
+    <string name="home_refresh_failed">Couldn\'t refresh Home. Showing saved shelves.</string>
+    <string name="auth_login_error">Could not load Google sign-in. Check your connection and try again.</string>
+    <string name="toast_playlist_restored">Playlist restored</string>
+    <string name="toast_queue_undone">Removed from queue</string>
 
     <string-array name="lyrics_loading_lines">
         <item>Checking the archives</item>

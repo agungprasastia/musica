@@ -81,6 +81,11 @@ import java.util.concurrent.atomic.AtomicLong
 
 const val LOCAL_LIKED_SONGS_BROWSE_ID = "local_liked_songs"
 
+data class DeletedLocalPlaylistSnapshot(
+    val title: String,
+    val tracks: List<Song>,
+)
+
 data class DetailStackEntry(
     val browseId: String,
     val params: String? = null,
@@ -265,10 +270,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun checkForUpdateOnLaunch() {
         viewModelScope.launch {
             container.updateChecker.clearStaleCache(getApplication())
-            val res = container.updateChecker.checkForUpdate(getApplication())
-            if (res is UpdateCheckResult.Available) {
-                _showUpdateDialog.value = true
-            }
+            // Check silently so the top-bar badge surfaces updates without interrupting the user.
+            container.updateChecker.checkForUpdate(getApplication())
         }
     }
 
@@ -379,7 +382,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadHome(isRefresh: Boolean = true) {
+    fun loadHome(
+        isRefresh: Boolean = true,
+        onRefreshFailed: ((String) -> Unit)? = null,
+    ) {
         homeJob?.cancel()
         homeLoadMoreJob?.cancel()
         loadingMoreHome = false
@@ -400,8 +406,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 .onFailure { err ->
+                    val friendly = err.toFriendlyMessage(getApplication())
                     if (_homeState.value !is UiState.Success) {
-                        _homeState.value = UiState.Error(err.toFriendlyMessage(getApplication()), err)
+                        _homeState.value = UiState.Error(friendly, err)
+                    } else if (isRefresh) {
+                        onRefreshFailed?.invoke(friendly)
                     }
                 }
             _homeRefreshing.value = false
@@ -1133,8 +1142,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deletePlaylist(playlistId: String) {
+    fun deletePlaylist(
+        playlistId: String,
+        onDeleted: ((DeletedLocalPlaylistSnapshot?) -> Unit)? = null,
+    ) {
         viewModelScope.launch {
+            val snapshot = if (playlistId.startsWith("local_")) {
+                container.libraryRepository.loadLocalPlaylistDetail(playlistId)?.let { detail ->
+                    DeletedLocalPlaylistSnapshot(title = detail.title, tracks = detail.tracks)
+                }
+            } else {
+                null
+            }
             container.libraryRepository.deletePlaylist(playlistId)
             container.ytMusicRepository.invalidateDetail(playlistId)
             val cleanId = playlistId.removePrefix("VL")
@@ -1146,6 +1165,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (container.authStore.isSignedIn) {
                 container.ytMusicRepository.loadRemoteLibrary().onSuccess { _remoteLibrary.value = it }
             }
+            onDeleted?.invoke(snapshot)
+        }
+    }
+
+    fun restoreDeletedPlaylist(snapshot: DeletedLocalPlaylistSnapshot) {
+        viewModelScope.launch {
+            val created = container.libraryRepository.createPlaylist(snapshot.title)
+            snapshot.tracks.forEach { song ->
+                container.libraryRepository.addSongToPlaylist(created.playlistId, song)
+            }
+            container.ytMusicRepository.invalidateDetail(created.playlistId)
+        }
+    }
+
+    fun dismissHomeSignInBanner() {
+        viewModelScope.launch {
+            container.settingsStore.setHomeSignInBannerDismissed(true)
         }
     }
 

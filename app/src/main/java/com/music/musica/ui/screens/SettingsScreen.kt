@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -73,7 +74,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -436,6 +440,11 @@ fun SettingsScreen(
                                 )
                             }
                             Spacer(Modifier.height(6.dp))
+                            val crossfadeStateLabel = if (draftCrossfade == 0) {
+                                stringResource(R.string.settings_crossfade_off)
+                            } else {
+                                stringResource(R.string.settings_crossfade_seconds, draftCrossfade)
+                            }
                             ThinSlider(
                                 value = draftCrossfade.toFloat(),
                                 onValueChange = { draftCrossfade = it.roundToInt().coerceIn(0, 12) },
@@ -447,6 +456,9 @@ fun SettingsScreen(
                                 valueRange = 0f..12f,
                                 activeColor = MaterialTheme.colorScheme.primary,
                                 inactiveColor = MaterialTheme.colorScheme.outline,
+                                contentDescription = stringResource(R.string.settings_crossfade),
+                                stateDescription = crossfadeStateLabel,
+                                steps = 11,
                             )
                         }
                         GroupDivider()
@@ -663,6 +675,7 @@ fun SettingsScreen(
                                 IosSwitch(
                                     checked = isEnabled,
                                     onCheckedChange = { onToggleLyricsSource(source, it) },
+                                    contentDescription = source.displayName,
                                 )
                             }
                         }
@@ -743,6 +756,11 @@ fun SettingsScreen(
                                 )
                             }
                             Spacer(Modifier.height(6.dp))
+                            val cacheLimitLabel = if (draftCacheLimitMb >= 1024) {
+                                "%.1f GB".format(draftCacheLimitMb / 1024f)
+                            } else {
+                                "$draftCacheLimitMb MB"
+                            }
                             ThinSlider(
                                 value = draftCacheLimitMb.toFloat(),
                                 onValueChange = { raw ->
@@ -756,6 +774,9 @@ fun SettingsScreen(
                                 valueRange = 128f..4096f,
                                 activeColor = MaterialTheme.colorScheme.primary,
                                 inactiveColor = MaterialTheme.colorScheme.outline,
+                                contentDescription = stringResource(R.string.settings_cache_limit),
+                                stateDescription = cacheLimitLabel,
+                                steps = 30,
                             )
                         }
                         GroupDivider()
@@ -1145,10 +1166,19 @@ private fun SettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .heightIn(min = 48.dp)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = { next ->
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCheckedChange(next)
+                },
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1170,7 +1200,11 @@ private fun SettingsSwitchRow(
             }
         }
         Spacer(Modifier.width(12.dp))
-        IosSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        IosSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            interactive = false,
+        )
     }
 }
 

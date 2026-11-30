@@ -23,12 +23,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -593,7 +591,6 @@ fun PlaylistPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .padding(bottom = 14.dp),
         ) {
             Row(
@@ -614,42 +611,52 @@ fun PlaylistPickerSheet(
                     onClick = { showCreate = true },
                 )
             }
-            playlists.forEach { playlist ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            onSelectPlaylist(playlist)
-                            onDismiss()
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp),
+            ) {
+                items(
+                    items = playlists,
+                    key = { it.playlistId },
+                ) { playlist ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .clickable {
+                                onSelectPlaylist(playlist)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = fg.copy(alpha = 0.72f))
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = playlist.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = fg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val countText = pluralStringResource(R.plurals.library_songs_count, playlist.songCount, playlist.songCount)
+                            val meta = when {
+                                playlist.isRemoteYtm && playlist.songCount == 0 ->
+                                    stringResource(R.string.library_ytm_playlist_badge)
+                                playlist.isRemoteYtm ->
+                                    "${stringResource(R.string.library_ytm_playlist_badge)} · $countText"
+                                else -> countText
+                            }
+                            Text(
+                                text = meta,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fg.copy(alpha = 0.65f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = fg.copy(alpha = 0.72f))
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = playlist.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = fg,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val countText = pluralStringResource(R.plurals.library_songs_count, playlist.songCount, playlist.songCount)
-                        val meta = when {
-                            playlist.isRemoteYtm && playlist.songCount == 0 ->
-                                stringResource(R.string.library_ytm_playlist_badge)
-                            playlist.isRemoteYtm ->
-                                "${stringResource(R.string.library_ytm_playlist_badge)} · $countText"
-                            else -> countText
-                        }
-                        Text(
-                            text = meta,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = fg.copy(alpha = 0.65f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
             }

@@ -2,7 +2,9 @@ package com.music.musica.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -36,6 +39,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -83,6 +87,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -400,7 +407,7 @@ fun CompactTrackRow(
             if (onMoreClick != null) {
                 IconButton(
                     onClick = onMoreClick,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
@@ -581,8 +588,19 @@ fun VideoShelfCard(
             contentAlignment = Alignment.Center,
         ) {
             if (!item.thumbnailUrl.isNullOrBlank()) {
+                val context = coil3.compose.LocalPlatformContext.current
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val decodeW = with(density) { 248.dp.roundToPx().coerceAtLeast(160) }
+                val decodeH = (decodeW * 9 / 16).coerceAtLeast(90)
+                val videoUrl = remember(item.thumbnailUrl) { upsizeArtworkUrl(item.thumbnailUrl, 640) }
+                val request = remember(videoUrl, decodeW, decodeH) {
+                    coil3.request.ImageRequest.Builder(context)
+                        .data(videoUrl)
+                        .size(decodeW, decodeH)
+                        .build()
+                }
                 AsyncImage(
-                    model = upsizeArtworkUrl(item.thumbnailUrl, 640),
+                    model = request,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -824,48 +842,79 @@ private fun moodChipAccent(argb: Long?, index: Int): Color {
 }
 
 /**
- * iOS 26-inspired wide capsule toggle switch (58x28dp) with elevated pill thumb and haptic feedback.
+ * iOS 26-inspired wide capsule toggle switch (58x28dp visual track inside a 48dp touch target)
+ * with elevated pill thumb, TalkBack Switch semantics, and haptic feedback.
  */
 @Composable
 fun IosSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    interactive: Boolean = true,
+    contentDescription: String? = null,
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val haptics = LocalHapticFeedback.current
+    val reduceAnimation = LocalReduceAnimation.current
     val activeGreen = if (isDark) IosGreenDark else IosGreenLight
     val trackColor by animateColorAsState(
         targetValue = if (checked) activeGreen else MaterialTheme.colorScheme.outline,
+        animationSpec = if (reduceAnimation) snap() else tween(180),
         label = "ios_switch_track",
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 22.dp else 2.dp,
-        animationSpec = spring(stiffness = 480f, dampingRatio = 0.78f),
+        animationSpec = if (reduceAnimation) snap() else spring(stiffness = 480f, dampingRatio = 0.78f),
         label = "ios_switch_thumb",
     )
     Box(
         modifier = modifier
-            .width(58.dp)
-            .height(28.dp)
-            .clip(CircleShape)
-            .background(trackColor)
-            .clickable {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCheckedChange(!checked)
-            }
-            .padding(vertical = 2.dp),
-        contentAlignment = Alignment.CenterStart,
+            .then(
+                if (interactive) {
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 58.dp)
+                        .clip(RoundedCornerShape(percent = 50))
+                        .toggleable(
+                            value = checked,
+                            role = Role.Switch,
+                            onValueChange = { next ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onCheckedChange(next)
+                            },
+                        )
+                        .then(
+                            if (!contentDescription.isNullOrBlank()) {
+                                Modifier.semantics { this.contentDescription = contentDescription }
+                            } else {
+                                Modifier
+                            },
+                        )
+                } else {
+                    Modifier
+                },
+            ),
+        contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .offset { IntOffset(thumbOffset.roundToPx(), 0) }
-                .width(34.dp)
-                .height(24.dp)
-                .shadow(2.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.28f))
+                .width(58.dp)
+                .height(28.dp)
                 .clip(CircleShape)
-                .background(Color.White),
-        )
+                .background(trackColor)
+                .padding(vertical = 2.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(thumbOffset.roundToPx(), 0) }
+                    .width(34.dp)
+                    .height(24.dp)
+                    .shadow(2.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.28f))
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
+        }
     }
 }
 
@@ -1068,18 +1117,19 @@ private fun QuickActionTile(
 ) {
     Column(
         modifier = modifier
+            .heightIn(min = 56.dp)
             .lightweightGlass(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             color = tint,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -1096,7 +1146,8 @@ private fun SheetActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 22.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

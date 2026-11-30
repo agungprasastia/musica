@@ -15,7 +15,7 @@
     <string name="onboarding_feature_lyrics_title">Lirik Per Kata</string>
     <string name="onboarding_feature_lyrics_desc">Ikuti setiap ketukan dengan sorotan suku kata real-time</string>
     <string name="onboarding_feature_offline_title">Gapless &amp; Siap Offline</string>
-    <string name="onboarding_feature_offline_desc">Transisi lagu mulus tanpa jeda dan unduhan hemat kuota</string>
+    <string name="onboarding_feature_offline_desc">Putar album tanpa jeda dan unduh lagu untuk didengarkan offline</string>
     <string name="onboarding_feature_glass_title">Warna Dinamis &amp; Kaca Buram</string>
     <string name="onboarding_feature_glass_desc">Latar adaptif yang menyatu dengan setiap sampul album</string>
     <string name="onboarding_next">Lanjut</string>
@@ -24,7 +24,7 @@
     <string name="onboarding_sign_in_google">Masuk dengan Google</string>
     <string name="onboarding_continue_guest">Lewati dulu</string>
     <string name="onboarding_connect_title">Personalisasi Berandamu</string>
-    <string name="onboarding_connect_subtitle">Masuk ke YouTube Music untuk menyinkronkan rekomendasi Beranda, Lagu Disukai, dan playlist—atau lewati kapan saja.</string>
+    <string name="onboarding_connect_subtitle">Masuk ke YouTube Music untuk menyinkronkan rekomendasi Beranda, Lagu Disukai, dan playlist, atau lewati kapan saja.</string>
     <string name="auth_login_title">Masuk ke YouTube Music</string>
     <string name="auth_guest_mode">Mode Tamu</string>
     <string name="auth_signed_in_as">Masuk sebagai %1$s</string>
@@ -53,7 +53,7 @@
     <string name="action_more">Lainnya</string>
     <string name="action_show_all">Lihat Semua</string>
     <string name="musica_empty_state">Belum ada konten</string>
-    <string name="state_error_generic">Terjadi kesalahan. Silakan coba lagi.</string>
+    <string name="state_error_generic">Gagal memuat konten dari YouTube Music. Periksa koneksi lalu coba lagi.</string>
     <string name="error_no_internet">Tidak ada koneksi internet</string>
     <string name="error_connection_timeout">Waktu koneksi habis. Silakan coba lagi.</string>
     <string name="error_request_rejected">Permintaan ditolak oleh YouTube Music. Coba masuk kembali.</string>
@@ -391,8 +391,6 @@
     <string name="settings_search_hint">Cari pengaturan…</string>
     <string name="settings_search_empty">Tidak ada pengaturan yang cocok</string>
     <string name="toast_no_tracks_found">Tidak ada lagu yang bisa diputar</string>
-    <string name="a11y_selected">Dipilih</string>
-    <string name="a11y_not_selected">Tidak dipilih</string>
     <string name="settings_in_use">AKTIF</string>
     <string name="settings_player_theme">Latar Pemutar</string>
     <string name="player_theme_default">Sampul</string>
@@ -472,6 +470,24 @@
     <string name="toast_subscribed">Berlangganan artis</string>
     <string name="toast_unsubscribed">Berhenti berlangganan artis</string>
     <string name="a11y_move_up">Pindah ke atas</string>
+    <string name="a11y_move_down">Pindah ke bawah</string>
+    <string name="a11y_remove_from_queue">Hapus dari antrean</string>
+    <string name="a11y_expand_player">Buka pemutar layar penuh</string>
+    <string name="a11y_collapse_player">Tutup pemutar</string>
+    <string name="a11y_seek_bar">Posisi pemutaran</string>
+    <string name="a11y_volume_slider">Volume media</string>
+    <string name="a11y_step_progress">Langkah %1$d dari %2$d</string>
+    <string name="a11y_repeat_off">Ulangi mati</string>
+    <string name="a11y_repeat_all">Ulangi semua</string>
+    <string name="a11y_repeat_one">Ulangi satu lagu</string>
+    <string name="a11y_toggle_remaining_time">Ganti tampilan sisa waktu</string>
+    <string name="action_undo">Urungkan</string>
+    <string name="action_dismiss">Tutup</string>
+    <string name="home_open_downloads">Buka Unduhan</string>
+    <string name="home_refresh_failed">Gagal memperbarui Beranda. Menampilkan daftar sebelumnya.</string>
+    <string name="auth_login_error">Gagal memuat halaman masuk Google. Periksa koneksi lalu coba lagi.</string>
+    <string name="toast_playlist_restored">Playlist dipulihkan</string>
+    <string name="toast_queue_undone">Dihapus dari antrean</string>
 
     <string-array name="lyrics_loading_lines">
         <item>Memeriksa arsip</item>

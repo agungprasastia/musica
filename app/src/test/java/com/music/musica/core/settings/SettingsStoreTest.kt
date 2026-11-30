@@ -93,6 +93,9 @@ class SettingsStoreTest {
         assertTrue(dlUpdated.syncPlaybackHistoryToYtm)
         store.setSyncPlaybackHistoryToYtm(false)
         assertFalse(store.settings.first().syncPlaybackHistoryToYtm)
+        assertFalse(store.settings.first().homeSignInBannerDismissed)
+        store.setHomeSignInBannerDismissed(true)
+        assertTrue(store.settings.first().homeSignInBannerDismissed)
 
         // Lower / upper bound clamping
         store.setAudioCacheLimitMb(10)

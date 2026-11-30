@@ -10,14 +10,18 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -40,6 +44,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -60,7 +65,6 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
@@ -110,6 +114,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -117,6 +122,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -169,11 +175,11 @@ enum class NowPlayingTab {
 private const val COLLAPSE_DURATION_MS = 420
 private const val LYRICS_DECK_IDLE_HIDE_MS = 5_000L
 private const val UNAVAILABLE_FADE_MS = 5_000L
-private val TOP_STRIP_HEIGHT = 50.dp
+private val TOP_STRIP_HEIGHT = 96.dp
 private val COLLAPSED_THUMB_SIZE = 54.dp
 private val COLLAPSED_HEADER_GAP = 12.dp
 private val CREDITS_COLLAPSED_INSET = COLLAPSED_THUMB_SIZE + COLLAPSED_HEADER_GAP // 66.dp
-private val LYRIC_STRIP_HEIGHT = 34.dp
+private val LYRIC_STRIP_HEIGHT = 48.dp
 
 /**
  * Full-bleed editorial Now Playing sheet with:
@@ -250,6 +256,17 @@ fun NowPlayingSheet(
     var lyricsDeckVisible by remember { mutableStateOf(true) }
     var lyricsDeckInteractionTick by remember { mutableIntStateOf(0) }
     var lastSwipeDirection by remember { mutableIntStateOf(0) }
+    var measuredDeckHeightPx by remember(showVolumeSlider, showLyricsPreviewStrip, density.fontScale) {
+        mutableFloatStateOf(0f)
+    }
+    var measuredSubviewDeckHeightPx by remember(
+        activeTab == NowPlayingTab.LYRICS,
+        showLyricsPreviewStrip,
+        density.fontScale,
+    ) {
+        mutableFloatStateOf(0f)
+    }
+    var measuredCreditsHeightPx by remember { mutableFloatStateOf(0f) }
 
     // Hold-over artwork key so skips keep the outgoing cover until the incoming cover is ready
     var lastLoadedArtworkKey by remember { mutableStateOf<MemoryCache.Key?>(null) }
@@ -359,27 +376,41 @@ fun NowPlayingSheet(
     ) {
         val screenW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val screenH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val fontScale = density.fontScale.coerceAtLeast(1f)
         val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
         val navBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
-        val topStripHeightPx = with(density) { TOP_STRIP_HEIGHT.toPx() }
+        val topStripHeightDp = maxOf(TOP_STRIP_HEIGHT, (48f + maxOf(48f, 24f * fontScale)).dp)
+        val topStripHeightPx = with(density) { topStripHeightDp.toPx() }
         val horizontalPadPx = with(density) { 26.dp.toPx() }
         val collapsedThumbPx = with(density) { COLLAPSED_THUMB_SIZE.toPx() }
         val collapsedThumbX = horizontalPadPx
-        val collapsedThumbY = statusTopPx + topStripHeightPx + with(density) { 6.dp.toPx() }
-        val collapsedHeaderBottomPx = collapsedThumbY + collapsedThumbPx + with(density) { 12.dp.toPx() }
+        val collapsedThumbY = statusTopPx + topStripHeightPx
+        val creditsRowEstPx = if (measuredCreditsHeightPx > 0f) {
+            measuredCreditsHeightPx
+        } else {
+            maxOf(collapsedThumbPx, with(density) { (46f * fontScale + 12f).dp.toPx() })
+        }
+        val collapsedHeaderBottomPx = collapsedThumbY +
+            maxOf(collapsedThumbPx, creditsRowEstPx * 0.88f) +
+            with(density) { 12.dp.toPx() }
 
-        // Estimate lower deck height cleanly so expanded artwork & credits never collide on short screens
-        val volumeBonusDp = if (showVolumeSlider && activeTab == NowPlayingTab.ARTWORK) 42.dp else 0.dp
-        val fullDeckBaseDp = 248.dp + volumeBonusDp
-        val fullDeckPx = with(density) { fullDeckBaseDp.toPx() } + navBottomPx
-        val availableAboveDeckPx = (screenH - fullDeckPx).coerceAtLeast(with(density) { 260.dp.toPx() })
+        // Measure lower deck dynamically (with initial estimate before first layout) so enlarged
+        // 200% text never collides with expanded artwork or credits, while Lyrics & Queue reserve
+        // only the volume-free subview deck height instead of leaving dead air above the deck.
+        val volumeBonusDp = if (showVolumeSlider) 54.dp else 0.dp
+        val estimatedArtworkDeckPx = with(density) { (272.dp + volumeBonusDp).toPx() } + navBottomPx
+        val estimatedSubviewDeckPx = with(density) { 272.dp.toPx() } + navBottomPx
+        val fullDeckPx = if (measuredDeckHeightPx > 0f) measuredDeckHeightPx else estimatedArtworkDeckPx
+        val subviewDeckPx = if (measuredSubviewDeckHeightPx > 0f) measuredSubviewDeckHeightPx else estimatedSubviewDeckPx
+        val minCreditsY = statusTopPx + topStripHeightPx + with(density) { 4.dp.toPx() }
+        val availableAboveDeckPx = (screenH - fullDeckPx).coerceAtLeast(minCreditsY + creditsRowEstPx)
 
         // Expanded artwork rectangle (Full-Bleed vs Framed)
-        val creditsRowEstPx = with(density) { 60.dp.toPx() }
-        val fullBleedArtH = minOf(screenW * 1.04f, (availableAboveDeckPx + with(density) { 36.dp.toPx() })).coerceAtLeast(with(density) { 220.dp.toPx() })
+        val fullBleedArtH = minOf(screenW * 1.04f, (availableAboveDeckPx + with(density) { 36.dp.toPx() }))
+            .coerceAtLeast(with(density) { 160.dp.toPx() })
         val framedSizeMaxW = (screenW - with(density) { 56.dp.toPx() }).coerceAtLeast(160f)
-        val framedSizeMaxH = (availableAboveDeckPx - statusTopPx - topStripHeightPx - creditsRowEstPx - with(density) { 28.dp.toPx() })
-            .coerceAtLeast(160f)
+        val framedSizeMaxH = (availableAboveDeckPx - statusTopPx - topStripHeightPx - creditsRowEstPx - with(density) { 24.dp.toPx() })
+            .coerceAtLeast(with(density) { 96.dp.toPx() })
         val framedSize = minOf(framedSizeMaxW, framedSizeMaxH)
 
         val expArtX = if (fullBleedCoverArt) 0f else (screenW - framedSize) * 0.5f
@@ -387,13 +418,16 @@ fun NowPlayingSheet(
         val expArtW = if (fullBleedCoverArt) screenW else framedSize
         val expArtH = if (fullBleedCoverArt) fullBleedArtH else framedSize
 
-        val expCreditsY = if (fullBleedCoverArt) {
+        val maxCreditsY = (screenH - fullDeckPx - creditsRowEstPx - with(density) { 4.dp.toPx() })
+            .coerceAtLeast(minCreditsY)
+        val rawExpCreditsY = if (fullBleedCoverArt) {
             (availableAboveDeckPx - creditsRowEstPx - with(density) { 2.dp.toPx() })
                 .coerceAtLeast(fullBleedArtH - with(density) { 64.dp.toPx() })
         } else {
             (availableAboveDeckPx - creditsRowEstPx - with(density) { 4.dp.toPx() })
                 .coerceAtLeast(expArtY + expArtH + with(density) { 12.dp.toPx() })
         }
+        val expCreditsY = rawExpCreditsY.coerceIn(minCreditsY, maxCreditsY)
 
         val collapseProgress: () -> Float = {
             maxOf(collapseAnim.value, queuePullAnim.value).coerceIn(0f, 1f)
@@ -468,7 +502,7 @@ fun NowPlayingSheet(
                     .fillMaxSize()
                     .layout { measurable, constraints ->
                         val topY = collapsedHeaderBottomPx.roundToInt()
-                        val reservedBottom = (fullDeckPx * deckVisibilityAnim).roundToInt()
+                        val reservedBottom = (subviewDeckPx * deckVisibilityAnim).roundToInt()
                             .coerceAtLeast(navBottomPx.roundToInt())
                         val h = (constraints.maxHeight - topY - reservedBottom).coerceAtLeast(0)
                         val placeable = measurable.measure(
@@ -577,7 +611,7 @@ fun NowPlayingSheet(
                     enabled = fullBleedCoverArt,
                     collapseProgress = collapseProgress,
                 )
-                .pointerInput(activeTab) {
+                .pointerInput(activeTab, reduceAnimation) {
                     if (activeTab != NowPlayingTab.ARTWORK) {
                         detectTapGestures(onTap = { activeTab = NowPlayingTab.ARTWORK })
                     } else {
@@ -614,23 +648,41 @@ fun NowPlayingSheet(
                                         }
                                     }
                                     scope.launch {
-                                        artSwipeX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
+                                        if (reduceAnimation) {
+                                            artSwipeX.snapTo(0f)
+                                        } else {
+                                            artSwipeX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
+                                        }
                                     }
                                     if (!dismissed) {
                                         scope.launch {
-                                            dismissOffsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                            if (reduceAnimation) {
+                                                dismissOffsetY.snapTo(0f)
+                                            } else {
+                                                dismissOffsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                            }
                                         }
                                     }
                                     if (!openedQueue && activeTab == NowPlayingTab.ARTWORK) {
                                         scope.launch {
-                                            queuePullAnim.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 380f))
+                                            if (reduceAnimation) {
+                                                queuePullAnim.snapTo(0f)
+                                            } else {
+                                                queuePullAnim.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 380f))
+                                            }
                                         }
                                     }
                                 },
                                 onDragCancel = {
-                                    scope.launch { artSwipeX.animateTo(0f, spring()) }
-                                    scope.launch { dismissOffsetY.animateTo(0f, spring()) }
-                                    scope.launch { queuePullAnim.animateTo(0f, spring()) }
+                                    scope.launch {
+                                        if (reduceAnimation) artSwipeX.snapTo(0f) else artSwipeX.animateTo(0f, spring())
+                                    }
+                                    scope.launch {
+                                        if (reduceAnimation) dismissOffsetY.snapTo(0f) else dismissOffsetY.animateTo(0f, spring())
+                                    }
+                                    scope.launch {
+                                        if (reduceAnimation) queuePullAnim.snapTo(0f) else queuePullAnim.animateTo(0f, spring())
+                                    }
                                 },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
@@ -703,12 +755,13 @@ fun NowPlayingSheet(
                 ),
         )
 
+        val collapsePlayerLabel = stringResource(R.string.a11y_collapse_player)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = with(density) { statusTopPx.toDp() })
-                .height(TOP_STRIP_HEIGHT)
-                .pointerInput(Unit) {
+                .heightIn(min = topStripHeightDp)
+                .pointerInput(reduceAnimation) {
                     try {
                         detectVerticalDragGestures(
                             onDragEnd = {
@@ -716,12 +769,18 @@ fun NowPlayingSheet(
                                     currentOnDismiss()
                                 } else {
                                     scope.launch {
-                                        dismissOffsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                        if (reduceAnimation) {
+                                            dismissOffsetY.snapTo(0f)
+                                        } else {
+                                            dismissOffsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                        }
                                     }
                                 }
                             },
                             onDragCancel = {
-                                scope.launch { dismissOffsetY.animateTo(0f, spring()) }
+                                scope.launch {
+                                    if (reduceAnimation) dismissOffsetY.snapTo(0f) else dismissOffsetY.animateTo(0f, spring())
+                                }
                             },
                             onVerticalDrag = { _, dragAmount ->
                                 val next = (dismissOffsetY.value + dragAmount).coerceAtLeast(0f)
@@ -733,46 +792,38 @@ fun NowPlayingSheet(
                     }
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            verticalArrangement = Arrangement.Top,
         ) {
             Box(
                 modifier = Modifier
                     .width(96.dp)
-                    .height(22.dp)
+                    .height(48.dp)
                     .clip(CircleShape)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
+                        role = Role.Button,
+                        onClickLabel = collapsePlayerLabel,
                         onClick = onDismiss,
-                    ),
-                contentAlignment = Alignment.Center,
+                    )
+                    .semantics { contentDescription = collapsePlayerLabel },
+                contentAlignment = Alignment.BottomCenter,
             ) {
                 Box(
                     modifier = Modifier
+                        .padding(bottom = 12.dp)
                         .width(38.dp)
                         .height(5.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.56f)),
                 )
             }
-            Text(
-                text = stringResource(R.string.player_playing_from, sourceLabel),
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    shadow = Shadow(
-                        color = Color.Black.copy(alpha = 0.45f),
-                        offset = Offset(0f, 1f),
-                        blurRadius = 6f,
-                    ),
-                ),
-                color = Color.White.copy(alpha = 0.86f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Box(
                 modifier = Modifier
-                    .padding(horizontal = 36.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable {
+                    .padding(horizontal = 28.dp)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button) {
                         if (!sourceBrowseId.isNullOrBlank() && onOpenSourceBrowse != null) {
                             onDismiss()
                             onOpenSourceBrowse(sourceBrowseId)
@@ -780,8 +831,25 @@ fun NowPlayingSheet(
                             activeTab = if (activeTab == NowPlayingTab.QUEUE) NowPlayingTab.ARTWORK else NowPlayingTab.QUEUE
                         }
                     }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            )
+                    .padding(horizontal = 12.dp, vertical = 0.dp),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Text(
+                    text = stringResource(R.string.player_playing_from, sourceLabel),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.45f),
+                            offset = Offset(0f, 1f),
+                            blurRadius = 6f,
+                        ),
+                    ),
+                    color = Color.White.copy(alpha = 0.86f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
         // ---- 5. Shared Credits Row (glides smoothly from below art into collapsed header) ----
@@ -795,7 +863,8 @@ fun NowPlayingSheet(
                     IntOffset(0, y.roundToInt())
                 }
                 .padding(horizontal = 26.dp)
-                .height(COLLAPSED_THUMB_SIZE),
+                .heightIn(min = COLLAPSED_THUMB_SIZE)
+                .onSizeChanged { measuredCreditsHeightPx = it.height.toFloat() },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SongInfoTransition(
@@ -887,29 +956,24 @@ fun NowPlayingSheet(
 
             Spacer(Modifier.width(8.dp))
 
-            // Frosted GlassDiscPair: Star favorite + context-aware More / Share / Close
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            // Frosted GlassDiscPair: Star favorite + stable More (or Close while quote-picking)
+            Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                 GlassDiscButton(
                     icon = if (isLiked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                     contentDescription = stringResource(if (isLiked) R.string.menu_unlike else R.string.menu_like),
                     tint = Color.White,
                     activeHighlight = isLiked,
+                    toggleableState = isLiked,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onToggleLike()
                     },
                 )
 
-                val rightIcon = when {
-                    lyricsPickingActive -> Icons.Rounded.Close
-                    activeTab == NowPlayingTab.LYRICS && !lyricsDeckVisible -> Icons.Rounded.Share
-                    else -> Icons.Rounded.MoreHoriz
-                }
-                val rightDesc = when {
-                    lyricsPickingActive -> stringResource(R.string.action_cancel)
-                    activeTab == NowPlayingTab.LYRICS && !lyricsDeckVisible -> stringResource(R.string.lyrics_share_title)
-                    else -> stringResource(R.string.action_more)
-                }
+                val rightIcon = if (lyricsPickingActive) Icons.Rounded.Close else Icons.Rounded.MoreHoriz
+                val rightDesc = stringResource(
+                    if (lyricsPickingActive) R.string.action_cancel else R.string.action_more,
+                )
                 GlassDiscButton(
                     icon = rightIcon,
                     contentDescription = rightDesc,
@@ -917,10 +981,10 @@ fun NowPlayingSheet(
                     activeHighlight = false,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        when {
-                            lyricsPickingActive -> onLyricsPickingChange(false)
-                            activeTab == NowPlayingTab.LYRICS && !lyricsDeckVisible -> onLyricsPickingChange(true)
-                            else -> onOpenMoreActions(song)
+                        if (lyricsPickingActive) {
+                            onLyricsPickingChange(false)
+                        } else {
+                            onOpenMoreActions(song)
                         }
                     },
                 )
@@ -934,6 +998,18 @@ fun NowPlayingSheet(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .onSizeChanged {
+                    if (it.height > 0) {
+                        val h = it.height.toFloat()
+                        if (activeTab == NowPlayingTab.ARTWORK) {
+                            if (h > measuredDeckHeightPx) {
+                                measuredDeckHeightPx = h
+                            }
+                        } else if (measuredSubviewDeckHeightPx <= 0f || h < measuredSubviewDeckHeightPx) {
+                            measuredSubviewDeckHeightPx = h
+                        }
+                    }
+                }
                 .graphicsLayer {
                     val hidden = 1f - deckVisibilityAnim
                     translationY = hidden * (fullDeckPx + 24.dp.toPx())
@@ -1024,7 +1100,11 @@ fun NowPlayingSheet(
             }
 
             // Hardware Volume Row (visible in ARTWORK when enabled)
-            AnimatedVisibility(visible = showVolumeSlider && activeTab == NowPlayingTab.ARTWORK) {
+            AnimatedVisibility(
+                visible = showVolumeSlider && activeTab == NowPlayingTab.ARTWORK,
+                enter = if (reduceAnimation) EnterTransition.None else fadeIn() + expandVertically(),
+                exit = if (reduceAnimation) ExitTransition.None else fadeOut() + shrinkVertically(),
+            ) {
                 VolumeControlRow(
                     tint = Color.White,
                     modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
@@ -1077,11 +1157,16 @@ fun NowPlayingSheet(
                         contentAlignment = Alignment.TopCenter,
                     ) {
                         if (queueMode) {
+                            val repeatStateDesc = when (playerState.repeatMode) {
+                                RepeatMode.OFF -> stringResource(R.string.a11y_repeat_off)
+                                RepeatMode.ALL -> stringResource(R.string.a11y_repeat_all)
+                                RepeatMode.ONE -> stringResource(R.string.a11y_repeat_one)
+                            }
                             Row(
                                 modifier = Modifier
                                     .lightweightGlass(RoundedCornerShape(percent = 50), onDarkBackdrop = true)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 CapsuleIconToggle(
@@ -1097,6 +1182,7 @@ fun NowPlayingSheet(
                                     icon = if (playerState.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                                     contentDescription = stringResource(R.string.player_repeat),
                                     active = playerState.repeatMode != RepeatMode.OFF,
+                                    stateDesc = repeatStateDesc,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onCycleRepeat()
@@ -1192,28 +1278,39 @@ private fun CurrentLyricStrip(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(LYRIC_STRIP_HEIGHT),
-            contentAlignment = Alignment.CenterStart,
+                .heightIn(min = LYRIC_STRIP_HEIGHT),
+            contentAlignment = Alignment.BottomStart,
         ) {
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    textDecoration = if (!showingNotice && lyricsState !is UiState.Loading) {
-                        TextDecoration.Underline
-                    } else {
-                        TextDecoration.None
-                    },
-                ),
-                color = Color.White.copy(alpha = if (showingNotice) 0.90f else 0.72f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Box(
                 modifier = Modifier
+                    .heightIn(min = LYRIC_STRIP_HEIGHT)
                     .clip(RoundedCornerShape(8.dp))
-                    .then(if (!showingNotice) Modifier.clickable(onClick = onOpenProviders) else Modifier)
-                    .padding(vertical = 4.dp),
-            )
+                    .then(
+                        if (!showingNotice) {
+                            Modifier.clickable(role = Role.Button, onClick = onOpenProviders)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(end = 8.dp, bottom = 2.dp),
+                contentAlignment = Alignment.BottomStart,
+            ) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        textDecoration = if (!showingNotice && lyricsState !is UiState.Loading) {
+                            TextDecoration.Underline
+                        } else {
+                            TextDecoration.None
+                        },
+                    ),
+                    color = Color.White.copy(alpha = if (showingNotice) 0.90f else 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         return
     }
@@ -1273,13 +1370,15 @@ private fun CurrentLyricStrip(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(LYRIC_STRIP_HEIGHT)
+            .heightIn(min = LYRIC_STRIP_HEIGHT)
             .clip(RoundedCornerShape(8.dp))
             .clickable(
                 enabled = stripState !is LyricStripUi.Hidden && stripState !is LyricStripUi.Unavailable,
+                role = Role.Button,
                 onClick = onOpenLyrics,
-            ),
-        contentAlignment = Alignment.CenterStart,
+            )
+            .padding(bottom = 2.dp),
+        contentAlignment = Alignment.BottomStart,
     ) {
         AnimatedContent(
             targetState = stripState,
@@ -1415,50 +1514,76 @@ private fun NowPlayingScrubberSection(
     }
     val remainingMs = (durationMs - displayPosMs).coerceAtLeast(0L)
 
+    // Track the latest emitted fraction synchronously so single-frame tap-to-seek and
+    // TalkBack setProgress (which invoke onValueChange + onValueChangeFinished before recomposition)
+    // commit the new target instead of a stale 0f scrubValue.
+    var latestScrubFraction by remember { mutableFloatStateOf(sliderFraction) }
+    if (!scrubbing) {
+        latestScrubFraction = sliderFraction
+    }
+
+    val seekBarLabel = stringResource(R.string.a11y_seek_bar)
+    val toggleRemainingLabel = stringResource(R.string.a11y_toggle_remaining_time)
+
     ThinSlider(
         value = sliderFraction,
-        onValueChange = onScrubChange,
-        onValueChangeFinished = { onScrubFinish((scrubValue * durationMs).toLong()) },
+        onValueChange = { next ->
+            latestScrubFraction = next
+            onScrubChange(next)
+        },
+        onValueChangeFinished = { onScrubFinish((latestScrubFraction * durationMs).toLong()) },
         onValueChangeCancel = onScrubCancel,
         activeColor = Color.White,
         inactiveColor = Color.White.copy(alpha = 0.26f),
         restHeight = 7.dp,
         dragHeight = 12.dp,
+        contentDescription = seekBarLabel,
+        stateDescription = "${formatDuration(displayPosMs)} / ${formatDuration(progress.durationMs)}",
+        trackAlignment = Alignment.BottomCenter,
+        trackBottomPadding = 12.dp,
     )
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .offset(y = (-7).dp),
-        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
     ) {
         Text(
             text = formatDuration(displayPosMs),
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-            color = Color.White.copy(alpha = 0.70f),
+            color = Color.White.copy(alpha = 0.76f),
             maxLines = 1,
+            modifier = Modifier.padding(top = 2.dp),
         )
 
         if (isHighQuality) {
             HighQualityCenterLabel(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
             )
         } else {
             Spacer(Modifier.weight(1f))
         }
 
-        Text(
-            text = if (showRemainingTime) "-${formatDuration(remainingMs)}" else formatDuration(progress.durationMs),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-            color = Color.White.copy(alpha = 0.70f),
-            maxLines = 1,
+        Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onToggleRemainingTime)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-        )
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = toggleRemainingLabel,
+                    onClick = onToggleRemainingTime,
+                )
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            contentAlignment = Alignment.TopEnd,
+        ) {
+            Text(
+                text = if (showRemainingTime) "-${formatDuration(remainingMs)}" else formatDuration(progress.durationMs),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                color = Color.White.copy(alpha = 0.76f),
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -1576,12 +1701,22 @@ private fun GlassDiscButton(
     tint: Color,
     activeHighlight: Boolean,
     onClick: () -> Unit,
+    toggleableState: Boolean? = null,
 ) {
     Box(
         modifier = Modifier
-            .size(42.dp)
+            .size(48.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick)
+            .then(
+                if (toggleableState != null) {
+                    Modifier.semantics {
+                        selected = toggleableState
+                    }
+                } else {
+                    Modifier
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -1617,20 +1752,18 @@ private fun LyricsQuoteDockButton(
     contentDescription: String,
     onClick: () -> Unit,
 ) {
-    val selectedStateLabel = stringResource(if (active) R.string.a11y_selected else R.string.a11y_not_selected)
     val tailPath = remember { Path() }
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(
                 role = Role.Button,
-                onClickLabel = contentDescription,
                 onClick = onClick,
             )
             .semantics {
                 this.contentDescription = contentDescription
-                stateDescription = selectedStateLabel
+                selected = active
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -1698,28 +1831,36 @@ private fun AudioOutputDockButton(
     onClick: () -> Unit,
 ) {
     val externalConnected = device != null && !device.isBuiltIn
+    val audioOutputDesc = stringResource(R.string.player_audio_output)
     val triPath = remember { Path() }
     Column(
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 role = Role.Button,
-                onClickLabel = stringResource(R.string.player_audio_output),
+                onClickLabel = audioOutputDesc,
                 onClick = onClick,
             )
             .padding(horizontal = 10.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            modifier = Modifier.size(36.dp),
+            modifier = Modifier
+                .size(36.dp)
+                .semantics {
+                    if (!externalConnected) {
+                        contentDescription = audioOutputDesc
+                    }
+                },
             contentAlignment = Alignment.Center,
         ) {
             if (externalConnected) {
                 Icon(
                     imageVector = audioOutputIcon(device.kind),
-                    contentDescription = stringResource(R.string.player_audio_output),
+                    contentDescription = audioOutputDesc,
                     tint = Color.White,
                     modifier = Modifier.size(23.dp),
                 )
@@ -1758,7 +1899,7 @@ private fun AudioOutputDockButton(
                 fontSize = 12.sp,
                 fontWeight = if (externalConnected) FontWeight.SemiBold else FontWeight.Medium,
             ),
-            color = Color.White.copy(alpha = if (externalConnected) 0.92f else 0.72f),
+            color = Color.White.copy(alpha = if (externalConnected) 0.92f else 0.76f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -1775,18 +1916,28 @@ private fun BottomDeckTileButton(
 ) {
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(48.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (active) Color.White else Color.Transparent)
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                selected = active
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (active) Color.Black else Color.White.copy(alpha = 0.86f),
-            modifier = Modifier.size(24.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(if (active) Color.White else Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) Color.Black else Color.White.copy(alpha = 0.86f),
+                modifier = Modifier.size(24.dp),
+            )
+        }
     }
 }
 
@@ -1796,21 +1947,36 @@ private fun CapsuleIconToggle(
     contentDescription: String?,
     active: Boolean,
     onClick: () -> Unit,
+    stateDesc: String? = null,
 ) {
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(48.dp)
             .clip(CircleShape)
-            .background(if (active) Color.White else Color.Transparent)
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                if (stateDesc != null) {
+                    stateDescription = stateDesc
+                } else {
+                    selected = active
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = if (active) Color.Black else Color.White.copy(alpha = 0.80f),
-            modifier = Modifier.size(20.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(if (active) Color.White else Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) Color.Black else Color.White.copy(alpha = 0.82f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -1882,6 +2048,9 @@ internal fun VolumeControlRow(
             inactiveColor = tint.copy(alpha = 0.22f),
             restHeight = 5.dp,
             dragHeight = 9.dp,
+            contentDescription = stringResource(R.string.a11y_volume_slider),
+            stateDescription = "${(fraction * 100f).roundToInt()}%",
+            steps = (maxVol - 1).coerceAtLeast(0),
             modifier = Modifier.weight(1f),
         )
         Icon(

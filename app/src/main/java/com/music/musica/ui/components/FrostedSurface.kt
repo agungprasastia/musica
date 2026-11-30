@@ -45,6 +45,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,11 +67,19 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.music.musica.R
+import com.music.musica.ui.theme.MusicaAccentRed
+import com.music.musica.ui.theme.MusicaAccentRedLight
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
@@ -89,6 +99,12 @@ private const val GLASS_INPUT_SCALE = 0.25f
  * respects the user's "Frosted Glass" setting synchronously.
  */
 val LocalLiquidGlassEnabled = staticCompositionLocalOf { true }
+
+/**
+ * App-wide Reduce Animation signal combining the in-app setting and Android's system
+ * `ANIMATOR_DURATION_SCALE == 0f` ("Remove animations") preference.
+ */
+val LocalReduceAnimation = staticCompositionLocalOf { false }
 
 /**
  * Bottom inset shared by floating bars and bottom fade scrim:
@@ -342,22 +358,28 @@ fun LiquidGlassSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
+    val reduceAnimation = LocalReduceAnimation.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 88.dp.toPx() }
-    val enterOffset = remember { Animatable(240f) }
+    val enterOffset = remember { Animatable(if (reduceAnimation) 0f else 240f) }
     val dragOffsetY = remember { Animatable(0f) }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
     LaunchedEffect(Unit) {
-        enterOffset.animateTo(
-            targetValue = 0f,
-            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-        )
+        if (reduceAnimation) {
+            enterOffset.snapTo(0f)
+        } else {
+            enterOffset.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            )
+        }
     }
 
     val shape = RoundedCornerShape(28.dp)
     val grabberColor = glassContentColor().copy(alpha = 0.28f)
+    val closeLabel = stringResource(R.string.action_close)
 
     Box(
         modifier = Modifier
@@ -366,6 +388,7 @@ fun LiquidGlassSheet(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                onClickLabel = closeLabel,
                 onClick = onDismiss,
             ),
         contentAlignment = Alignment.BottomCenter,
@@ -380,6 +403,7 @@ fun LiquidGlassSheet(
                 .padding(horizontal = 12.dp, vertical = 12.dp)
                 .offset { IntOffset(0, (enterOffset.value + dragOffsetY.value).roundToInt()) }
                 .frostedOverlayPanel(hazeState = hazeState, shape = shape)
+                .semantics { isTraversalGroup = true }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -392,7 +416,7 @@ fun LiquidGlassSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 34.dp)
-                    .pointerInput(Unit) {
+                    .pointerInput(reduceAnimation) {
                         try {
                             detectVerticalDragGestures(
                                 onDragEnd = {
@@ -400,15 +424,25 @@ fun LiquidGlassSheet(
                                         currentOnDismiss()
                                     } else {
                                         scope.launch {
-                                            dragOffsetY.animateTo(
-                                                0f,
-                                                spring(dampingRatio = 0.78f, stiffness = 420f),
-                                            )
+                                            if (reduceAnimation) {
+                                                dragOffsetY.snapTo(0f)
+                                            } else {
+                                                dragOffsetY.animateTo(
+                                                    0f,
+                                                    spring(dampingRatio = 0.78f, stiffness = 420f),
+                                                )
+                                            }
                                         }
                                     }
                                 },
                                 onDragCancel = {
-                                    scope.launch { dragOffsetY.animateTo(0f, spring()) }
+                                    scope.launch {
+                                        if (reduceAnimation) {
+                                            dragOffsetY.snapTo(0f)
+                                        } else {
+                                            dragOffsetY.animateTo(0f, spring())
+                                        }
+                                    }
                                 },
                                 onVerticalDrag = { _, dragAmount ->
                                     val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
@@ -449,16 +483,22 @@ fun LiquidGlassDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
-    val scale = remember { Animatable(0.94f) }
+    val reduceAnimation = LocalReduceAnimation.current
+    val scale = remember { Animatable(if (reduceAnimation) 1f else 0.94f) }
     LaunchedEffect(Unit) {
-        scale.animateTo(
-            targetValue = 1f,
-            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
-        )
+        if (reduceAnimation) {
+            scale.snapTo(1f)
+        } else {
+            scale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+            )
+        }
     }
 
     val shape = RoundedCornerShape(28.dp)
     val fg = glassContentColor()
+    val closeLabel = stringResource(R.string.action_close)
 
     Box(
         modifier = Modifier
@@ -467,6 +507,7 @@ fun LiquidGlassDialog(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                onClickLabel = closeLabel,
                 onClick = onDismiss,
             ),
         contentAlignment = Alignment.Center,
@@ -482,6 +523,7 @@ fun LiquidGlassDialog(
                     scaleY = scale.value
                 }
                 .frostedOverlayPanel(hazeState = hazeState, shape = shape)
+                .semantics { isTraversalGroup = true }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -535,7 +577,7 @@ fun GlassDialogButton(
 
     Box(
         modifier = modifier
-            .height(40.dp)
+            .heightIn(min = 48.dp)
             .then(
                 if (!primary && !destructive) {
                     Modifier.lightweightGlass(shape)
@@ -550,15 +592,15 @@ fun GlassDialogButton(
                         )
                 },
             )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
             color = textColor,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -577,15 +619,21 @@ fun LiquidGlassPopoverMenu(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
-    val scale = remember { Animatable(0.92f) }
+    val reduceAnimation = LocalReduceAnimation.current
+    val scale = remember { Animatable(if (reduceAnimation) 1f else 0.92f) }
     LaunchedEffect(Unit) {
-        scale.animateTo(
-            targetValue = 1f,
-            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
-        )
+        if (reduceAnimation) {
+            scale.snapTo(1f)
+        } else {
+            scale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+            )
+        }
     }
 
     val shape = RoundedCornerShape(22.dp)
+    val closeLabel = stringResource(R.string.action_close)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -593,6 +641,7 @@ fun LiquidGlassPopoverMenu(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
+                onClickLabel = closeLabel,
                 onClick = onDismiss,
             ),
         contentAlignment = alignment,
@@ -607,6 +656,7 @@ fun LiquidGlassPopoverMenu(
                     scaleY = scale.value
                 }
                 .frostedOverlayPanel(hazeState = hazeState, shape = shape)
+                .semantics { isTraversalGroup = true }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -636,9 +686,10 @@ fun LiquidGlassMenuRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 46.dp)
+            .heightIn(min = 48.dp)
             .background(if (selected) fg.copy(alpha = 0.09f) else Color.Transparent)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.selected = selected }
             .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -657,7 +708,7 @@ fun LiquidGlassMenuRow(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             ),
             color = tint,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
@@ -673,6 +724,66 @@ fun LiquidGlassMenuRow(
 }
 
 /**
+ * Liquid Glass floating SnackbarHost with optional Undo / Retry action pill.
+ */
+@Composable
+fun LiquidGlassSnackbarHost(
+    hostState: SnackbarHostState,
+    hazeState: HazeState?,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val fg = glassContentColor()
+    val actionAccent = if (isDark) MusicaAccentRed else MusicaAccentRedLight
+    val shape = RoundedCornerShape(20.dp)
+
+    SnackbarHost(
+        hostState = hostState,
+        modifier = modifier,
+    ) { data ->
+        Row(
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .frostedOverlayPanel(hazeState = hazeState, shape = shape)
+                .padding(start = 16.dp, end = if (data.visuals.actionLabel != null) 8.dp else 16.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = data.visuals.message,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = fg,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 6.dp),
+            )
+            data.visuals.actionLabel?.let { label ->
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(percent = 50))
+                        .clickable(role = Role.Button) { data.performAction() }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = actionAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
  * 16-stop cubic ease-in bottom fade scrim:
  * keeps the upper half below ~12% alpha so colorful album cards remain richly visible right
  * behind and below the floating Liquid Glass bars without a harsh dark curtain.
@@ -683,18 +794,28 @@ fun BottomFadeScrim(
     modifier: Modifier = Modifier,
     scrimColor: Color = MaterialTheme.colorScheme.background,
 ) {
+    val reduceAnimation = LocalReduceAnimation.current
     val inset = floatingBarInsets.asPaddingValues().calculateBottomPadding()
     val runHeight = if (hasMiniPlayer) 146.dp else 104.dp
     val targetHeight by animateDpAsState(
         targetValue = inset + runHeight,
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = tween(durationMillis = if (reduceAnimation) 0 else 220),
         label = "bottom_fade_height",
     )
-    val brush = remember(scrimColor) {
+    val insetFraction = (inset / (inset + runHeight).coerceAtLeast(1.dp)).coerceIn(0.05f, 0.65f)
+    val brush = remember(scrimColor, insetFraction) {
+        val navStart = 1f - insetFraction
         Brush.verticalGradient(
             colorStops = Array(SCRIM_STOPS) { i ->
                 val t = i / (SCRIM_STOPS - 1f)
-                t to scrimColor.copy(alpha = EaseInCubic.transform(t) * 0.88f)
+                val alpha = if (t <= navStart) {
+                    val u = (t / navStart.coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+                    EaseInCubic.transform(u) * 0.56f
+                } else {
+                    val v = ((t - navStart) / insetFraction).coerceIn(0f, 1f)
+                    0.56f + 0.42f * v
+                }
+                t to scrimColor.copy(alpha = alpha)
             },
         )
     }

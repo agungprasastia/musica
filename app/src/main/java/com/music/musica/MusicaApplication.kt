@@ -98,7 +98,7 @@ class AppContainer(context: Context) {
 
     val authStore: KeystoreAuthStore = KeystoreAuthStore(appContext)
     val networkMonitor: NetworkMonitor = NetworkMonitor(appContext)
-    val updateChecker: AppUpdateChecker = AppUpdateChecker()
+    val updateChecker: AppUpdateChecker by lazy { AppUpdateChecker() }
     val database: MusicaDatabase = MusicaDatabase.build(appContext)
     val audioCacheProvider: AudioCacheProvider = AudioCacheProvider(appContext)
 
@@ -135,12 +135,14 @@ class AppContainer(context: Context) {
 
     val ytMusicRepository: YtMusicRepository = YtMusicRepository(innertubeClient)
 
-    val artistPortraitResolver: ArtistPortraitResolver = ArtistPortraitResolver()
-    val topPicksCacheStore: TopPicksCacheStore = TopPicksCacheStore(appContext)
-    val topPicksEngine: TopPicksEngine = TopPicksEngine(
-        dataSource = YtMusicTopPicksDataSource(ytMusicRepository),
-        portraitLookup = artistPortraitResolver,
-    )
+    val artistPortraitResolver: ArtistPortraitResolver by lazy { ArtistPortraitResolver() }
+    val topPicksCacheStore: TopPicksCacheStore by lazy { TopPicksCacheStore(appContext) }
+    val topPicksEngine: TopPicksEngine by lazy {
+        TopPicksEngine(
+            dataSource = YtMusicTopPicksDataSource(ytMusicRepository),
+            portraitLookup = artistPortraitResolver,
+        )
+    }
 
     val libraryRepository: LibraryRepository = LibraryRepository(
         db = database,
@@ -148,118 +150,134 @@ class AppContainer(context: Context) {
         isSignedIn = { authStore.isSignedIn },
     )
 
-    private val poTokenProvider: PoTokenWebViewProvider = PoTokenWebViewProvider(appContext)
+    private val poTokenProvider: PoTokenWebViewProvider by lazy { PoTokenWebViewProvider(appContext) }
 
-    val innerTubeXSource: InnerTubeXSource = InnerTubeXSource(
-        context = appContext,
-        cookieProvider = { authStore.currentCookie },
-        visitorDataProvider = { authStore.getVisitorData() },
-        languageProvider = ::resolvedYtLanguage,
-        regionProvider = { Locale.getDefault().country.ifBlank { "US" } },
-        tokenProvider = poTokenProvider,
-    )
+    val innerTubeXSource: InnerTubeXSource by lazy {
+        InnerTubeXSource(
+            context = appContext,
+            cookieProvider = { authStore.currentCookie },
+            visitorDataProvider = { authStore.getVisitorData() },
+            languageProvider = ::resolvedYtLanguage,
+            regionProvider = { Locale.getDefault().country.ifBlank { "US" } },
+            tokenProvider = poTokenProvider,
+        )
+    }
 
-    val streamResolver: StreamResolver = StreamResolver(
-        primary = innerTubeXSource,
-        fallback = NewPipeFallbackSource(),
-        qualityKbpsProvider = {
-            val s = settingsState.value
-            when (networkMonitor.networkType.value) {
-                NetworkType.CELLULAR -> s.cellularQuality.maxKbps
-                else -> s.wifiQuality.maxKbps
-            }
-        },
-        probeOnFirstResolve = false,
-    )
+    val streamResolver: StreamResolver by lazy {
+        StreamResolver(
+            primary = innerTubeXSource,
+            fallback = NewPipeFallbackSource(),
+            qualityKbpsProvider = {
+                val s = settingsState.value
+                when (networkMonitor.networkType.value) {
+                    NetworkType.CELLULAR -> s.cellularQuality.maxKbps
+                    else -> s.wifiQuality.maxKbps
+                }
+            },
+            probeOnFirstResolve = false,
+        )
+    }
 
-    val downloadRepository: DownloadRepository = DownloadRepository(
-        appContext = appContext,
-        db = database,
-        libraryRepository = libraryRepository,
-        streamResolver = streamResolver,
-        cacheProvider = audioCacheProvider,
-        downloadManagerProvider = { downloadManager },
-        downloadQualityKbpsProvider = { settingsState.value.downloadQuality.maxKbps },
-    )
+    val downloadRepository: DownloadRepository by lazy {
+        DownloadRepository(
+            appContext = appContext,
+            db = database,
+            libraryRepository = libraryRepository,
+            streamResolver = streamResolver,
+            cacheProvider = audioCacheProvider,
+            downloadManagerProvider = { downloadManager },
+            downloadQualityKbpsProvider = { settingsState.value.downloadQuality.maxKbps },
+        )
+    }
 
-    val lyricsTranslationEngine: LyricsTranslationEngine = LyricsTranslationEngine(
-        cacheDir = appContext.cacheDir,
-    )
+    val lyricsTranslationEngine: LyricsTranslationEngine by lazy {
+        LyricsTranslationEngine(
+            cacheDir = appContext.cacheDir,
+        )
+    }
 
-    val lyricsRepository: LyricsRepository = LyricsRepository(
-        providers = listOf(
-            LrcRedProvider(),
-            BiniLyricsProvider(),
-            BetterLyricsProvider(),
-            BetterLyricsPortatoProvider(),
-            LyricsPlusProvider(),
-            UnisonProvider(),
-            YouTubeCaptionsProvider(innertubeClient),
-            YouTubeLyricsProvider(innertubeClient),
-            KuGouProvider(),
-            LrclibProvider(),
-            MusixmatchProvider(),
-            GeniusProvider(),
-        ),
-        cacheRead = { videoId ->
-            database.lyricsCacheDao().get(videoId)?.let { cached ->
-                val lines = runCatching {
-                    HttpClients.json.decodeFromString<List<LyricLine>>(cached.payloadJson)
-                }.getOrDefault(emptyList())
-                val source = runCatching { LyricsSourceId.valueOf(cached.sourceName) }
-                    .getOrDefault(LyricsSourceId.LRCLIB)
-                if (lines.isEmpty()) null
-                else LyricsResult(
-                    source = source,
-                    lines = lines,
-                    isSynced = cached.isSynced,
-                    isWordSynced = cached.isWordSynced,
-                    offsetMs = cached.offsetMs,
+    val lyricsRepository: LyricsRepository by lazy {
+        LyricsRepository(
+            providers = listOf(
+                LrcRedProvider(),
+                BiniLyricsProvider(),
+                BetterLyricsProvider(),
+                BetterLyricsPortatoProvider(),
+                LyricsPlusProvider(),
+                UnisonProvider(),
+                YouTubeCaptionsProvider(innertubeClient),
+                YouTubeLyricsProvider(innertubeClient),
+                KuGouProvider(),
+                LrclibProvider(),
+                MusixmatchProvider(),
+                GeniusProvider(),
+            ),
+            cacheRead = { videoId ->
+                database.lyricsCacheDao().get(videoId)?.let { cached ->
+                    val lines = runCatching {
+                        HttpClients.json.decodeFromString<List<LyricLine>>(cached.payloadJson)
+                    }.getOrDefault(emptyList())
+                    val source = runCatching { LyricsSourceId.valueOf(cached.sourceName) }
+                        .getOrDefault(LyricsSourceId.LRCLIB)
+                    if (lines.isEmpty()) null
+                    else LyricsResult(
+                        source = source,
+                        lines = lines,
+                        isSynced = cached.isSynced,
+                        isWordSynced = cached.isWordSynced,
+                        offsetMs = cached.offsetMs,
+                    )
+                }
+            },
+            cacheWrite = { videoId, result ->
+                database.lyricsCacheDao().upsert(
+                    CachedLyricsEntity(
+                        videoId = videoId,
+                        sourceName = result.source.name,
+                        isSynced = result.isSynced,
+                        isWordSynced = result.isWordSynced,
+                        payloadJson = HttpClients.json.encodeToString(result.lines),
+                        offsetMs = result.offsetMs,
+                    ),
                 )
-            }
-        },
-        cacheWrite = { videoId, result ->
-            database.lyricsCacheDao().upsert(
-                CachedLyricsEntity(
-                    videoId = videoId,
-                    sourceName = result.source.name,
-                    isSynced = result.isSynced,
-                    isWordSynced = result.isWordSynced,
-                    payloadJson = HttpClients.json.encodeToString(result.lines),
-                    offsetMs = result.offsetMs,
-                ),
-            )
-        },
-        offsetWrite = { videoId, offsetMs ->
-            database.lyricsCacheDao().updateOffset(videoId, offsetMs)
-        },
-    )
+            },
+            offsetWrite = { videoId, offsetMs ->
+                database.lyricsCacheDao().updateOffset(videoId, offsetMs)
+            },
+        )
+    }
 
-    val autoplayController: AutoplayController = AutoplayController(ytMusicRepository)
-    val playbackTracker: PlaybackTracker = PlaybackTracker(
-        transport = InnertubeTrackingTransport(innertubeClient),
-        isSignedIn = { authStore.isSignedIn },
-        isOnline = { networkMonitor.isOnline },
-        isSyncEnabled = { settingsState.value.syncPlaybackHistoryToYtm },
-    )
+    val autoplayController: AutoplayController by lazy { AutoplayController(ytMusicRepository) }
+    val playbackTracker: PlaybackTracker by lazy {
+        PlaybackTracker(
+            transport = InnertubeTrackingTransport(innertubeClient),
+            isSignedIn = { authStore.isSignedIn },
+            isOnline = { networkMonitor.isOnline },
+            isSyncEnabled = { settingsState.value.syncPlaybackHistoryToYtm },
+        )
+    }
     val lastPlayedStore: LastPlayedStore = LastPlayedStore(appContext)
     val playerController: PlayerController = PlayerController(appContext)
 
-    val sleepTimerManager: SleepTimerManager = SleepTimerManager(
-        onTimerFinished = { playerController.pauseForSleepTimer() },
-        onStateChanged = { state ->
-            playerController.updateSleepTimerUi(state.remainingMs, state.stopAfterCurrentTrack)
-        },
-    )
+    val sleepTimerManager: SleepTimerManager by lazy {
+        SleepTimerManager(
+            onTimerFinished = { playerController.pauseForSleepTimer() },
+            onStateChanged = { state ->
+                playerController.updateSleepTimerUi(state.remainingMs, state.stopAfterCurrentTrack)
+            },
+        )
+    }
 
-    val playHistorySessionTracker: PlayHistorySessionTracker = PlayHistorySessionTracker(
-        onInsertSession = { song, playedAtMs, initialMs ->
-            libraryRepository.startPlaySession(song, playedAtMs, initialMs)
-        },
-        onUpdateDuration = { rowId, listenedMs ->
-            libraryRepository.updatePlaySessionDuration(rowId, listenedMs)
-        },
-    )
+    val playHistorySessionTracker: PlayHistorySessionTracker by lazy {
+        PlayHistorySessionTracker(
+            onInsertSession = { song, playedAtMs, initialMs ->
+                libraryRepository.startPlaySession(song, playedAtMs, initialMs)
+            },
+            onUpdateDuration = { rowId, listenedMs ->
+                libraryRepository.updatePlaySessionDuration(rowId, listenedMs)
+            },
+        )
+    }
 
     fun onTrackSessionStarted(sessionToken: Long, song: Song) {
         historyScope.launch {
@@ -287,7 +305,9 @@ class AppContainer(context: Context) {
     }
 
     init {
-        innerTubeXSource.prewarmAsync()
+        appScope.launch {
+            innerTubeXSource.prewarmAsync()
+        }
         appScope.launch {
             lastPlayedStore.load()?.let { snapshot ->
                 MusicaPlaybackService.seedRestoredSnapshot(snapshot)
