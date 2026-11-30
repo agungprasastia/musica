@@ -8,8 +8,6 @@
     "dev": "node scripts/sync-assets.mjs && astro dev",
     "build": "node scripts/sync-assets.mjs && astro build",
     "preview": "astro preview",
-    "deploy": "npm run build && cf deploy ./dist",
-    "deploy:preview": "npm run build && cf previews deploy ./dist",
     "test:unit": "vitest run --exclude tests/build-output.test.ts",
     "test:build": "vitest run tests/build-output.test.ts",
     "test": "npm run test:unit && npm run build && npm run test:build"
@@ -20,7 +18,6 @@
     "tailwindcss": "^4.3.5"
   },
   "devDependencies": {
-    "cf": "^1.0.0-rc.6",
     "typescript": "^7.0.2",
     "vitest": "^5.1.1"
   }

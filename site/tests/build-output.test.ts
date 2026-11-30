@@ -16,8 +16,8 @@ describe('Musica static Astro build output', () => {
 
     expect(html).toContain('<title>Musica: Liquid Glass YouTube Music Client for Android</title>');
     expect(html).toContain('property="og:site_name" content="Musica"');
-    expect(html).toContain('property="og:image" content="https://musica.agungprasastiiaa.workers.dev/social-preview.jpg"');
-    expect(html).toContain('rel="canonical" href="https://musica.agungprasastiiaa.workers.dev/"');
+    expect(html).toContain('property="og:image" content="https://musica-app.pages.dev/social-preview.jpg"');
+    expect(html).toContain('rel="canonical" href="https://musica-app.pages.dev/"');
     expect(html.toLowerCase()).not.toContain('mujica');
     expect(html).not.toContain('monument-gl');
     expect(html).not.toContain('—');

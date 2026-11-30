@@ -13,7 +13,7 @@ const {
 } = Astro.props;
 
 const base = import.meta.env.BASE_URL;
-const siteOrigin = (Astro.site?.toString() || 'https://musica.agungprasastiiaa.workers.dev').replace(/\/+$/, '');
+const siteOrigin = (Astro.site?.toString() || 'https://musica-app.pages.dev').replace(/\/+$/, '');
 const canonicalUrl = `${siteOrigin}${withBase('', base)}`;
 const ogImageUrl = `${siteOrigin}${withBase('social-preview.jpg', base)}`;
 const ogImageAlt = 'Musica Liquid Glass YouTube Music client for Android';
