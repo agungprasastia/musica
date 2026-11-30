@@ -18,11 +18,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -62,6 +64,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -139,10 +142,15 @@ fun EqualizerScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSetEnabled(!enabled)
-                        }
+                        .heightIn(min = 48.dp)
+                        .toggleable(
+                            value = enabled,
+                            role = Role.Switch,
+                            onValueChange = { next ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSetEnabled(next)
+                            },
+                        )
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -162,10 +170,8 @@ fun EqualizerScreen(
                     Spacer(Modifier.width(12.dp))
                     IosSwitch(
                         checked = enabled,
-                        onCheckedChange = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSetEnabled(it)
-                        },
+                        onCheckedChange = onSetEnabled,
+                        interactive = false,
                     )
                 }
             }

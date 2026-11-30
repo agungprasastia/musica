@@ -38,3 +38,5 @@ site/public/screenshots/
 !.env.example
 npm-debug.log*
 
+# Skill / Project
+.unslop-anything/

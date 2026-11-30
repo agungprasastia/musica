@@ -50,7 +50,6 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
-        requestNotificationsIfNeeded()
 
         setContent {
             val vm: MainViewModel = viewModel()
@@ -67,6 +66,7 @@ class MainActivity : AppCompatActivity() {
                         onOpenEqualizer = ::openSystemEqualizer,
                         onApplyLanguage = ::applyAppLanguage,
                         onShareSong = ::shareSong,
+                        onRequestNotificationPermission = ::requestNotificationsIfNeeded,
                     )
                 }
             }

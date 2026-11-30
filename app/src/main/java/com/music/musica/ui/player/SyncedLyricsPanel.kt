@@ -1805,6 +1805,9 @@ fun LyricsOffsetSheet(
                 valueRange = -5_000f..5_000f,
                 activeColor = MaterialTheme.colorScheme.primary,
                 inactiveColor = fg.copy(alpha = 0.22f),
+                contentDescription = stringResource(R.string.lyrics_offset_title),
+                stateDescription = "%+.1fs".format(draftOffsetMs / 1000f),
+                steps = 99,
             )
             Spacer(Modifier.height(12.dp))
         }

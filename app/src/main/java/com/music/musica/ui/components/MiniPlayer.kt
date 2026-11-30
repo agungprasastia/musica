@@ -3,6 +3,7 @@ package com.music.musica.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -13,7 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +46,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -81,6 +83,7 @@ fun MiniPlayer(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val reduceAnimation = LocalReduceAnimation.current
     val skipThresholdPx = with(density) { 68.dp.toPx() }
     val expandThresholdPx = with(density) { 44.dp.toPx() }
 
@@ -93,8 +96,8 @@ fun MiniPlayer(
     val pressSource = remember { MutableInteractionSource() }
     val isPressed by pressSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
-        targetValue = if (isPressed) 1.03f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.72f),
+        targetValue = if (isPressed && !reduceAnimation) 1.03f else 1f,
+        animationSpec = if (reduceAnimation) snap() else spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.72f),
         label = "mini_player_press",
     )
 
@@ -104,9 +107,9 @@ fun MiniPlayer(
         else -> MaterialTheme.colorScheme.onSurface
     }
     val secondaryColor = contentColor.copy(alpha = 0.68f)
-    val barHeight = 50.dp
+    val barMinHeight = 50.dp
     val artSize = 32.dp
-    val glyphSlot = 40.dp
+    val glyphSlot = 48.dp
     val playGlyphSize = 28.dp
 
     val titleStyle = MaterialTheme.typography.titleMedium.copy(
@@ -120,6 +123,7 @@ fun MiniPlayer(
         lineHeight = 15.sp,
         letterSpacing = 0.25.sp,
     )
+    val expandLabel = stringResource(R.string.a11y_expand_player)
 
     Box(
         modifier = modifier
@@ -131,7 +135,7 @@ fun MiniPlayer(
             modifier = Modifier
                 .widthIn(max = FLOATING_BAR_MAX_WIDTH)
                 .fillMaxWidth()
-                .height(barHeight)
+                .heightIn(min = barMinHeight)
                 .offset { IntOffset(dragOffsetX.value.roundToInt(), dragOffsetY.value.roundToInt()) }
                 .graphicsLayer {
                     scaleX = pressScale
@@ -155,7 +159,7 @@ fun MiniPlayer(
                     enabled = frostedGlassEnabled,
                     onDarkBackdrop = onDarkBackdrop,
                 )
-                .pointerInput(Unit) {
+                .pointerInput(reduceAnimation) {
                     var axisLocked = 0 // 0 = undecided, 1 = horizontal, 2 = vertical
                     try {
                         detectDragGestures(
@@ -171,15 +175,27 @@ fun MiniPlayer(
                                     currentOnExpand()
                                 }
                                 scope.launch {
-                                    dragOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
+                                    if (reduceAnimation) {
+                                        dragOffsetX.snapTo(0f)
+                                    } else {
+                                        dragOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
+                                    }
                                 }
                                 scope.launch {
-                                    dragOffsetY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
+                                    if (reduceAnimation) {
+                                        dragOffsetY.snapTo(0f)
+                                    } else {
+                                        dragOffsetY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
+                                    }
                                 }
                             },
                             onDragCancel = {
-                                scope.launch { dragOffsetX.animateTo(0f, spring()) }
-                                scope.launch { dragOffsetY.animateTo(0f, spring()) }
+                                scope.launch {
+                                    if (reduceAnimation) dragOffsetX.snapTo(0f) else dragOffsetX.animateTo(0f, spring())
+                                }
+                                scope.launch {
+                                    if (reduceAnimation) dragOffsetY.snapTo(0f) else dragOffsetY.animateTo(0f, spring())
+                                }
                             },
                             onDrag = { change, dragAmount ->
                                 if (axisLocked == 0) {
@@ -205,6 +221,7 @@ fun MiniPlayer(
                 .clickable(
                     interactionSource = pressSource,
                     indication = null,
+                    onClickLabel = expandLabel,
                     onClick = onExpand,
                 ),
             contentAlignment = Alignment.Center,
@@ -212,12 +229,12 @@ fun MiniPlayer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 10.dp),
+                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ArtworkImage(
                     url = song.thumbnailUrl,
-                    contentDescription = song.title,
+                    contentDescription = null,
                     size = artSize,
                     cornerRadius = 6.dp,
                 )
@@ -239,13 +256,11 @@ fun MiniPlayer(
                     )
                 }
 
-                Spacer(Modifier.width(4.dp))
-
                 Box(
                     modifier = Modifier
                         .size(glyphSlot)
                         .clip(CircleShape)
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onTogglePlayPause()
                         },
@@ -269,12 +284,11 @@ fun MiniPlayer(
                     }
                 }
 
-                Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
                         .size(glyphSlot)
                         .clip(CircleShape)
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSkipNext()
                         },

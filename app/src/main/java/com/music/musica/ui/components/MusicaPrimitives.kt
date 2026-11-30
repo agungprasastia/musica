@@ -10,6 +10,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -19,30 +20,30 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,7 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,9 +75,17 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -210,7 +219,7 @@ fun ExplicitSongTitle(
 fun AnimatedPlayingBars(
     modifier: Modifier = Modifier,
     isPlaying: Boolean = true,
-    reduceAnimation: Boolean = false,
+    reduceAnimation: Boolean = LocalReduceAnimation.current,
     color: Color = Color.White,
 ) {
     val phaseState = if (isPlaying && !reduceAnimation) {
@@ -266,7 +275,7 @@ fun AnimatedPlayingBars(
 fun ShimmerBox(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(10.dp),
-    reduceAnimation: Boolean = false,
+    reduceAnimation: Boolean = LocalReduceAnimation.current,
     onDarkBackdrop: Boolean = false,
 ) {
     val isDark = onDarkBackdrop || MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -460,6 +469,8 @@ fun PillSegmentedControl(
 ) {
     if (options.isEmpty()) return
     val glassEnabled = LocalLiquidGlassEnabled.current
+    val reduceAnimation = LocalReduceAnimation.current
+    val density = LocalDensity.current
     val isDark = onDarkBackdrop || MaterialTheme.colorScheme.background.luminance() < 0.5f
     val haptics = LocalHapticFeedback.current
     val shape = RoundedCornerShape(percent = 50)
@@ -481,39 +492,47 @@ fun PillSegmentedControl(
         Modifier.lightweightGlass(shape = shape, enabled = glassEnabled, onDarkBackdrop = onDarkBackdrop)
     }
 
-    BoxWithConstraints(
+    var innerWidthPx by remember { mutableIntStateOf(0) }
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.coerceIn(0, options.lastIndex).toFloat(),
+        animationSpec = if (reduceAnimation) snap() else spring(stiffness = 460f, dampingRatio = 0.82f),
+        label = "pill_seg_index",
+    )
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .heightIn(min = 48.dp)
             .then(trackModifier)
-            .padding(3.dp),
+            .padding(3.dp)
+            .onSizeChanged { innerWidthPx = it.width },
     ) {
-        val segWidth = maxWidth / options.size
-        val offset by animateDpAsState(
-            targetValue = segWidth * selectedIndex.coerceIn(0, options.lastIndex),
-            animationSpec = spring(stiffness = 460f, dampingRatio = 0.82f),
-            label = "pill_seg_offset",
-        )
-
-        if (hasSelection) {
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset(offset.roundToPx(), 0) }
-                    .width(segWidth)
-                    .fillMaxHeight()
-                    .clip(shape)
-                    .background(thumbColor)
-                    .then(
-                        when {
-                            !isDark && !onDarkBackdrop -> Modifier.border(0.65.dp, Color.Black.copy(alpha = 0.10f), shape)
-                            glassEnabled -> Modifier.border(0.65.dp, thumbRim, shape)
-                            else -> Modifier
-                        },
-                    ),
-            )
+        if (hasSelection && innerWidthPx > 0) {
+            val segWidthPx = innerWidthPx.toFloat() / options.size
+            val segWidthDp = with(density) { segWidthPx.toDp() }
+            Box(modifier = Modifier.matchParentSize()) {
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset((animatedIndex * segWidthPx).roundToInt(), 0) }
+                        .width(segWidthDp)
+                        .fillMaxHeight()
+                        .clip(shape)
+                        .background(thumbColor)
+                        .then(
+                            when {
+                                !isDark && !onDarkBackdrop -> Modifier.border(0.65.dp, Color.Black.copy(alpha = 0.10f), shape)
+                                glassEnabled -> Modifier.border(0.65.dp, thumbRim, shape)
+                                else -> Modifier
+                            },
+                        ),
+                )
+            }
         }
 
-        Row(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             options.forEachIndexed { idx, label ->
                 val selected = idx == selectedIndex
                 val textColor by animateColorAsState(
@@ -523,15 +542,18 @@ fun PillSegmentedControl(
                         selected -> if (isDark) Color.White else Color.Black
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
+                    animationSpec = if (reduceAnimation) snap() else tween(180),
                     label = "seg_txt_$idx",
                 )
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxHeight()
+                        .heightIn(min = 48.dp)
                         .clip(shape)
-                        .clickable(
+                        .selectable(
+                            selected = selected,
                             enabled = enabled,
+                            role = Role.Tab,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) {
@@ -539,7 +561,8 @@ fun PillSegmentedControl(
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelect(idx)
                             }
-                        },
+                        }
+                        .padding(vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -549,7 +572,7 @@ fun PillSegmentedControl(
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         ),
                         color = textColor,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(horizontal = if (compactLabels) 2.dp else 6.dp),
@@ -581,6 +604,7 @@ fun SwipeToQueueBox(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val reduceAnimation = LocalReduceAnimation.current
     val maxSwipePx = with(density) { 104.dp.toPx() }
     val triggerPx = with(density) { 64.dp.toPx() }
     val offsetX = remember { Animatable(0f) }
@@ -591,7 +615,7 @@ fun SwipeToQueueBox(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .pointerInput(Unit) {
+            .pointerInput(reduceAnimation) {
                 try {
                     detectHorizontalDragGestures(
                         onDragEnd = {
@@ -605,13 +629,21 @@ fun SwipeToQueueBox(
                             }
                             armed = false
                             scope.launch {
-                                offsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                if (reduceAnimation) {
+                                    offsetX.snapTo(0f)
+                                } else {
+                                    offsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                }
                             }
                         },
                         onDragCancel = {
                             armed = false
                             scope.launch {
-                                offsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                if (reduceAnimation) {
+                                    offsetX.snapTo(0f)
+                                } else {
+                                    offsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                }
                             }
                         },
                         onHorizontalDrag = { _, dragAmount ->
@@ -691,33 +723,41 @@ fun FrostedCircleButton(
 ) {
     Box(
         modifier = modifier
-            .size(44.dp)
-            .then(
-                if (liveBlur && hazeState != null && frostedGlassEnabled) {
-                    Modifier.frostedGlass(hazeState = hazeState, shape = CircleShape, enabled = true)
-                } else {
-                    Modifier.lightweightGlass(
-                        shape = CircleShape,
-                        enabled = frostedGlassEnabled,
-                        onDarkBackdrop = onDarkBackdrop,
-                    )
-                },
-            )
-            .clickable(onClick = onClick),
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(22.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .then(
+                    if (liveBlur && hazeState != null && frostedGlassEnabled) {
+                        Modifier.frostedGlass(hazeState = hazeState, shape = CircleShape, enabled = true)
+                    } else {
+                        Modifier.lightweightGlass(
+                            shape = CircleShape,
+                            enabled = frostedGlassEnabled,
+                            onDarkBackdrop = onDarkBackdrop,
+                        )
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(22.dp),
+            )
+        }
     }
 }
 
 /**
  * Apple-style thin expanding scrubber/slider shared across NowPlaying, Volume, Sleep Timer,
- * Speed, Lyrics Offset, and Settings. Single unified gesture handles tap-to-seek and smooth drag.
+ * Speed, Lyrics Offset, and Settings. Single unified gesture handles tap-to-seek and smooth drag,
+ * backed by a 48dp Android touch target and TalkBack progress/adjust semantics.
  */
 @Composable
 fun ThinSlider(
@@ -731,15 +771,22 @@ fun ThinSlider(
     inactiveColor: Color = Color.White.copy(alpha = 0.24f),
     restHeight: Dp = 6.dp,
     dragHeight: Dp = 11.dp,
+    contentDescription: String? = null,
+    stateDescription: String? = null,
+    steps: Int = 0,
+    trackAlignment: Alignment = Alignment.Center,
+    trackBottomPadding: Dp = 0.dp,
 ) {
+    val reduceAnimation = LocalReduceAnimation.current
     var dragging by remember { mutableStateOf(false) }
     val trackHeight by animateDpAsState(
         targetValue = if (dragging) dragHeight else restHeight,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 420f),
+        animationSpec = if (reduceAnimation) snap() else spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 420f),
         label = "thin_slider_h",
     )
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
-    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val clampedValue = value.coerceIn(valueRange.start, valueRange.endInclusive)
+    val fraction = ((clampedValue - valueRange.start) / span).coerceIn(0f, 1f)
     val currentRange by androidx.compose.runtime.rememberUpdatedState(valueRange)
     val currentOnValueChange by androidx.compose.runtime.rememberUpdatedState(onValueChange)
     val currentOnValueChangeFinished by androidx.compose.runtime.rememberUpdatedState(onValueChangeFinished)
@@ -748,7 +795,27 @@ fun ThinSlider(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(32.dp)
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                if (!contentDescription.isNullOrBlank()) {
+                    this.contentDescription = contentDescription
+                }
+                if (!stateDescription.isNullOrBlank()) {
+                    this.stateDescription = stateDescription
+                }
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = clampedValue,
+                    range = valueRange,
+                    steps = steps,
+                )
+                setProgress { target ->
+                    val r = currentRange
+                    val next = target.coerceIn(r.start, r.endInclusive)
+                    currentOnValueChange(next)
+                    currentOnValueChangeFinished()
+                    true
+                }
+            }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -815,9 +882,14 @@ fun ThinSlider(
                     }
                 }
             },
-        contentAlignment = Alignment.Center,
+        contentAlignment = trackAlignment,
     ) {
-        Canvas(modifier = Modifier.fillMaxWidth().height(trackHeight)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = trackBottomPadding)
+                .height(trackHeight),
+        ) {
             val corner = CornerRadius(size.height / 2f, size.height / 2f)
             drawRoundRect(
                 color = inactiveColor,
@@ -845,14 +917,15 @@ fun AnimatedSignInBanner(
     subtitle: String,
     onSignIn: () -> Unit,
     modifier: Modifier = Modifier,
-    reduceAnimation: Boolean = false,
+    reduceAnimation: Boolean = LocalReduceAnimation.current,
+    onDismiss: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(22.dp)
     val buttonInteraction = remember { MutableInteractionSource() }
     val pressed by buttonInteraction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.985f else 1f,
-        animationSpec = spring(stiffness = 480f, dampingRatio = 0.78f),
+        targetValue = if (pressed && !reduceAnimation) 0.985f else 1f,
+        animationSpec = if (reduceAnimation) snap() else spring(stiffness = 480f, dampingRatio = 0.78f),
         label = "signin_banner_scale",
     )
 
@@ -876,9 +949,18 @@ fun AnimatedSignInBanner(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(Color.Black.copy(alpha = 0.24f)),
+                .background(Color.Black.copy(alpha = 0.32f)),
         )
-        Column(modifier = Modifier.fillMaxWidth().padding(20.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = 20.dp,
+                    top = 20.dp,
+                    end = if (onDismiss != null) 48.dp else 20.dp,
+                    bottom = 20.dp,
+                ),
+        ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
@@ -888,7 +970,7 @@ fun AnimatedSignInBanner(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.84f),
+                color = Color.White.copy(alpha = 0.88f),
             )
             Spacer(Modifier.height(16.dp))
             Button(
@@ -899,14 +981,41 @@ fun AnimatedSignInBanner(
                     contentColor = Color.Black,
                 ),
                 shape = RoundedCornerShape(percent = 50),
-                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
             ) {
                 Text(
                     text = stringResource(R.string.onboarding_sign_in_google),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+        if (onDismiss != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.34f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.24f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.action_dismiss),
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
     }

@@ -2,6 +2,7 @@ package com.music.musica.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -11,26 +12,33 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -45,10 +53,15 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
@@ -114,9 +127,11 @@ fun FloatingGlassNavBar(
     if (tabs.isEmpty()) return
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val reduceAnimation = LocalReduceAnimation.current
     val isDark = onDarkBackdrop || MaterialTheme.colorScheme.background.luminance() < 0.5f
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val pillShape = RoundedCornerShape(percent = 50)
+    val activePillShape = RoundedCornerShape(24.dp)
     val capsuleColor = when {
         onDarkBackdrop -> Color.White.copy(alpha = 0.16f)
         frostedGlassEnabled -> glassIndicatorColor()
@@ -144,24 +159,25 @@ fun FloatingGlassNavBar(
 
     var scrubbing by remember { mutableStateOf(false) }
     var scrubTabFloat by remember { mutableFloatStateOf(safeSelectedIndex.toFloat()) }
+    var innerWidthPx by remember { mutableIntStateOf(0) }
 
     val targetFloat = if (scrubbing) scrubTabFloat else safeSelectedIndex.toFloat()
     val animatedIndex by animateFloatAsState(
         targetValue = targetFloat,
-        animationSpec = if (scrubbing) {
-            spring(dampingRatio = 0.92f, stiffness = 900f)
-        } else {
-            spring(dampingRatio = 0.72f, stiffness = 320f)
+        animationSpec = when {
+            reduceAnimation -> snap()
+            scrubbing -> spring(dampingRatio = 0.92f, stiffness = 900f)
+            else -> spring(dampingRatio = 0.72f, stiffness = 320f)
         },
         label = "nav_pill_index",
     )
     val liftProgress by animateFloatAsState(
-        targetValue = if (scrubbing) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+        targetValue = if (scrubbing && !reduceAnimation) 1f else 0f,
+        animationSpec = if (reduceAnimation) snap() else spring(dampingRatio = 0.72f, stiffness = 420f),
         label = "nav_pill_lift",
     )
     // Elastic liquid stretch/squash proportional to travel lag + subtle lift while held
-    val travelLag = abs(targetFloat - animatedIndex).coerceAtMost(1.0f)
+    val travelLag = if (reduceAnimation) 0f else abs(targetFloat - animatedIndex).coerceAtMost(1.0f)
     val pillScaleX = 1f + travelLag * 0.16f + liftProgress * 0.05f
     val pillScaleY = 1f - travelLag * 0.08f + liftProgress * 0.06f
 
@@ -173,11 +189,11 @@ fun FloatingGlassNavBar(
             .padding(bottom = NAV_BAR_LIFT),
         contentAlignment = Alignment.Center,
     ) {
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .widthIn(max = FLOATING_BAR_MAX_WIDTH)
                 .fillMaxWidth()
-                .height(62.dp)
+                .heightIn(min = 62.dp)
                 .then(
                     if (!frostedGlassEnabled) {
                         Modifier.shadow(
@@ -197,6 +213,7 @@ fun FloatingGlassNavBar(
                     onDarkBackdrop = onDarkBackdrop,
                 )
                 .padding(4.dp)
+                .onSizeChanged { innerWidthPx = it.width }
                 .pointerInput(Unit) {
                     try {
                         var totalDrag = 0f
@@ -258,36 +275,45 @@ fun FloatingGlassNavBar(
                     }
                 },
         ) {
-            val tabWidth = maxWidth / tabs.size
-            val tabWidthPx = with(density) { tabWidth.toPx() }
             val rimAlpha = maxOf(liftProgress, travelLag * 0.85f)
 
-            // Sliding elastic active capsule
+            // Sliding elastic active capsule sized dynamically to the Row height (scales safely at 200% text)
             val restingRim = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
             val capsuleRimColor = if (rimAlpha > 0.05f) {
                 liftedRimColor.copy(alpha = (liftedRimColor.alpha * rimAlpha).coerceAtLeast(restingRim.alpha))
             } else {
                 restingRim
             }
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset((animatedIndex * tabWidthPx).roundToInt(), 0) }
-                    .width(tabWidth)
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        scaleX = pillScaleX
-                        scaleY = pillScaleY
-                    }
-                    .clip(pillShape)
-                    .background(capsuleColor)
-                    .border(
-                        width = if (rimAlpha > 0.05f) 0.8.dp else 0.6.dp,
-                        color = capsuleRimColor,
-                        shape = pillShape,
-                    ),
-            )
+            if (innerWidthPx > 0) {
+                val tabWidthPx = innerWidthPx.toFloat() / tabs.size
+                val tabWidthDp = with(density) { tabWidthPx.toDp() }
+                Box(modifier = Modifier.matchParentSize()) {
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset((animatedIndex * tabWidthPx).roundToInt(), 0) }
+                            .width(tabWidthDp)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                scaleX = pillScaleX
+                                scaleY = pillScaleY
+                            }
+                            .clip(activePillShape)
+                            .background(capsuleColor)
+                            .border(
+                                width = if (rimAlpha > 0.05f) 0.8.dp else 0.6.dp,
+                                color = capsuleRimColor,
+                                shape = activePillShape,
+                            ),
+                    )
+                }
+            }
 
-            Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 54.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 val visualActiveIndex = if (scrubbing) {
                     computeNavLandedIndex(scrubTabFloat, tabs.size)
                 } else {
@@ -303,22 +329,23 @@ fun FloatingGlassNavBar(
                     val active = visualActiveIndex == index
                     val tint by animateColorAsState(
                         targetValue = if (active) activeTint else inactiveTint,
-                        animationSpec = tween(180),
+                        animationSpec = if (reduceAnimation) snap() else tween(180),
                         label = "nav_tab_tint_$index",
                     )
                     val iconScale by animateFloatAsState(
-                        targetValue = if (active) 1.08f else 1f,
-                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+                        targetValue = if (active && !reduceAnimation) 1.08f else 1f,
+                        animationSpec = if (reduceAnimation) snap() else spring(dampingRatio = 0.72f, stiffness = 320f),
                         label = "nav_icon_scale_$index",
                     )
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight()
+                            .heightIn(min = 54.dp)
                             .clip(pillShape)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
+                                role = Role.Tab,
                             ) {
                                 scrubbing = false
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -327,16 +354,18 @@ fun FloatingGlassNavBar(
                                 } else {
                                     onSelectTab(index)
                                 }
-                            },
+                            }
+                            .semantics { selected = active }
+                            .padding(vertical = 5.dp, horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Icon(
                             imageVector = tab.icon,
-                            contentDescription = tab.label,
+                            contentDescription = null,
                             tint = tint,
                             modifier = Modifier
-                                .size(26.dp)
+                                .size(24.dp)
                                 .graphicsLayer {
                                     scaleX = iconScale
                                     scaleY = iconScale
@@ -349,8 +378,149 @@ fun FloatingGlassNavBar(
                             color = tint,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Adaptive vertical Liquid Glass Navigation Rail for wide windows (tablets & foldables >= 600dp).
+ */
+@Composable
+fun FloatingGlassNavRail(
+    tabs: List<NavTabItem>,
+    selectedIndex: Int,
+    hazeState: HazeState,
+    frostedGlassEnabled: Boolean,
+    onSelectTab: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    onDarkBackdrop: Boolean = false,
+    onActiveTabTap: (Int) -> Unit = {},
+) {
+    if (tabs.isEmpty()) return
+    val haptics = LocalHapticFeedback.current
+    val reduceAnimation = LocalReduceAnimation.current
+    val isDark = onDarkBackdrop || MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val railShape = RoundedCornerShape(28.dp)
+    val itemShape = RoundedCornerShape(20.dp)
+    val capsuleColor = when {
+        onDarkBackdrop -> Color.White.copy(alpha = 0.16f)
+        frostedGlassEnabled -> glassIndicatorColor()
+        isDark -> Color.White.copy(alpha = 0.14f)
+        else -> Color.Black.copy(alpha = 0.09f)
+    }
+    val restingRim = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val contentBase = when {
+        onDarkBackdrop -> Color.White
+        frostedGlassEnabled -> glassContentColor()
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val activeTint = contentBase
+    val inactiveTint = if (onDarkBackdrop || frostedGlassEnabled) {
+        contentBase.copy(alpha = 0.62f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val safeSelectedIndex = selectedIndex.coerceIn(0, tabs.lastIndex)
+
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .windowInsetsPadding(
+                WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start),
+            )
+            .padding(start = 12.dp, end = 6.dp, top = 16.dp, bottom = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 82.dp, max = 96.dp)
+                .then(
+                    if (!frostedGlassEnabled) {
+                        Modifier.shadow(
+                            elevation = 14.dp,
+                            shape = railShape,
+                            ambientColor = Color.Black.copy(alpha = 0.24f),
+                            spotColor = Color.Black.copy(alpha = 0.24f),
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .frostedGlass(
+                    hazeState = hazeState,
+                    shape = railShape,
+                    enabled = frostedGlassEnabled,
+                    onDarkBackdrop = onDarkBackdrop,
+                )
+                .verticalScroll(rememberScrollState())
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val labelStyle = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
+                letterSpacing = 0.25.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            tabs.forEachIndexed { index, tab ->
+                val active = index == safeSelectedIndex
+                val tint by animateColorAsState(
+                    targetValue = if (active) activeTint else inactiveTint,
+                    animationSpec = if (reduceAnimation) snap() else tween(180),
+                    label = "rail_tab_tint_$index",
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 58.dp)
+                        .clip(itemShape)
+                        .then(
+                            if (active) {
+                                Modifier
+                                    .background(capsuleColor)
+                                    .border(0.6.dp, restingRim, itemShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (index == safeSelectedIndex) {
+                                onActiveTabTap(index)
+                            } else {
+                                onSelectTab(index)
+                            }
+                        }
+                        .semantics { selected = active }
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = tab.label,
+                        style = labelStyle,
+                        color = tint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
         }

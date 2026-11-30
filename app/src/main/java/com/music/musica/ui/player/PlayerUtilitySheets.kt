@@ -1,6 +1,5 @@
 package com.music.musica.ui.player
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -22,8 +22,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,7 +55,14 @@ fun PlaybackSpeedSheet(
     onDismiss: () -> Unit,
 ) {
     val presets = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-    val presetLabels = listOf("0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×")
+    val presetLabels = presets.map { speed ->
+        val formatted = if (speed == speed.toInt().toFloat()) {
+            speed.toInt().toString()
+        } else {
+            "%.2f".format(speed).trimEnd('0')
+        }
+        "${formatted}×"
+    }
     val selectedPresetIdx = presets.indexOfFirst { abs(it - currentSpeed) < 0.02f }
     val fg = glassContentColor()
 
@@ -96,6 +106,9 @@ fun PlaybackSpeedSheet(
                 valueRange = 0.5f..2.0f,
                 activeColor = MaterialTheme.colorScheme.primary,
                 inactiveColor = fg.copy(alpha = 0.22f),
+                contentDescription = stringResource(R.string.player_speed_title),
+                stateDescription = "%.2f×".format(currentSpeed),
+                steps = 29,
             )
             Spacer(Modifier.height(16.dp))
             PillSegmentedControl(
@@ -165,14 +178,15 @@ fun SleepTimerSheet(
 
             // Custom minutes slider
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+                val roundedMin = customMinutes.roundToInt()
+                val sleepMinutesLabel = pluralStringResource(R.plurals.player_sleep_minutes, roundedMin, roundedMin)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val roundedMin = customMinutes.roundToInt()
                     Text(
-                        text = pluralStringResource(R.plurals.player_sleep_minutes, roundedMin, roundedMin),
+                        text = sleepMinutesLabel,
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = fg,
                         maxLines = 1,
@@ -196,6 +210,9 @@ fun SleepTimerSheet(
                     valueRange = 5f..120f,
                     activeColor = MaterialTheme.colorScheme.primary,
                     inactiveColor = fg.copy(alpha = 0.22f),
+                    contentDescription = stringResource(R.string.player_sleep_timer),
+                    stateDescription = sleepMinutesLabel,
+                    steps = 22,
                 )
             }
 
@@ -206,10 +223,19 @@ fun SleepTimerSheet(
             )
 
             // Fade out toggle
+            val haptics = LocalHapticFeedback.current
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onToggleFadeOut(!fadeOutEnabled) }
+                    .heightIn(min = 48.dp)
+                    .toggleable(
+                        value = fadeOutEnabled,
+                        role = Role.Switch,
+                        onValueChange = { next ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleFadeOut(next)
+                        },
+                    )
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -223,7 +249,11 @@ fun SleepTimerSheet(
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(12.dp))
-                IosSwitch(checked = fadeOutEnabled, onCheckedChange = onToggleFadeOut)
+                IosSwitch(
+                    checked = fadeOutEnabled,
+                    onCheckedChange = onToggleFadeOut,
+                    interactive = false,
+                )
             }
 
             HorizontalDivider(

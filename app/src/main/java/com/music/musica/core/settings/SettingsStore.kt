@@ -43,6 +43,7 @@ data class UserSettings(
     val frostedGlassEnabled: Boolean = true,
     val reduceAnimation: Boolean = false,
     val hideTopPicks: Boolean = false,
+    val homeSignInBannerDismissed: Boolean = false,
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val wifiQuality: AudioQuality = AudioQuality.MAX,
     val cellularQuality: AudioQuality = AudioQuality.MEDIUM,
@@ -94,6 +95,7 @@ class SettingsStore internal constructor(
         val FROSTED_GLASS = booleanPreferencesKey("frosted_glass")
         val REDUCE_ANIMATION = booleanPreferencesKey("reduce_animation")
         val HIDE_TOP_PICKS = booleanPreferencesKey("hide_top_picks")
+        val HOME_SIGNIN_BANNER_DISMISSED = booleanPreferencesKey("home_signin_banner_dismissed")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val WIFI_QUALITY = stringPreferencesKey("wifi_quality")
         val CELLULAR_QUALITY = stringPreferencesKey("cellular_quality")
@@ -167,6 +169,7 @@ class SettingsStore internal constructor(
             frostedGlassEnabled = prefs[Keys.FROSTED_GLASS] ?: true,
             reduceAnimation = prefs[Keys.REDUCE_ANIMATION] ?: false,
             hideTopPicks = prefs[Keys.HIDE_TOP_PICKS] ?: false,
+            homeSignInBannerDismissed = prefs[Keys.HOME_SIGNIN_BANNER_DISMISSED] ?: false,
             appLanguage = prefs[Keys.APP_LANGUAGE]?.let { runCatching { AppLanguage.valueOf(it) }.getOrNull() }
                 ?: AppLanguage.SYSTEM,
             wifiQuality = prefs[Keys.WIFI_QUALITY]?.let { runCatching { AudioQuality.valueOf(it) }.getOrNull() }
@@ -247,6 +250,10 @@ class SettingsStore internal constructor(
 
     suspend fun setHideTopPicks(hidden: Boolean) {
         dataStore.edit { it[Keys.HIDE_TOP_PICKS] = hidden }
+    }
+
+    suspend fun setHomeSignInBannerDismissed(dismissed: Boolean) {
+        dataStore.edit { it[Keys.HOME_SIGNIN_BANNER_DISMISSED] = dismissed }
     }
 
     suspend fun setAppLanguage(language: AppLanguage) {

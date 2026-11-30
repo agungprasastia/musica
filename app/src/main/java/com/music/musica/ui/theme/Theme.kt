@@ -1,6 +1,7 @@
 package com.music.musica.ui.theme
 
 import android.app.Activity
+import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -9,7 +10,9 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.music.musica.core.model.ThemeMode
@@ -100,6 +103,20 @@ fun MusicaTheme(
             LocalContentColor provides colorScheme.onBackground,
             content = content,
         )
+    }
+}
+
+@Composable
+fun rememberSystemReduceAnimation(refreshKey: Int = 0): Boolean {
+    val context = LocalContext.current
+    return remember(context, refreshKey) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
     }
 }
 

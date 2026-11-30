@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -39,9 +40,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,6 +62,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +72,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.musica.R
+import com.music.musica.ui.components.LocalReduceAnimation
 import com.music.musica.ui.components.MESH_CYCLE_MILLIS
 import com.music.musica.ui.components.MeshGradientBackground
 import com.music.musica.ui.components.MusicaBrandEmblem
@@ -123,15 +128,15 @@ fun OnboardingScreen(
             scrimAlpha = 0f,
         )
 
-        // Subtle editorial vertical scrim: keeps upper mesh bright while grounding bottom capsules
+        // Balanced editorial vertical scrim keeping white text legible across all cycling mesh palettes
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.08f),
-                        0.50f to Color.Black.copy(alpha = 0.04f),
-                        1.00f to Color.Black.copy(alpha = 0.52f),
+                        0.00f to Color.Black.copy(alpha = 0.24f),
+                        0.45f to Color.Black.copy(alpha = 0.22f),
+                        1.00f to Color.Black.copy(alpha = 0.62f),
                     ),
                 ),
         )
@@ -221,7 +226,7 @@ private fun ColumnScope.WelcomePage(
             fontSize = 17.sp,
             lineHeight = 24.sp,
         ),
-        color = Color.White.copy(alpha = 0.78f),
+        color = Color.White.copy(alpha = 0.88f),
     )
 
     Spacer(Modifier.weight(1f))
@@ -238,7 +243,7 @@ private fun ColumnScope.WelcomePage(
             subtitle = stringResource(R.string.onboarding_feature_offline_desc),
         )
         OnboardingFeaturePill(
-            icon = Icons.Rounded.AutoAwesome,
+            icon = Icons.Rounded.Palette,
             title = stringResource(R.string.onboarding_feature_glass_title),
             subtitle = stringResource(R.string.onboarding_feature_glass_desc),
         )
@@ -270,19 +275,26 @@ private fun ColumnScope.ConnectAccountPage(
     ) {
         Box(
             modifier = Modifier
-                .size(42.dp)
+                .size(48.dp)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.16f))
-                .border(0.6.dp, Color.White.copy(alpha = 0.24f), CircleShape)
-                .clickable(onClick = onBack),
+                .clickable(role = Role.Button, onClick = onBack),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = stringResource(R.string.action_back),
-                tint = Color.White,
-                modifier = Modifier.size(20.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.24f))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.action_back),
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
         StepDots(activeIndex = PAGE_CONNECT, total = 2)
     }
@@ -306,7 +318,7 @@ private fun ColumnScope.ConnectAccountPage(
             fontSize = 17.sp,
             lineHeight = 24.sp,
         ),
-        color = Color.White.copy(alpha = 0.76f),
+        color = Color.White.copy(alpha = 0.88f),
     )
 
     Spacer(Modifier.weight(1f))
@@ -351,7 +363,12 @@ private fun OnboardingTitle(text: String) {
 
 @Composable
 private fun StepDots(activeIndex: Int, total: Int) {
+    val reduceAnimation = LocalReduceAnimation.current
+    val stepDescription = stringResource(R.string.a11y_step_progress, activeIndex + 1, total)
     Row(
+        modifier = Modifier.semantics(mergeDescendants = true) {
+            contentDescription = stepDescription
+        },
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -359,7 +376,7 @@ private fun StepDots(activeIndex: Int, total: Int) {
             val selected = idx == activeIndex
             val w by animateDpAsState(
                 targetValue = if (selected) 22.dp else 6.dp,
-                animationSpec = spring(stiffness = 480f, dampingRatio = 0.8f),
+                animationSpec = if (reduceAnimation) snap() else spring(stiffness = 480f, dampingRatio = 0.8f),
                 label = "step_dot_$idx",
             )
             Box(
@@ -384,8 +401,8 @@ private fun OnboardingFeaturePill(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Color.White.copy(alpha = 0.12f))
-            .border(0.65.dp, Color.White.copy(alpha = 0.18f), shape)
+            .background(Color.Black.copy(alpha = 0.28f))
+            .border(0.65.dp, Color.White.copy(alpha = 0.22f), shape)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -413,7 +430,7 @@ private fun OnboardingFeaturePill(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.74f),
+                color = Color.White.copy(alpha = 0.86f),
             )
         }
     }
@@ -427,39 +444,41 @@ private fun OnboardingPillButton(
     leading: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val reduceAnimation = LocalReduceAnimation.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = spring(stiffness = 900f),
+        targetValue = if (pressed && !reduceAnimation) 0.97f else 1f,
+        animationSpec = if (reduceAnimation) snap() else spring(stiffness = 900f),
         label = "pill_scale",
     )
     val alpha by animateFloatAsState(
         targetValue = if (enabled) 1f else 0.4f,
-        animationSpec = tween(180),
+        animationSpec = if (reduceAnimation) snap() else tween(180),
         label = "pill_alpha",
     )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp)
+            .heightIn(min = 56.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
                 this.alpha = alpha
             }
             .clip(CircleShape)
-            .background(if (primary) Color.White else Color.White.copy(alpha = 0.16f))
+            .background(if (primary) Color.White else Color.Black.copy(alpha = 0.28f))
             .then(
-                if (!primary) Modifier.border(0.65.dp, Color.White.copy(alpha = 0.24f), CircleShape) else Modifier,
+                if (!primary) Modifier.border(0.65.dp, Color.White.copy(alpha = 0.30f), CircleShape) else Modifier,
             )
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
+                role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -475,7 +494,7 @@ private fun OnboardingPillButton(
             ),
             color = if (primary) Color.Black else Color.White,
             textAlign = TextAlign.Center,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }

@@ -144,12 +144,12 @@ internal fun TactilePlayPauseButton(
 
     Box(
         modifier = modifier
-            .size(92.dp)
+            .size(78.dp)
             .drawBehind {
                 if (discAlpha > 0.005f) {
                     drawCircle(
                         color = Color.White.copy(alpha = discAlpha),
-                        radius = size.minDimension * 0.44f,
+                        radius = size.minDimension * 0.46f,
                     )
                 }
             }
@@ -191,7 +191,7 @@ internal fun TactilePlayPauseButton(
                     contentDescription = if (!isPlaying) playLabel else null,
                     tint = Color.White,
                     modifier = Modifier
-                        .size(74.dp)
+                        .size(70.dp)
                         .graphicsLayer {
                             alpha = playAlpha
                             scaleX = playScale
@@ -210,7 +210,7 @@ internal fun TactilePlayPauseButton(
                     contentDescription = if (isPlaying) playLabel else null,
                     tint = Color.White,
                     modifier = Modifier
-                        .size(74.dp)
+                        .size(70.dp)
                         .graphicsLayer {
                             alpha = pauseAlpha
                             scaleX = pauseScale

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -51,6 +52,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -60,6 +65,7 @@ import com.music.musica.core.model.Song
 import com.music.musica.ui.components.AnimatedPlayingBars
 import com.music.musica.ui.components.ArtworkImage
 import com.music.musica.ui.components.ExplicitSongTitle
+import com.music.musica.ui.components.LocalReduceAnimation
 import com.music.musica.ui.theme.MusicaAccentRed
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -116,16 +122,23 @@ fun QueuePanel(
                 Spacer(Modifier.width(10.dp))
                 Box(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(percent = 50))
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .clickable(onClick = onClearUpcoming)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .clickable(role = Role.Button, onClick = onClearUpcoming),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = stringResource(R.string.action_clear),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(percent = 50))
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_clear),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                        )
+                    }
                 }
             }
         }
@@ -201,8 +214,12 @@ private fun QueueSwipeDragRow(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val reduceAnimation = LocalReduceAnimation.current
     val removeThresholdPx = with(density) { 88.dp.toPx() }
     val slotHeightPx = with(density) { 62.dp.toPx() }
+    val moveUpLabel = stringResource(R.string.a11y_move_up)
+    val moveDownLabel = stringResource(R.string.a11y_move_down)
+    val removeLabel = stringResource(R.string.a11y_remove_from_queue)
 
     val swipeX = remember { Animatable(0f) }
     var dragAccumY by remember { mutableFloatStateOf(0f) }
@@ -212,12 +229,39 @@ private fun QueueSwipeDragRow(
     val currentOnMove by androidx.compose.runtime.rememberUpdatedState(onMove)
     val currentOnRemove by androidx.compose.runtime.rememberUpdatedState(onRemove)
 
+    val rowCustomActions = remember(index, totalCount, moveUpLabel, moveDownLabel, removeLabel) {
+        buildList {
+            if (index > 0) {
+                add(
+                    CustomAccessibilityAction(moveUpLabel) {
+                        currentOnMove(currentIndex, currentIndex - 1)
+                        true
+                    },
+                )
+            }
+            if (index < totalCount - 1) {
+                add(
+                    CustomAccessibilityAction(moveDownLabel) {
+                        currentOnMove(currentIndex, currentIndex + 1)
+                        true
+                    },
+                )
+            }
+            add(
+                CustomAccessibilityAction(removeLabel) {
+                    currentOnRemove()
+                    true
+                },
+            )
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 3.dp)
             .clip(RoundedCornerShape(14.dp))
-            .pointerInput(Unit) {
+            .pointerInput(reduceAnimation) {
                 try {
                     detectHorizontalDragGestures(
                         onDragEnd = {
@@ -227,12 +271,18 @@ private fun QueueSwipeDragRow(
                                 currentOnRemove()
                             } else {
                                 scope.launch {
-                                    swipeX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                    if (reduceAnimation) {
+                                        swipeX.snapTo(0f)
+                                    } else {
+                                        swipeX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                    }
                                 }
                             }
                         },
                         onDragCancel = {
-                            scope.launch { swipeX.animateTo(0f, spring()) }
+                            scope.launch {
+                                if (reduceAnimation) swipeX.snapTo(0f) else swipeX.animateTo(0f, spring())
+                            }
                         },
                         onHorizontalDrag = { _, dragAmount ->
                             val next = (swipeX.value + dragAmount).coerceIn(-removeThresholdPx * 1.4f, 0f)
@@ -271,6 +321,7 @@ private fun QueueSwipeDragRow(
                 .background(
                     if (isCurrent) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f),
                 )
+                .semantics { customActions = rowCustomActions }
                 .clickable(onClick = onClick)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -278,7 +329,7 @@ private fun QueueSwipeDragRow(
             Box(contentAlignment = Alignment.Center) {
                 ArtworkImage(
                     url = song.thumbnailUrl,
-                    contentDescription = song.title,
+                    contentDescription = null,
                     size = 46.dp,
                     cornerRadius = 8.dp,
                 )
@@ -319,10 +370,10 @@ private fun QueueSwipeDragRow(
                 )
             }
 
-            // Drag handle for vertical slot reordering
+            // Drag handle for vertical slot reordering (48dp hit target)
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .pointerInput(Unit) {
                         try {
                             detectVerticalDragGestures(
