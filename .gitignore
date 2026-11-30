@@ -25,10 +25,11 @@ keystore.properties
 .DS_Store
 Thumbs.db
 
-# Website (Astro / Node)
+# Website (Astro / Node / Cloudflare)
 site/node_modules/
 site/dist/
 site/.astro/
+site/.cloudflare/
 site/public/icon.png
 site/public/screenshots/
 *.tsbuildinfo
