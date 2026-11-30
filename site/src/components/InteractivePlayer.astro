@@ -1,0 +1,1273 @@
+---
+import { EQ_BANDS, EQ_PRESETS, buildEqCurvePaths, estimateLimiterReduction } from '../lib/equalizer';
+import { TRANSLATIONS } from '../lib/i18n';
+import { DEMO_TRACKS, formatClock } from '../lib/tracks';
+import { withBase } from '../lib/url';
+
+const copy = TRANSLATIONS.en;
+const base = import.meta.env.BASE_URL;
+const iconUrl = withBase('icon.png', base);
+const tracksWithUrls = DEMO_TRACKS.map((track) => ({
+  ...track,
+  coverUrl: withBase(track.coverPath, base),
+}));
+const initialTrack = tracksWithUrls[0];
+const initialPreset = EQ_PRESETS[0];
+const initialCurve = buildEqCurvePaths(initialPreset.gains);
+const initialReduction = estimateLimiterReduction(initialPreset.gains, true);
+---
+
+<section id="player" class="relative z-10 mc-container py-14 md:py-20 xl:py-24">
+  <div class="mc-section-head" data-reveal="head">
+    <h2 data-i18n="playerHeading">{copy.playerHeading}</h2>
+    <p data-i18n="playerSub">{copy.playerSub}</p>
+  </div>
+
+  <!-- Android Flagship Interactive Phone + Companion Control Deck (2-col from tablet 768px+) -->
+  <div
+    class="grid grid-cols-1 md:grid-cols-[minmax(0,312px)_minmax(0,1fr)] lg:grid-cols-[minmax(0,410px)_minmax(0,1fr)] gap-7 md:gap-7 lg:gap-12 items-center"
+    data-reveal
+    style="--mc-delay: 80ms;"
+  >
+    <!-- LEFT: REALISTIC VERTICAL ANDROID PHONE RUNNING LIVE MUSICA -->
+    <div class="relative w-full max-w-[312px] min-[400px]:max-w-[344px] sm:max-w-[364px] md:max-w-[312px] lg:max-w-[364px] mx-auto">
+      <div
+        id="mc-demo-aura"
+        class="absolute -inset-4 sm:-inset-6 rounded-[3.6rem] blur-3xl opacity-38 pointer-events-none transition-[background] duration-[320ms]"
+        style={`background: radial-gradient(circle at 35% 24%, ${initialTrack.meshColors[0]}, transparent 60%), radial-gradient(circle at 75% 76%, ${initialTrack.meshColors[1]}, transparent 62%);`}
+        aria-hidden="true"
+      >
+      </div>
+
+      <div class="mc-android-bezel relative">
+        <div class="mc-android-screen h-[600px] min-[400px]:h-[640px] sm:h-[690px] md:h-[626px] lg:h-[696px] flex flex-col justify-between text-white select-none">
+          <!-- Dynamic Full-Bleed Backdrop Layer inside Phone -->
+          <div id="mc-phone-bg-art" class="absolute inset-0 z-0 transition-[opacity,filter] duration-[280ms]">
+            <img
+              id="mc-phone-art-img"
+              src={initialTrack.coverUrl}
+              alt=""
+              class="w-full h-[60%] object-cover block"
+            />
+            <div
+              id="mc-phone-art-fade"
+              class="absolute inset-0"
+              style={`background: linear-gradient(180deg, rgba(6,6,10,0.22) 0%, rgba(12,6,10,0.38) 38%, ${initialTrack.meshColors[2]} 62%, #07070b 100%);`}
+            >
+            </div>
+          </div>
+
+          <div
+            id="mc-phone-bg-solid"
+            class="absolute inset-0 z-0 opacity-0 pointer-events-none transition-[opacity] duration-[240ms]"
+            style="background: #000000;"
+            aria-hidden="true"
+          >
+          </div>
+
+          <!-- Authentic Android Status Bar with Punch-Hole Camera -->
+          <div class="relative z-20 px-6 pt-3 pb-1.5 flex items-center justify-between text-[11px] mc-nums font-bold text-white/95">
+            <span>20.37</span>
+            <span class="mc-android-camera" aria-hidden="true"></span>
+            <span class="inline-flex items-center gap-1.5">
+              <span>5G</span>
+              <span>100%</span>
+            </span>
+          </div>
+
+          <!-- ======================================================== -->
+          <!-- SCREEN 1: NOW PLAYING -->
+          <!-- ======================================================== -->
+          <div id="mc-phone-now-playing" class="relative z-10 flex-1 flex flex-col justify-between px-6 pt-1 pb-2">
+            <div class="flex flex-col items-center gap-1.5">
+              <button
+                type="button"
+                data-ws-view="home"
+                aria-label="Minimize Now Playing to Home"
+                class="w-11 h-3 inline-flex items-center justify-center bg-transparent border-0 p-0 cursor-pointer"
+              >
+                <span class="w-9 h-1 rounded-full bg-white/45" aria-hidden="true"></span>
+              </button>
+              <span id="mc-np-source" class="text-xs font-semibold text-white/85">
+                Playing from {initialTrack.album}
+              </span>
+            </div>
+
+            <div class="mt-auto space-y-3.5">
+              <div class="flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <div id="mc-np-title" class="text-[1.28rem] font-extrabold text-white tracking-[-0.02em] leading-tight truncate">
+                    {initialTrack.title}
+                  </div>
+                  <div id="mc-np-artist" class="text-sm text-white/75 truncate mt-0.5">
+                    {initialTrack.artist}
+                  </div>
+                </div>
+                <button
+                  id="mc-np-like"
+                  type="button"
+                  aria-label="Like track"
+                  aria-pressed="true"
+                  class="w-9 h-9 rounded-full inline-flex items-center justify-center bg-white/14 border border-white/15 text-[var(--mc-accent)] cursor-pointer shrink-0 backdrop-blur-md"
+                >
+                  <svg width="16" height="16" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M12 20.5S3.5 15.2 3.5 9.2A4.7 4.7 0 0 1 12 6.6a4.7 4.7 0 0 1 8.5 2.6c0 6-8.5 11.3-8.5 11.3Z" />
+                  </svg>
+                </button>
+              </div>
+
+              <!-- Live 1-line Word-Synced Lyric Preview Strip -->
+              <button
+                type="button"
+                data-ws-view="lyrics"
+                class="w-full text-left bg-transparent border-0 p-0 cursor-pointer"
+                title="Open Synced Lyrics"
+              >
+                <div id="mc-np-lyric-strip" class="text-sm font-bold text-white leading-snug min-h-[2.4rem]">
+                  <span>{initialTrack.lyrics[0].words.slice(0, 2).join(' ')}</span>{' '}
+                  <span class="opacity-45">{initialTrack.lyrics[0].words.slice(2).join(' ')}</span>
+                </div>
+              </button>
+
+              <!-- Scrubber Bar (synchronized 16-second interactive lyric loop: 0:00 to 0:16) -->
+              <div>
+                <input
+                  id="mc-seek"
+                  type="range"
+                  min="0"
+                  max="16"
+                  step="0.25"
+                  value="2.5"
+                  aria-label="Preview progress"
+                  class="w-full mc-range h-1.5"
+                />
+                <div class="flex items-center justify-between text-[11px] mc-mono text-white/70 mt-1">
+                  <span id="mc-time-cur">0:02</span>
+                  <span id="mc-np-quality">{initialTrack.qualityLabel}</span>
+                  <span id="mc-time-dur">0:16</span>
+                </div>
+              </div>
+
+              <!-- Transport Controls -->
+              <div class="flex items-center justify-center gap-7 py-1">
+                <button
+                  id="mc-prev-btn"
+                  type="button"
+                  aria-label="Previous track"
+                  class="w-11 h-11 rounded-full inline-flex items-center justify-center bg-transparent border-0 text-white/90 hover:text-white cursor-pointer"
+                >
+                  <svg width="24" height="24" aria-hidden="true"><use href="#i-prev" /></svg>
+                </button>
+                <button
+                  id="mc-play-btn"
+                  type="button"
+                  aria-label="Pause preview"
+                  data-playing="true"
+                  class="mc-play-morph !w-[56px] !h-[56px]"
+                >
+                  <svg id="mc-icon-pause" width="22" height="22" aria-hidden="true"><use href="#i-pause" /></svg>
+                  <svg id="mc-icon-play" width="22" height="22" class="hidden" aria-hidden="true"><use href="#i-play" /></svg>
+                </button>
+                <button
+                  id="mc-next-btn"
+                  type="button"
+                  aria-label="Next track"
+                  class="w-11 h-11 rounded-full inline-flex items-center justify-center bg-transparent border-0 text-white/90 hover:text-white cursor-pointer"
+                >
+                  <svg width="24" height="24" aria-hidden="true"><use href="#i-next" /></svg>
+                </button>
+              </div>
+
+              <!-- Bottom Player Action Row (Lyrics / Audio & DSP / Home) -->
+              <div class="flex items-center justify-between pt-2 pb-1 text-white/80">
+                <button
+                  type="button"
+                  data-ws-view="lyrics"
+                  class="inline-flex flex-col items-center gap-1 bg-transparent border-0 text-white/80 hover:text-white cursor-pointer text-[11px] font-semibold"
+                >
+                  <svg width="20" height="20" aria-hidden="true"><use href="#i-lyrics" /></svg>
+                  <span data-lang-en="Lyrics" data-lang-id="Lirik">Lyrics</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-ws-view="eq"
+                  class="inline-flex flex-col items-center gap-1 bg-transparent border-0 text-white/80 hover:text-white cursor-pointer text-[11px] font-semibold"
+                >
+                  <svg width="20" height="20" aria-hidden="true"><use href="#i-volume" /></svg>
+                  <span data-lang-en="This phone" data-lang-id="Ponsel ini">This phone</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-ws-view="home"
+                  class="inline-flex flex-col items-center gap-1 bg-transparent border-0 text-white/80 hover:text-white cursor-pointer text-[11px] font-semibold"
+                >
+                  <svg width="20" height="20" aria-hidden="true"><use href="#i-home" /></svg>
+                  <span data-lang-en="Home" data-lang-id="Beranda">Home</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- ======================================================== -->
+          <!-- SCREEN 2: FULLSCREEN SYNCED LYRICS -->
+          <!-- ======================================================== -->
+          <div id="mc-phone-lyrics" class="hidden relative z-10 flex-1 flex-col justify-between px-5 pt-1 pb-2">
+            <div class="flex items-center gap-3">
+              <img
+                id="mc-lyr-cover"
+                src={initialTrack.coverUrl}
+                alt=""
+                width="44"
+                height="44"
+                class="w-11 h-11 rounded-xl object-cover border border-white/15 shrink-0"
+              />
+              <div class="min-w-0 flex-1">
+                <div id="mc-lyr-title" class="text-sm font-extrabold text-white truncate">{initialTrack.title}</div>
+                <div id="mc-lyr-artist" class="text-xs text-white/70 truncate">{initialTrack.artist}</div>
+              </div>
+              <button
+                type="button"
+                data-ws-view="now-playing"
+                class="px-2.5 py-1 rounded-full bg-white/12 border border-white/15 text-[11px] font-bold text-white cursor-pointer"
+                data-lang-en="Cover"
+                data-lang-id="Sampul"
+              >
+                Cover
+              </button>
+            </div>
+
+            <!-- Word-Synced Lyrics Stage with Progressive Depth Blur -->
+            <div id="mc-ws-lyrics-list" class="space-y-4 my-auto py-3">
+              {initialTrack.lyrics.map((line, idx) => (
+                <button
+                  type="button"
+                  data-lyric-idx={idx}
+                  data-state={idx === 0 ? 'active' : idx === 1 ? 'upcoming' : 'far'}
+                  class="mc-lyric-line block w-full text-left bg-transparent border-0 p-0 text-white cursor-pointer"
+                >
+                  <span class="block text-[1.15rem] font-extrabold leading-snug tracking-[-0.02em]" data-lyric-words>
+                    {line.words.join(' ')}
+                  </span>
+                  <span class="block text-xs text-white/80 mt-0.5" data-lyric-romaji>
+                    {line.romanized}
+                  </span>
+                  <span class="block text-xs font-semibold mt-0.5" style="color: color-mix(in oklab, var(--mc-accent) 75%, white);" data-lyric-trans>
+                    {line.translationEn}
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <div class="space-y-2.5">
+              <div class="flex items-center justify-between text-[11px] mc-mono text-white/75">
+                <span id="mc-lyr-provider" class="underline underline-offset-2">{initialTrack.provider}</span>
+                <span>60 fps</span>
+              </div>
+
+              <div class="flex items-center justify-between pt-1 pb-1 text-white/80">
+                <button
+                  type="button"
+                  data-ws-view="now-playing"
+                  class="inline-flex flex-col items-center gap-1 bg-transparent border-0 text-[var(--mc-accent)] cursor-pointer text-[11px] font-bold"
+                >
+                  <svg width="20" height="20" aria-hidden="true"><use href="#i-lyrics" /></svg>
+                  <span data-lang-en="Lyrics" data-lang-id="Lirik">Lyrics</span>
+                </button>
+                <button
+                  id="mc-lyr-play-btn"
+                  type="button"
+                  aria-label="Pause preview"
+                  class="w-11 h-11 rounded-full inline-flex items-center justify-center bg-white/15 border border-white/20 text-white cursor-pointer"
+                >
+                  <svg id="mc-lyr-icon-pause" width="18" height="18" aria-hidden="true"><use href="#i-pause" /></svg>
+                  <svg id="mc-lyr-icon-play" width="18" height="18" class="hidden" aria-hidden="true"><use href="#i-play" /></svg>
+                </button>
+                <button
+                  type="button"
+                  data-ws-view="eq"
+                  class="inline-flex flex-col items-center gap-1 bg-transparent border-0 text-white/75 hover:text-white cursor-pointer text-[11px] font-semibold"
+                >
+                  <svg width="20" height="20" aria-hidden="true"><use href="#i-eq" /></svg>
+                  <span>DSP EQ</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- ======================================================== -->
+          <!-- SCREEN 3: IN-APP 7-BAND DSP EQUALIZER -->
+          <!-- ======================================================== -->
+          <div id="mc-phone-eq" class="hidden relative z-10 flex-1 flex-col justify-between px-4 pt-1 pb-2 bg-black">
+            <div class="space-y-2.5">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    data-ws-view="home"
+                    aria-label="Back to Home"
+                    class="w-8 h-8 rounded-full inline-flex items-center justify-center bg-white/10 border border-white/12 text-white cursor-pointer text-sm"
+                  >
+                    ←
+                  </button>
+                  <span class="text-lg font-extrabold text-white tracking-[-0.02em]">Equalizer</span>
+                </div>
+                <button
+                  id="mc-eq-reset"
+                  type="button"
+                  class="bg-transparent border-0 p-0 text-xs font-bold text-[#ff8a9b] cursor-pointer"
+                  data-lang-en="Reset"
+                  data-lang-id="Atur ulang"
+                >
+                  Reset
+                </button>
+              </div>
+
+              <!-- Dynamic / Manual Segmented Pill -->
+              <div class="mc-seg w-full grid grid-cols-2" role="group" aria-label="Equalizer mode">
+                <button type="button" class="mc-seg-btn" data-eq-mode="manual" aria-pressed="true" data-lang-en="Manual" data-lang-id="Manual">Manual</button>
+                <button type="button" class="mc-seg-btn" data-eq-mode="dynamic" aria-pressed="false" data-lang-en="Dynamic" data-lang-id="Dinamis">Dynamic</button>
+              </div>
+
+              <!-- Preset Row -->
+              <div class="rounded-2xl px-3.5 py-2 bg-[#141418] border border-white/10 flex items-center justify-between">
+                <span class="text-xs font-semibold text-white/80">Preset</span>
+                <select
+                  id="mc-eq-preset"
+                  aria-label="Equalizer preset"
+                  class="bg-transparent text-white text-xs font-bold border-0 cursor-pointer text-right"
+                >
+                  {EQ_PRESETS.map((preset) => (
+                    <option value={preset.id} class="bg-[#141418] text-white" data-lang-en={preset.nameEn} data-lang-id={preset.nameId}>
+                      {preset.nameEn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <!-- Live SVG Frequency Response Graph inside Android Card -->
+              <div class="rounded-2xl p-3 bg-[#111116] border border-white/10 space-y-2">
+                <svg viewBox="0 0 560 176" class="w-full h-auto max-h-[82px] block" role="img" aria-label="7-band DSP frequency curve">
+                  <defs>
+                    <linearGradient id="mc-eq-grad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="var(--mc-accent)" stop-opacity="0.38" />
+                      <stop offset="100%" stop-color="var(--mc-accent)" stop-opacity="0" />
+                    </linearGradient>
+                  </defs>
+                  <line x1="28" y1="88" x2="532" y2="88" stroke="rgba(255,255,255,0.2)" stroke-dasharray="4 4" stroke-width="1" />
+                  <path id="mc-eq-area" d={initialCurve.areaPath} fill="url(#mc-eq-grad)" />
+                  <path id="mc-eq-line" d={initialCurve.linePath} fill="none" stroke="var(--mc-accent)" stroke-width="3.5" stroke-linecap="round" />
+                  <g id="mc-eq-dots">
+                    {initialCurve.points.map((pt, i) => (
+                      <circle data-eq-dot={i} cx={pt.x} cy={pt.y} r="5.5" fill="#ffffff" stroke="var(--mc-accent)" stroke-width="2.5" />
+                    ))}
+                  </g>
+                </svg>
+
+                <!-- 7 Vertical Sliders (60 Hz to 14k Hz, -12 to +12 dB) -->
+                <div id="mc-eq-manual-pane" class="grid grid-cols-7 gap-0.5 text-center items-center">
+                  {EQ_BANDS.map((band, idx) => {
+                    const val = initialPreset.gains[idx];
+                    return (
+                      <div class="flex flex-col items-center gap-1">
+                        <output id={`mc-eq-val-${idx}`} for={`mc-eq-band-${idx}`} class="text-[10.5px] mc-mono font-bold text-white">
+                          {val > 0 ? `+${val}` : `${val}`}
+                        </output>
+                        <input
+                          id={`mc-eq-band-${idx}`}
+                          data-eq-band={idx}
+                          type="range"
+                          min="-12"
+                          max="12"
+                          step="0.5"
+                          value={val}
+                          aria-label={`${band.freqHz} Hz band gain in dB`}
+                          class="mc-eq-phone-slider mc-range"
+                        />
+                        <label for={`mc-eq-band-${idx}`} class="text-[10px] mc-mono text-white/65">
+                          {band.label}
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <!-- Dynamic Mode Sliders -->
+                <div id="mc-eq-dynamic-pane" class="hidden space-y-3 py-3">
+                  <div>
+                    <div class="flex justify-between text-xs font-semibold mb-1.5">
+                      <span data-lang-en="Warm / Bright" data-lang-id="Hangat / Cerah">Warm / Bright</span>
+                      <output id="mc-dyn-tone-val" class="mc-mono text-white/75">0 dB</output>
+                    </div>
+                    <input id="mc-dyn-tone" type="range" min="-6" max="6" step="0.5" value="0" class="w-full mc-range" />
+                  </div>
+                  <div>
+                    <div class="flex justify-between text-xs font-semibold mb-1.5">
+                      <span data-lang-en="Mid Contour" data-lang-id="Kontur Mid">Mid Contour</span>
+                      <output id="mc-dyn-mid-val" class="mc-mono text-white/75">+1.5 dB</output>
+                    </div>
+                    <input id="mc-dyn-mid" type="range" min="-6" max="6" step="0.5" value="1.5" class="w-full mc-range" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Floating Liquid Glass MiniPlayer with live synced play/pause state -->
+            <div class="space-y-2 pt-2">
+              <div class="w-full rounded-full px-3 py-2 mc-glass-panel flex items-center gap-2.5">
+                <button
+                  type="button"
+                  data-ws-view="now-playing"
+                  class="flex items-center gap-2.5 min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
+                >
+                  <img data-mini-cover src={initialTrack.coverUrl} alt="" width="34" height="34" class="w-8 h-8 rounded-lg object-cover shrink-0" />
+                  <div class="min-w-0 flex-1">
+                    <div data-mini-title class="text-xs font-bold text-white truncate">{initialTrack.title}</div>
+                    <div data-mini-artist class="text-[11px] text-white/65 truncate">{initialTrack.artist}</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  data-mini-play
+                  aria-label="Pause preview"
+                  class="w-7 h-7 rounded-full inline-flex items-center justify-center bg-transparent border-0 text-white hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  <svg data-mini-icon-pause width="15" height="15" aria-hidden="true"><use href="#i-pause" /></svg>
+                  <svg data-mini-icon-play width="15" height="15" class="hidden" aria-hidden="true"><use href="#i-play" /></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- ======================================================== -->
+          <!-- SCREEN 4: HOME & AUTHENTIC 5-TAB LIQUID GLASS NAV -->
+          <!-- ======================================================== -->
+          <div id="mc-phone-home" class="hidden relative z-10 flex-1 flex-col justify-between px-4 pt-1 pb-2 bg-black">
+            <div class="space-y-4 overflow-hidden">
+              <!-- Musica Top Bar with Kinetic Wave + Interactive Action Pill -->
+              <div class="flex items-center justify-between">
+                <img src={iconUrl} alt="" width="30" height="30" class="w-7 h-7 rounded-lg block" />
+                <div class="rounded-full px-2.5 py-1 mc-glass-panel inline-flex items-center gap-1.5 text-white/85">
+                  <button
+                    type="button"
+                    data-ws-view="eq"
+                    aria-label="Open Equalizer"
+                    class="w-7 h-7 rounded-full inline-flex items-center justify-center bg-transparent border-0 text-white/85 hover:text-white hover:bg-white/10 cursor-pointer"
+                  >
+                    <svg width="15" height="15" aria-hidden="true"><use href="#i-eq" /></svg>
+                  </button>
+                  <button
+                    type="button"
+                    data-ws-view="lyrics"
+                    aria-label="Open Synced Lyrics"
+                    class="w-7 h-7 rounded-full inline-flex items-center justify-center bg-transparent border-0 text-white/85 hover:text-white hover:bg-white/10 cursor-pointer"
+                  >
+                    <svg width="15" height="15" aria-hidden="true"><use href="#i-lyrics" /></svg>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div
+                  class="text-lg font-extrabold text-white tracking-[-0.02em] mb-2.5"
+                  data-lang-en="Top Picks for You"
+                  data-lang-id="Pilihan Utama Untukmu"
+                >
+                  Top Picks for You
+                </div>
+                <div class="grid grid-cols-2 gap-2.5">
+                  {tracksWithUrls.slice(0, 2).map((track, idx) => (
+                    <button
+                      type="button"
+                      data-home-play={idx}
+                      class="relative rounded-2xl overflow-hidden aspect-[4/5] text-left border border-white/12 p-0 bg-transparent cursor-pointer"
+                    >
+                      <img src={track.coverUrl} alt={track.coverAlt} class="w-full h-full object-cover block" />
+                      <div class="absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-transparent p-3 flex flex-col justify-end">
+                        <span class="text-[10px] text-white/75" data-lang-en="Made for You" data-lang-id="Dibuat Untukmu">Made for You</span>
+                        <span class="text-xs font-extrabold text-white leading-tight mt-0.5">{track.title}</span>
+                        <span class="text-[10px] text-white/70 truncate">{track.artist}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div
+                  class="text-base font-extrabold text-white tracking-[-0.02em] mb-2"
+                  data-lang-en="Recently Played"
+                  data-lang-id="Baru Diputar"
+                >
+                  Recently Played
+                </div>
+                <div class="space-y-1.5">
+                  {tracksWithUrls.map((track, idx) => (
+                    <button
+                      type="button"
+                      data-home-play={idx}
+                      class="w-full p-1.5 rounded-xl flex items-center gap-2.5 text-left bg-transparent hover:bg-white/10 border-0 cursor-pointer"
+                    >
+                      <img src={track.coverUrl} alt="" width="38" height="38" class="w-9 h-9 rounded-lg object-cover shrink-0" />
+                      <div class="min-w-0 flex-1">
+                        <div class="text-xs font-bold text-white truncate">{track.title}</div>
+                        <div class="text-[11px] text-white/65 truncate">{track.artist}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <!-- Floating Liquid Glass MiniPlayer + Authentic 5-Tab Musica Nav -->
+            <div class="space-y-2 pt-2">
+              <div class="w-full rounded-full px-3 py-2 mc-glass-panel flex items-center gap-2.5">
+                <button
+                  type="button"
+                  data-ws-view="now-playing"
+                  class="flex items-center gap-2.5 min-w-0 flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
+                >
+                  <img data-mini-cover src={initialTrack.coverUrl} alt="" width="34" height="34" class="w-8 h-8 rounded-lg object-cover shrink-0" />
+                  <div class="min-w-0 flex-1">
+                    <div data-mini-title class="text-xs font-bold text-white truncate">{initialTrack.title}</div>
+                    <div data-mini-artist class="text-[11px] text-white/65 truncate">{initialTrack.artist}</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  data-mini-play
+                  aria-label="Pause preview"
+                  class="w-7 h-7 rounded-full inline-flex items-center justify-center bg-transparent border-0 text-white hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  <svg data-mini-icon-pause width="15" height="15" aria-hidden="true"><use href="#i-pause" /></svg>
+                  <svg data-mini-icon-play width="15" height="15" class="hidden" aria-hidden="true"><use href="#i-play" /></svg>
+                </button>
+              </div>
+
+              <div class="rounded-full px-2 py-1.5 mc-glass-panel grid grid-cols-5 items-center text-center text-[10px] font-semibold text-white/65" aria-label="Musica app navigation preview">
+                <span class="px-1.5 py-0.5 rounded-full bg-white/15 text-white" data-lang-en="Home" data-lang-id="Beranda">Home</span>
+                <span data-lang-en="Explore" data-lang-id="Jelajah">Explore</span>
+                <span data-lang-en="Mixes" data-lang-id="Mix">Mixes</span>
+                <span data-lang-en="Library" data-lang-id="Pustaka">Library</span>
+                <span data-lang-en="Search" data-lang-id="Cari">Search</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Android Bottom Navigation Gesture Handle -->
+          <div class="relative z-20 py-2 flex justify-center">
+            <span class="mc-android-gesture" aria-hidden="true"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- RIGHT: INTERACTIVE COMPANION DECK (Drives the live Android phone) -->
+    <div class="space-y-4 sm:space-y-5">
+      <!-- Android Screen Switcher -->
+      <div class="mc-card mc-spotlight-card p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-sm font-extrabold text-white" data-lang-en="Switch Android screen" data-lang-id="Ganti layar Android">
+            Switch Android screen
+          </span>
+          <span class="text-xs mc-mono text-[var(--mc-text-muted)]">Media3 · 90 Hz</span>
+        </div>
+
+        <div class="grid grid-cols-2 sm:flex sm:flex-wrap gap-2" role="group" aria-label="Android app screen">
+          <button type="button" class="mc-chip justify-center" data-ws-view-chip="now-playing" aria-pressed="true" data-lang-en="Now Playing" data-lang-id="Sedang Diputar">Now Playing</button>
+          <button type="button" class="mc-chip justify-center" data-ws-view-chip="lyrics" aria-pressed="false" data-lang-en="Synced Lyrics" data-lang-id="Lirik Sinkron">Synced Lyrics</button>
+          <button type="button" class="mc-chip justify-center" data-ws-view-chip="eq" aria-pressed="false" data-lang-en="7-Band DSP EQ" data-lang-id="EQ DSP 7-Band">7-Band DSP EQ</button>
+          <button type="button" class="mc-chip justify-center" data-ws-view-chip="home" aria-pressed="false" data-lang-en="Home & Glass" data-lang-id="Beranda & Kaca">Home &amp; Glass</button>
+        </div>
+      </div>
+
+      <!-- Sample Tracks -->
+      <div class="mc-card mc-spotlight-card p-4 sm:p-5 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+          <span class="text-sm font-extrabold text-white" data-lang-en="Play sample tracks" data-lang-id="Putar lagu contoh">
+            Play sample tracks
+          </span>
+          <span class="text-xs mc-mono text-[var(--mc-text-muted)]" data-lang-en="16s synced loop preview" data-lang-id="Pratinjau lirik 16 detik">
+            16s synced loop preview
+          </span>
+        </div>
+
+        <div class="space-y-1.5" role="radiogroup" aria-label="Sample tracks">
+          {tracksWithUrls.map((track, idx) => (
+            <button
+              type="button"
+              role="radio"
+              aria-checked={idx === 0 ? 'true' : 'false'}
+              data-track-pick={idx}
+              class={`w-full p-2.5 rounded-xl flex items-center gap-3 text-left border cursor-pointer transition-[background-color,border-color] duration-[170ms] ${
+                idx === 0
+                  ? 'bg-white/10 border-white/15 text-white'
+                  : 'bg-transparent border-transparent text-[var(--mc-text-muted)] hover:bg-white/[0.05] hover:text-white'
+              }`}
+            >
+              <img
+                src={track.coverUrl}
+                alt={track.coverAlt}
+                width="44"
+                height="44"
+                class="w-11 h-11 rounded-xl object-cover shrink-0 border border-white/10"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="text-sm font-bold text-white truncate">{track.title}</div>
+                <div class="text-xs text-[var(--mc-text-muted)] truncate">
+                  {track.artist} · {track.qualityLabel}
+                </div>
+              </div>
+              <span class="text-xs mc-mono text-[var(--mc-text-muted)] hidden sm:inline">
+                {formatClock(track.durationSec)}
+              </span>
+              <span
+                data-track-bars
+                data-playing={idx === 0 ? 'true' : 'false'}
+                class={`mc-playing-bars shrink-0 transition-[opacity] duration-[170ms] ${
+                  idx === 0 ? 'opacity-100' : 'opacity-0'
+                }`}
+                aria-hidden="true"
+              >
+                <span></span>
+                <span></span>
+                <span></span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <!-- Synced Lyrics & Live DSP Web Audio Deck -->
+      <div class="mc-card mc-spotlight-card p-4 sm:p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              id="mc-btn-romaji"
+              type="button"
+              aria-pressed="true"
+              class="px-3.5 py-1.5 rounded-full text-xs font-bold border-0 cursor-pointer bg-[var(--mc-accent)] text-[var(--mc-accent-ink)] transition-[background-color,color] duration-[170ms]"
+            >
+              Romaji
+            </button>
+            <button
+              id="mc-btn-translate"
+              type="button"
+              aria-pressed="true"
+              class="px-3.5 py-1.5 rounded-full text-xs font-bold border-0 cursor-pointer bg-[var(--mc-accent)] text-[var(--mc-accent-ink)] transition-[background-color,color] duration-[170ms]"
+              data-lang-en="Translate"
+              data-lang-id="Terjemahan"
+            >
+              Translate
+            </button>
+            <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#090a0e] border border-white/12 text-xs mc-mono text-white/80">
+              <button id="mc-offset-minus" type="button" class="px-1.5 bg-transparent border-0 text-white/80 hover:text-white cursor-pointer">-0.1s</button>
+              <span id="mc-offset-val" class="px-1 text-white font-bold">0.0s</span>
+              <button id="mc-offset-plus" type="button" class="px-1.5 bg-transparent border-0 text-white/80 hover:text-white cursor-pointer">+0.1s</button>
+            </div>
+          </div>
+
+          <label class="inline-flex items-center gap-2 text-xs mc-mono text-white/80 cursor-pointer">
+            <input id="mc-eq-limiter" type="checkbox" checked class="accent-[var(--mc-accent)] w-4 h-4" />
+            <span>Auto-Limiter (<strong id="mc-eq-headroom" class="text-white">-{initialReduction.toFixed(1)} dB</strong>)</span>
+          </label>
+        </div>
+
+        <div class="pt-3.5 border-t border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <button id="mc-eq-audio-btn" type="button" class="mc-btn-primary w-full lg:w-auto whitespace-nowrap !min-h-[2.6rem] !px-4 !text-sm">
+            <svg width="16" height="16" aria-hidden="true"><use href="#i-volume" /></svg>
+            <span id="mc-eq-audio-label" data-lang-en="Listen to live DSP EQ" data-lang-id="Dengar EQ DSP langsung">
+              Listen to live DSP EQ
+            </span>
+          </button>
+
+          <span class="text-xs mc-mono text-[var(--mc-text-muted)] text-center lg:text-right">
+            7-Band BiquadFilter · Web Audio
+          </span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script id="mc-tracks-json" type="application/json" set:html={JSON.stringify(tracksWithUrls)} />
+</section>
+
+<script>
+  import { EQ_BANDS, EQ_PRESETS, buildEqCurvePaths, computeDynamicGains, estimateLimiterReduction } from '../lib/equalizer';
+  import { formatClock, type DemoTrack } from '../lib/tracks';
+  import type { Lang } from '../lib/i18n';
+
+  interface HydratedTrack extends DemoTrack {
+    coverUrl: string;
+  }
+
+  const jsonEl = document.getElementById('mc-tracks-json');
+  const tracks: HydratedTrack[] = jsonEl?.textContent ? JSON.parse(jsonEl.textContent) : [];
+
+  if (tracks.length > 0) {
+    let trackIdx = 0;
+    let currentTime = 2.5;
+    let offsetSec = 0;
+    let isPlaying = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let showRomaji = true;
+    let showTranslate = true;
+    let activeView: 'now-playing' | 'lyrics' | 'eq' | 'home' = 'now-playing';
+    let lang: Lang = 'en';
+
+    // Equalizer state
+    let eqMode: 'manual' | 'dynamic' = 'manual';
+    let gains: number[] = [...EQ_PRESETS[0].gains];
+    let limiterOn = true;
+    let dynTone = 0;
+    let dynMid = 1.5;
+    let morphRaf: number | null = null;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    // Web Audio API DSP preview
+    let audioCtx: AudioContext | null = null;
+    let filterNodes: BiquadFilterNode[] = [];
+    let masterGain: GainNode | null = null;
+    let chordTimer: number | null = null;
+    let audioActive = false;
+
+    const aura = document.getElementById('mc-demo-aura');
+    const bgArt = document.getElementById('mc-phone-bg-art');
+    const bgArtImg = document.getElementById('mc-phone-art-img') as HTMLImageElement | null;
+    const bgArtFade = document.getElementById('mc-phone-art-fade');
+    const bgSolid = document.getElementById('mc-phone-bg-solid');
+
+    const npSource = document.getElementById('mc-np-source');
+    const npTitle = document.getElementById('mc-np-title');
+    const npArtist = document.getElementById('mc-np-artist');
+    const npQuality = document.getElementById('mc-np-quality');
+    const npLyricStrip = document.getElementById('mc-np-lyric-strip');
+
+    const lyrCover = document.getElementById('mc-lyr-cover') as HTMLImageElement | null;
+    const lyrTitle = document.getElementById('mc-lyr-title');
+    const lyrArtist = document.getElementById('mc-lyr-artist');
+    const lyrProvider = document.getElementById('mc-lyr-provider');
+    const lyricsList = document.getElementById('mc-ws-lyrics-list');
+
+    const timeCur = document.getElementById('mc-time-cur');
+    const timeDur = document.getElementById('mc-time-dur');
+    const seek = document.getElementById('mc-seek') as HTMLInputElement | null;
+    const playBtn = document.getElementById('mc-play-btn');
+    const lyrPlayBtn = document.getElementById('mc-lyr-play-btn');
+    const iconPause = document.getElementById('mc-icon-pause');
+    const iconPlay = document.getElementById('mc-icon-play');
+    const lyrIconPause = document.getElementById('mc-lyr-icon-pause');
+    const lyrIconPlay = document.getElementById('mc-lyr-icon-play');
+    const offsetVal = document.getElementById('mc-offset-val');
+
+    const viewEls = {
+      'now-playing': document.getElementById('mc-phone-now-playing'),
+      lyrics: document.getElementById('mc-phone-lyrics'),
+      eq: document.getElementById('mc-phone-eq'),
+      home: document.getElementById('mc-phone-home'),
+    };
+
+    function switchView(next: 'now-playing' | 'lyrics' | 'eq' | 'home') {
+      activeView = next;
+      (['now-playing', 'lyrics', 'eq', 'home'] as const).forEach((key) => {
+        const el = viewEls[key];
+        if (!el) return;
+        const show = key === next;
+        el.classList.toggle('hidden', !show);
+        el.classList.toggle('flex', show);
+      });
+
+      document.querySelectorAll<HTMLButtonElement>('[data-ws-view-chip]').forEach((btn) => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.wsViewChip === next));
+      });
+
+      if (bgArt && bgSolid) {
+        if (next === 'now-playing') {
+          bgArt.style.opacity = '1';
+          bgArt.style.filter = 'none';
+          bgArt.style.transform = 'none';
+          bgSolid.style.opacity = '0';
+        } else if (next === 'lyrics') {
+          bgArt.style.opacity = '0.78';
+          bgArt.style.filter = 'blur(26px) saturate(140%)';
+          bgArt.style.transform = 'scale(1.12)';
+          bgSolid.style.opacity = '0';
+        } else {
+          bgArt.style.opacity = '0';
+          bgArt.style.filter = 'none';
+          bgArt.style.transform = 'none';
+          bgSolid.style.opacity = '1';
+        }
+      }
+    }
+
+    function updateAudioBtnLabel() {
+      if (!eqAudioLabel) return;
+      eqAudioLabel.textContent = audioActive
+        ? lang === 'id'
+          ? 'Hentikan suara'
+          : 'Stop audio preview'
+        : lang === 'id'
+          ? 'Dengar EQ DSP langsung'
+          : 'Listen to live DSP EQ';
+    }
+
+    function renderTrack() {
+      const track = tracks[trackIdx];
+      if (!track) return;
+
+      if (bgArtImg) bgArtImg.src = track.coverUrl;
+      if (bgArtFade) {
+        bgArtFade.style.background = `linear-gradient(180deg, rgba(6,6,10,0.22) 0%, rgba(12,6,10,0.38) 38%, ${track.meshColors[2]} 62%, #07070b 100%)`;
+      }
+      if (aura) {
+        aura.style.background = `radial-gradient(circle at 35% 24%, ${track.meshColors[0]}, transparent 60%), radial-gradient(circle at 75% 76%, ${track.meshColors[1]}, transparent 62%)`;
+      }
+
+      if (npSource) {
+        npSource.textContent =
+          lang === 'id' ? `Memutar dari ${track.album}` : `Playing from ${track.album}`;
+      }
+      if (npTitle) npTitle.textContent = track.title;
+      if (npArtist) npArtist.textContent = track.artist;
+      if (npQuality) npQuality.textContent = track.qualityLabel;
+      if (timeDur) timeDur.textContent = formatClock(16);
+
+      if (lyrCover) lyrCover.src = track.coverUrl;
+      if (lyrTitle) lyrTitle.textContent = track.title;
+      if (lyrArtist) lyrArtist.textContent = track.artist;
+      if (lyrProvider) lyrProvider.textContent = track.provider;
+
+      document.querySelectorAll<HTMLImageElement>('[data-mini-cover]').forEach((img) => {
+        img.src = track.coverUrl;
+      });
+      document.querySelectorAll<HTMLElement>('[data-mini-title]').forEach((el) => {
+        el.textContent = track.title;
+      });
+      document.querySelectorAll<HTMLElement>('[data-mini-artist]').forEach((el) => {
+        el.textContent = track.artist;
+      });
+
+      document.querySelectorAll<HTMLButtonElement>('[data-track-pick]').forEach((btn) => {
+        const active = Number(btn.dataset.trackPick) === trackIdx;
+        btn.setAttribute('aria-checked', String(active));
+        btn.classList.toggle('bg-white/10', active);
+        btn.classList.toggle('border-white/15', active);
+        btn.classList.toggle('text-white', active);
+        btn.classList.toggle('bg-transparent', !active);
+        btn.classList.toggle('border-transparent', !active);
+        const bars = btn.querySelector<HTMLElement>('[data-track-bars]');
+        if (bars) {
+          bars.classList.toggle('opacity-100', active);
+          bars.classList.toggle('opacity-0', !active);
+          bars.dataset.playing = String(active && isPlaying);
+        }
+      });
+
+      renderLyrics();
+    }
+
+    function renderLyrics() {
+      const track = tracks[trackIdx];
+      if (!track) return;
+      const loop = 16;
+      const t = (((currentTime + offsetSec) % loop) + loop) % loop;
+      const lineIdx = Math.min(track.lyrics.length - 1, Math.floor(t / 4));
+      const progress = (t - lineIdx * 4) / 4;
+      const activeLine = track.lyrics[lineIdx];
+      const lit = Math.max(1, Math.ceil(progress * activeLine.words.length));
+
+      if (seek) seek.value = t.toFixed(2);
+      if (timeCur) timeCur.textContent = formatClock(Math.floor(t));
+
+      if (npLyricStrip) {
+        npLyricStrip.replaceChildren();
+        const s1 = document.createElement('span');
+        s1.textContent = activeLine.words.slice(0, lit).join(' ');
+        const s2 = document.createElement('span');
+        s2.className = 'opacity-45';
+        const rest = activeLine.words.slice(lit).join(' ');
+        s2.textContent = rest ? ` ${rest}` : '';
+        npLyricStrip.append(s1, s2);
+      }
+
+      if (lyricsList) {
+        lyricsList.querySelectorAll<HTMLButtonElement>('[data-lyric-idx]').forEach((btn, idx) => {
+          const line = track.lyrics[idx];
+          if (!line) return;
+          const dist = idx - lineIdx;
+          btn.dataset.state = dist === 0 ? 'active' : dist < 0 ? 'past' : dist === 1 ? 'upcoming' : 'far';
+
+          const wordsEl = btn.querySelector<HTMLElement>('[data-lyric-words]');
+          const romajiEl = btn.querySelector<HTMLElement>('[data-lyric-romaji]');
+          const transEl = btn.querySelector<HTMLElement>('[data-lyric-trans]');
+
+          if (wordsEl) {
+            wordsEl.replaceChildren();
+            if (idx === lineIdx) {
+              const s1 = document.createElement('span');
+              s1.textContent = line.words.slice(0, lit).join(' ');
+              const s2 = document.createElement('span');
+              s2.className = 'opacity-40';
+              const rest = line.words.slice(lit).join(' ');
+              s2.textContent = rest ? ` ${rest}` : '';
+              wordsEl.append(s1, s2);
+            } else {
+              wordsEl.textContent = line.words.join(' ');
+            }
+          }
+
+          if (romajiEl) {
+            const same = line.romanized === line.words.join(' ');
+            romajiEl.textContent = line.romanized;
+            romajiEl.classList.toggle('hidden', !showRomaji || same);
+          }
+
+          if (transEl) {
+            const tr = lang === 'id' ? line.translationId : line.translationEn;
+            const same = tr === line.words.join(' ');
+            transEl.textContent = tr;
+            transEl.classList.toggle('hidden', !showTranslate || same);
+          }
+        });
+      }
+    }
+
+    function syncPlayState() {
+      const label = isPlaying ? 'Pause preview' : 'Play preview';
+      if (playBtn) {
+        playBtn.dataset.playing = String(isPlaying);
+        playBtn.setAttribute('aria-label', label);
+      }
+      lyrPlayBtn?.setAttribute('aria-label', label);
+      iconPause?.classList.toggle('hidden', !isPlaying);
+      iconPlay?.classList.toggle('hidden', isPlaying);
+      lyrIconPause?.classList.toggle('hidden', !isPlaying);
+      lyrIconPlay?.classList.toggle('hidden', isPlaying);
+
+      document.querySelectorAll<HTMLButtonElement>('[data-mini-play]').forEach((btn) => {
+        btn.setAttribute('aria-label', label);
+        btn.querySelector('[data-mini-icon-pause]')?.classList.toggle('hidden', !isPlaying);
+        btn.querySelector('[data-mini-icon-play]')?.classList.toggle('hidden', isPlaying);
+      });
+
+      document.querySelectorAll<HTMLElement>('[data-track-bars]').forEach((bars, idx) => {
+        bars.dataset.playing = String(idx === trackIdx && isPlaying);
+      });
+    }
+
+    // Equalizer rendering & smooth motorized interpolation
+    const eqLine = document.getElementById('mc-eq-line');
+    const eqArea = document.getElementById('mc-eq-area');
+    const eqDots = document.getElementById('mc-eq-dots');
+    const eqHeadroom = document.getElementById('mc-eq-headroom');
+    const eqPreset = document.getElementById('mc-eq-preset') as HTMLSelectElement | null;
+    const eqManualPane = document.getElementById('mc-eq-manual-pane');
+    const eqDynamicPane = document.getElementById('mc-eq-dynamic-pane');
+    const eqAudioBtn = document.getElementById('mc-eq-audio-btn');
+    const eqAudioLabel = document.getElementById('mc-eq-audio-label');
+
+    function syncWebAudio() {
+      if (!audioCtx || !audioActive) return;
+      const now = audioCtx.currentTime;
+      filterNodes.forEach((node, idx) => {
+        node.gain.setTargetAtTime(gains[idx] ?? 0, now, 0.04);
+      });
+      if (masterGain) {
+        const red = estimateLimiterReduction(gains, limiterOn);
+        masterGain.gain.setTargetAtTime(Math.pow(10, -red / 20) * 0.14, now, 0.05);
+      }
+    }
+
+    function renderEq() {
+      const curve = buildEqCurvePaths(gains);
+      eqLine?.setAttribute('d', curve.linePath);
+      eqArea?.setAttribute('d', curve.areaPath);
+      curve.points.forEach((pt, idx) => {
+        const dot = eqDots?.querySelector(`[data-eq-dot="${idx}"]`);
+        dot?.setAttribute('cx', String(pt.x));
+        dot?.setAttribute('cy', String(pt.y));
+      });
+      gains.forEach((db, idx) => {
+        const slider = document.getElementById(`mc-eq-band-${idx}`) as HTMLInputElement | null;
+        const out = document.getElementById(`mc-eq-val-${idx}`);
+        const snapped = Math.round(db * 2) / 2;
+        if (slider) slider.value = String(snapped);
+        if (out) out.textContent = snapped > 0 ? `+${snapped}` : `${snapped}`;
+      });
+      const red = estimateLimiterReduction(gains, limiterOn);
+      if (eqHeadroom) eqHeadroom.textContent = red > 0 ? `-${red.toFixed(1)} dB` : '0.0 dB';
+      syncWebAudio();
+    }
+
+    function animateGainsTo(target: readonly number[]) {
+      if (morphRaf !== null) {
+        window.cancelAnimationFrame(morphRaf);
+        morphRaf = null;
+      }
+      if (reducedMotion.matches) {
+        gains = [...target];
+        renderEq();
+        return;
+      }
+      const from = [...gains];
+      const start = performance.now();
+      const step = (now: number) => {
+        const raw = Math.min(1, (now - start) / 260);
+        const eased = 1 - Math.pow(1 - raw, 3);
+        gains = target.map((dest, i) => from[i] + (dest - from[i]) * eased);
+        renderEq();
+        if (raw < 1) morphRaf = window.requestAnimationFrame(step);
+        else {
+          gains = [...target];
+          renderEq();
+          morphRaf = null;
+        }
+      };
+      morphRaf = window.requestAnimationFrame(step);
+    }
+
+    function startAudio() {
+      const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!Ctor) return;
+      audioCtx = new Ctor();
+      filterNodes = EQ_BANDS.map((band, idx) => {
+        const f = audioCtx!.createBiquadFilter();
+        f.type = idx === 0 ? 'lowshelf' : idx === EQ_BANDS.length - 1 ? 'highshelf' : 'peaking';
+        f.frequency.value = band.freqHz;
+        f.Q.value = 1.0;
+        f.gain.value = gains[idx] ?? 0;
+        return f;
+      });
+      const comp = audioCtx.createDynamicsCompressor();
+      comp.threshold.value = -12;
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.13;
+      for (let i = 0; i < filterNodes.length - 1; i++) filterNodes[i].connect(filterNodes[i + 1]);
+      filterNodes[filterNodes.length - 1].connect(comp);
+      comp.connect(masterGain);
+      masterGain.connect(audioCtx.destination);
+
+      const chords = [
+        [87.31, 174.61, 220, 261.63, 329.63, 659.25],
+        [73.42, 146.83, 220, 261.63, 329.63, 587.33],
+        [116.54, 174.61, 233.08, 293.66, 349.23, 523.25],
+        [130.81, 196, 261.63, 329.63, 440, 659.25],
+      ];
+      let step = 0;
+      const playChord = () => {
+        if (!audioCtx || !filterNodes[0]) return;
+        const now = audioCtx.currentTime;
+        chords[step++ % chords.length].forEach((hz, vi) => {
+          const osc = audioCtx!.createOscillator();
+          const env = audioCtx!.createGain();
+          osc.type = vi === 0 ? 'triangle' : vi % 2 === 0 ? 'sine' : 'sawtooth';
+          osc.frequency.value = hz;
+          env.gain.setValueAtTime(0.0001, now);
+          env.gain.exponentialRampToValueAtTime(vi === 0 ? 0.34 : 0.14, now + 0.18);
+          env.gain.exponentialRampToValueAtTime(0.0001, now + 1.85);
+          osc.connect(env);
+          env.connect(filterNodes[0]);
+          osc.start(now);
+          osc.stop(now + 1.9);
+        });
+      };
+      audioActive = true;
+      syncWebAudio();
+      playChord();
+      chordTimer = window.setInterval(playChord, 1900);
+    }
+
+    function stopAudio() {
+      audioActive = false;
+      if (chordTimer !== null) {
+        window.clearInterval(chordTimer);
+        chordTimer = null;
+      }
+      audioCtx?.close().catch(() => {});
+      audioCtx = null;
+      filterNodes = [];
+      masterGain = null;
+    }
+
+    // Bindings
+    document.querySelectorAll<HTMLButtonElement>('[data-ws-view], [data-ws-view-chip]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const v = (btn.dataset.wsView ?? btn.dataset.wsViewChip) as typeof activeView;
+        switchView(v === 'lyrics' || v === 'eq' || v === 'home' ? v : 'now-playing');
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-track-pick], [data-home-play]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const raw = btn.dataset.trackPick ?? btn.dataset.homePlay;
+        trackIdx = Number(raw || 0);
+        currentTime = 0.4;
+        renderTrack();
+        if (btn.hasAttribute('data-home-play')) switchView('now-playing');
+      });
+    });
+
+    const togglePlay = () => {
+      isPlaying = !isPlaying;
+      syncPlayState();
+    };
+    playBtn?.addEventListener('click', togglePlay);
+    lyrPlayBtn?.addEventListener('click', togglePlay);
+    document.querySelectorAll<HTMLButtonElement>('[data-mini-play]').forEach((btn) => {
+      btn.addEventListener('click', togglePlay);
+    });
+
+    document.getElementById('mc-prev-btn')?.addEventListener('click', () => {
+      trackIdx = (trackIdx - 1 + tracks.length) % tracks.length;
+      currentTime = 0.4;
+      renderTrack();
+    });
+
+    document.getElementById('mc-next-btn')?.addEventListener('click', () => {
+      trackIdx = (trackIdx + 1) % tracks.length;
+      currentTime = 0.4;
+      renderTrack();
+    });
+
+    seek?.addEventListener('input', () => {
+      currentTime = Number(seek.value);
+      renderLyrics();
+    });
+
+    lyricsList?.querySelectorAll<HTMLButtonElement>('[data-lyric-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        currentTime = Number(btn.dataset.lyricIdx || 0) * 4 + 0.5;
+        renderLyrics();
+      });
+    });
+
+    const romajiBtn = document.getElementById('mc-btn-romaji');
+    romajiBtn?.addEventListener('click', () => {
+      showRomaji = !showRomaji;
+      romajiBtn.setAttribute('aria-pressed', String(showRomaji));
+      romajiBtn.classList.toggle('bg-[var(--mc-accent)]', showRomaji);
+      romajiBtn.classList.toggle('text-[var(--mc-accent-ink)]', showRomaji);
+      romajiBtn.classList.toggle('bg-white/10', !showRomaji);
+      romajiBtn.classList.toggle('text-white/75', !showRomaji);
+      if (activeView !== 'lyrics') switchView('lyrics');
+      renderLyrics();
+    });
+
+    const transBtn = document.getElementById('mc-btn-translate');
+    transBtn?.addEventListener('click', () => {
+      showTranslate = !showTranslate;
+      transBtn.setAttribute('aria-pressed', String(showTranslate));
+      transBtn.classList.toggle('bg-[var(--mc-accent)]', showTranslate);
+      transBtn.classList.toggle('text-[var(--mc-accent-ink)]', showTranslate);
+      transBtn.classList.toggle('bg-white/10', !showTranslate);
+      transBtn.classList.toggle('text-white/75', !showTranslate);
+      if (activeView !== 'lyrics') switchView('lyrics');
+      renderLyrics();
+    });
+
+    document.getElementById('mc-offset-minus')?.addEventListener('click', () => {
+      offsetSec = Math.round((offsetSec - 0.1) * 10) / 10;
+      if (offsetVal) offsetVal.textContent = `${offsetSec >= 0 ? '+' : ''}${offsetSec.toFixed(1)}s`;
+      if (activeView !== 'lyrics') switchView('lyrics');
+      renderLyrics();
+    });
+
+    document.getElementById('mc-offset-plus')?.addEventListener('click', () => {
+      offsetSec = Math.round((offsetSec + 0.1) * 10) / 10;
+      if (offsetVal) offsetVal.textContent = `${offsetSec >= 0 ? '+' : ''}${offsetSec.toFixed(1)}s`;
+      if (activeView !== 'lyrics') switchView('lyrics');
+      renderLyrics();
+    });
+
+    document.getElementById('mc-np-like')?.addEventListener('click', (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      const liked = btn.getAttribute('aria-pressed') === 'true';
+      btn.setAttribute('aria-pressed', String(!liked));
+      btn.classList.toggle('text-[var(--mc-accent)]', !liked);
+      btn.classList.toggle('text-white/45', liked);
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-eq-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        eqMode = btn.dataset.eqMode === 'dynamic' ? 'dynamic' : 'manual';
+        document.querySelectorAll<HTMLButtonElement>('[data-eq-mode]').forEach((b) => {
+          b.setAttribute('aria-pressed', String(b === btn));
+        });
+        eqManualPane?.classList.toggle('hidden', eqMode !== 'manual');
+        eqDynamicPane?.classList.toggle('hidden', eqMode !== 'dynamic');
+        if (eqMode === 'dynamic') animateGainsTo(computeDynamicGains(dynTone, dynMid, true));
+      });
+    });
+
+    document.querySelectorAll<HTMLInputElement>('[data-eq-band]').forEach((input) => {
+      input.addEventListener('input', () => {
+        if (morphRaf !== null) {
+          window.cancelAnimationFrame(morphRaf);
+          morphRaf = null;
+        }
+        gains[Number(input.dataset.eqBand || 0)] = Number(input.value);
+        renderEq();
+      });
+    });
+
+    eqPreset?.addEventListener('change', () => {
+      const found = EQ_PRESETS.find((p) => p.id === eqPreset.value);
+      if (found) animateGainsTo(found.gains);
+    });
+
+    document.getElementById('mc-eq-reset')?.addEventListener('click', () => {
+      if (eqPreset) eqPreset.value = 'flat';
+      animateGainsTo([0, 0, 0, 0, 0, 0, 0]);
+    });
+
+    document.getElementById('mc-dyn-tone')?.addEventListener('input', (e) => {
+      dynTone = Number((e.target as HTMLInputElement).value);
+      const out = document.getElementById('mc-dyn-tone-val');
+      if (out) out.textContent = `${dynTone > 0 ? '+' : ''}${dynTone} dB`;
+      gains = computeDynamicGains(dynTone, dynMid, true);
+      renderEq();
+    });
+
+    document.getElementById('mc-dyn-mid')?.addEventListener('input', (e) => {
+      dynMid = Number((e.target as HTMLInputElement).value);
+      const out = document.getElementById('mc-dyn-mid-val');
+      if (out) out.textContent = `${dynMid > 0 ? '+' : ''}${dynMid} dB`;
+      gains = computeDynamicGains(dynTone, dynMid, true);
+      renderEq();
+    });
+
+    document.getElementById('mc-eq-limiter')?.addEventListener('change', (e) => {
+      limiterOn = (e.target as HTMLInputElement).checked;
+      if (activeView !== 'eq') switchView('eq');
+      renderEq();
+    });
+
+    eqAudioBtn?.addEventListener('click', () => {
+      if (audioActive) stopAudio();
+      else {
+        switchView('eq');
+        startAudio();
+      }
+      updateAudioBtnLabel();
+    });
+
+    window.addEventListener('musica:langchange', (e) => {
+      const detail = (e as CustomEvent<{ lang: Lang }>).detail;
+      lang = detail?.lang === 'id' ? 'id' : 'en';
+      renderTrack();
+      updateAudioBtnLabel();
+    });
+
+    window.addEventListener('pagehide', stopAudio);
+
+    renderTrack();
+    syncPlayState();
+
+    window.setInterval(() => {
+      if (!isPlaying || document.hidden) return;
+      currentTime = (currentTime + 0.25) % 16;
+      renderLyrics();
+    }, 250);
+  }
+</script>

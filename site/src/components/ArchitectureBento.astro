@@ -1,0 +1,236 @@
+---
+import { TRANSLATIONS } from '../lib/i18n';
+import { withBase } from '../lib/url';
+
+const copy = TRANSLATIONS.en;
+const base = import.meta.env.BASE_URL;
+const emberCover = withBase('artwork/album-ember.jpg', base);
+---
+
+<section id="architecture" class="relative z-10 mc-container py-14 md:py-20 xl:py-24">
+  <div class="mc-section-head" data-reveal="head">
+    <h2 data-i18n="archHeading">{copy.archHeading}</h2>
+    <p data-i18n="archSub">{copy.archSub}</p>
+  </div>
+
+  <div class="mc-bento">
+    <!-- Tile 1 (Wide, 2 cols): Interactive 12-Provider Word-Synced Lyrics Mini-Stage -->
+    <article class="mc-card mc-tile mc-tile-wide mc-spotlight-card mc-spring-card" data-reveal style="--mc-delay: 0ms;">
+      <div class="mc-tile-act space-y-2.5">
+        <div class="flex flex-wrap items-center gap-2 text-xs mc-mono">
+          <span class="px-2.5 py-0.5 rounded-full bg-white/10 text-white/85">BetterLyrics TTML</span>
+          <span
+            class="px-2.5 py-0.5 rounded-full bg-[var(--mc-accent-soft)] text-white font-semibold"
+            data-lang-en="12 Providers · Live Romaji & Translation"
+            data-lang-id="12 Penyedia · Romaji & Terjemahan Langsung"
+          >
+            12 Providers · Live Romaji &amp; Translation
+          </span>
+        </div>
+        <div class="pt-1 space-y-1.5">
+          <div class="text-sm text-white/45">雨の歩道にネオンが溶けて</div>
+          <div class="text-base sm:text-lg font-extrabold text-white tracking-[-0.015em]">
+            <span class="text-[var(--mc-accent)]">君の鼓動が</span><span class="text-white/55"> ガラスを揺らす</span>
+          </div>
+          <div class="text-xs sm:text-sm text-white/75">Kimi no kodou ga garasu o yurasu</div>
+          <div
+            class="text-xs sm:text-sm text-[var(--mc-text-muted)]"
+            data-lang-en="Your heartbeat trembles through the window glass"
+            data-lang-id="Detakmu menggetarkan kaca jendela"
+          >
+            Your heartbeat trembles through the window glass
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <h3 class="text-lg font-extrabold text-white flex items-center gap-2.5">
+          <svg width="18" height="18" class="text-[var(--mc-accent)] shrink-0" aria-hidden="true"><use href="#i-lyrics" /></svg>
+          <span data-i18n="archTile1Title">{copy.archTile1Title}</span>
+        </h3>
+        <p class="text-sm text-[var(--mc-text-muted)] mt-2 m-0 leading-relaxed" data-i18n="archTile1Desc">
+          {copy.archTile1Desc}
+        </p>
+      </div>
+    </article>
+
+    <!-- Tile 2 (1 col): Live Interactive 7-Band DSP Preset Visualizer -->
+    <article class="mc-card mc-tile mc-spotlight-card mc-spring-card" data-reveal style="--mc-delay: 70ms;">
+      <div class="mc-tile-act flex flex-col justify-between gap-4">
+        <div class="mc-seg self-center" role="group" aria-label="Bento equalizer preview preset">
+          <button type="button" class="mc-seg-btn !px-3 !py-1 !text-xs" data-bento-eq="flat" aria-pressed="false" data-lang-en="Flat" data-lang-id="Datar">Flat</button>
+          <button type="button" class="mc-seg-btn !px-3 !py-1 !text-xs" data-bento-eq="electronic" aria-pressed="true" data-lang-en="Electronic" data-lang-id="Elektronik">Electronic</button>
+          <button type="button" class="mc-seg-btn !px-3 !py-1 !text-xs" data-bento-eq="vocal" aria-pressed="false" data-lang-en="Vocal" data-lang-id="Vokal">Vocal</button>
+        </div>
+
+        <div id="mc-bento-bars" class="h-16 flex items-end justify-between gap-2 px-1" aria-hidden="true">
+          {[80, 68, 44, 50, 56, 68, 74].map((pct) => (
+            <span
+              data-bento-bar
+              class="flex-1 rounded-full bg-[var(--mc-accent)] transition-[height] duration-[280ms]"
+              style={`height: ${pct}%;`}
+            >
+            </span>
+          ))}
+        </div>
+
+        <div class="flex items-center justify-between text-xs mc-mono">
+          <span class="text-[var(--mc-text-muted)]" data-lang-en="60 Hz to 14 kHz" data-lang-id="60 Hz hingga 14 kHz">60 Hz to 14 kHz</span>
+          <span class="text-[var(--mc-accent)] font-bold">Auto-Limiter</span>
+        </div>
+      </div>
+
+      <div>
+        <h3 class="text-lg font-extrabold text-white flex items-center gap-2.5">
+          <svg width="18" height="18" class="text-[var(--mc-accent)] shrink-0" aria-hidden="true"><use href="#i-eq" /></svg>
+          <span data-i18n="archTile2Title">{copy.archTile2Title}</span>
+        </h3>
+        <p class="text-sm text-[var(--mc-text-muted)] mt-2 m-0 leading-relaxed" data-i18n="archTile2Desc">
+          {copy.archTile2Desc}
+        </p>
+      </div>
+    </article>
+
+    <!-- Tile 3 (1 col): Dual-Player Equal-Power Crossfade Deck -->
+    <article class="mc-card mc-tile mc-spotlight-card mc-spring-card" data-reveal style="--mc-delay: 110ms;">
+      <div class="mc-tile-act space-y-4">
+        <div class="flex items-center gap-3">
+          <img
+            src={emberCover}
+            alt=""
+            width="40"
+            height="40"
+            class="w-10 h-10 rounded-xl object-cover border border-white/10 shrink-0"
+          />
+          <div class="min-w-0">
+            <div class="text-sm font-bold text-white truncate">Afterglow in Shibuya</div>
+            <div
+              class="text-xs text-[var(--mc-text-muted)]"
+              data-lang-en="Dual ExoPlayer preload ready"
+              data-lang-id="Dua dek ExoPlayer siap sambung"
+            >
+              Dual ExoPlayer preload ready
+            </div>
+          </div>
+        </div>
+
+        <div class="space-y-2">
+          <div class="h-2 rounded-full bg-white/10 overflow-hidden flex">
+            <span class="h-full bg-[var(--mc-accent)] rounded-l-full" style="width: 58%;"></span>
+            <span class="h-full bg-[#35C6FF]" style="width: 24%;"></span>
+          </div>
+          <div class="flex items-center justify-between text-[11px] mc-mono">
+            <span class="text-[var(--mc-text-muted)]" data-lang-en="Track 01" data-lang-id="Lagu 01">Track 01</span>
+            <span class="text-[var(--mc-accent)] font-bold" data-lang-en="Equal-power blend" data-lang-id="Transisi halus">Equal-power blend</span>
+            <span class="text-[var(--mc-text-muted)]" data-lang-en="Track 02" data-lang-id="Lagu 02">Track 02</span>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <h3 class="text-lg font-extrabold text-white flex items-center gap-2.5">
+          <svg width="18" height="18" class="text-[var(--mc-accent)] shrink-0" aria-hidden="true"><use href="#i-queue" /></svg>
+          <span data-i18n="archTile3Title">{copy.archTile3Title}</span>
+        </h3>
+        <p class="text-sm text-[var(--mc-text-muted)] mt-2 m-0 leading-relaxed" data-i18n="archTile3Desc">
+          {copy.archTile3Desc}
+        </p>
+      </div>
+    </article>
+
+    <!-- Tile 4 (Wide, 2 cols): Real Musica Kotlin Package Architecture & Gradle Build Chip -->
+    <article class="mc-card mc-tile mc-tile-wide mc-spotlight-card mc-spring-card" data-reveal style="--mc-delay: 150ms;">
+      <div class="mc-tile-act space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs mc-mono">
+          <span class="px-2.5 py-1 rounded-lg bg-[var(--mc-accent-soft)] text-white font-semibold">
+            $ ./gradlew :app:assembleRelease
+          </span>
+          <span
+            class="text-[var(--mc-text-muted)]"
+            data-lang-en="~9.5 MB R8 APK · 195 Tests"
+            data-lang-id="APK R8 ~9,5 MB · 195 Tes"
+          >
+            ~9.5 MB R8 APK · 195 Tests
+          </span>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div class="rounded-xl p-3 bg-[#121319] border border-white/10">
+            <div class="text-xs mc-mono font-bold text-[var(--mc-accent)]">musica/ui</div>
+            <div class="text-[11px] text-[var(--mc-text-muted)] mt-1" data-lang-en="3-Tier Liquid Glass" data-lang-id="Liquid Glass 3 Tingkat">3-Tier Liquid Glass</div>
+          </div>
+          <div class="rounded-xl p-3 bg-[#121319] border border-white/10">
+            <div class="text-xs mc-mono font-bold text-[var(--mc-accent)]">musica/playback</div>
+            <div class="text-[11px] text-[var(--mc-text-muted)] mt-1">Media3 + DSP EQ</div>
+          </div>
+          <div class="rounded-xl p-3 bg-[#121319] border border-white/10">
+            <div class="text-xs mc-mono font-bold text-[var(--mc-accent)]">musica/data</div>
+            <div class="text-[11px] text-[var(--mc-text-muted)] mt-1" data-lang-en="InnerTubeX + Lyrics" data-lang-id="InnerTubeX + Lirik">InnerTubeX + Lyrics</div>
+          </div>
+          <div class="rounded-xl p-3 bg-[#121319] border border-white/10">
+            <div class="text-xs mc-mono font-bold text-[var(--mc-accent)]">musica/core</div>
+            <div class="text-[11px] text-[var(--mc-text-muted)] mt-1" data-lang-en="Room + AES-256 Auth" data-lang-id="Room + Auth AES-256">Room + AES-256 Auth</div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <h3 class="text-lg font-extrabold text-white flex items-center gap-2.5">
+          <svg width="18" height="18" class="text-[var(--mc-accent)] shrink-0" aria-hidden="true"><use href="#i-spark" /></svg>
+          <span data-i18n="archTile4Title">{copy.archTile4Title}</span>
+        </h3>
+        <p class="text-sm text-[var(--mc-text-muted)] mt-2 m-0 leading-relaxed" data-i18n="archTile4Desc">
+          {copy.archTile4Desc}
+        </p>
+      </div>
+    </article>
+
+    <!-- Tile 5 (1 col): Encrypted 2-Way YouTube Music Sync -->
+    <article class="mc-card mc-tile mc-spotlight-card mc-spring-card" data-reveal style="--mc-delay: 190ms;">
+      <div>
+        <h3 class="text-lg font-extrabold text-white flex items-center gap-2.5">
+          <svg width="18" height="18" class="text-[var(--mc-accent)] shrink-0" aria-hidden="true"><use href="#i-shield" /></svg>
+          <span data-i18n="archTile5Title">{copy.archTile5Title}</span>
+        </h3>
+        <p class="text-sm text-[var(--mc-text-muted)] mt-2.5 m-0 leading-relaxed" data-i18n="archTile5Desc">
+          {copy.archTile5Desc}
+        </p>
+      </div>
+    </article>
+
+    <!-- Tile 6 (Wide, 2 cols): Offline Downloads, Auto-Updater & Backup -->
+    <article class="mc-card mc-tile mc-tile-wide mc-spotlight-card mc-spring-card" data-reveal style="--mc-delay: 230ms;">
+      <div>
+        <h3 class="text-lg font-extrabold text-white flex items-center gap-2.5">
+          <svg width="18" height="18" class="text-[var(--mc-accent)] shrink-0" aria-hidden="true"><use href="#i-phone" /></svg>
+          <span data-i18n="archTile6Title">{copy.archTile6Title}</span>
+        </h3>
+        <p class="text-sm text-[var(--mc-text-muted)] mt-2.5 m-0 leading-relaxed" data-i18n="archTile6Desc">
+          {copy.archTile6Desc}
+        </p>
+      </div>
+    </article>
+  </div>
+</section>
+
+<script>
+  const presetHeights: Record<string, number[]> = {
+    flat: [50, 50, 50, 50, 50, 50, 50],
+    electronic: [80, 68, 44, 50, 56, 68, 74],
+    vocal: [32, 41, 56, 71, 68, 56, 44],
+  };
+
+  const bars = Array.from(document.querySelectorAll<HTMLElement>('[data-bento-bar]'));
+  document.querySelectorAll<HTMLButtonElement>('[data-bento-eq]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.bentoEq || 'electronic';
+      document.querySelectorAll<HTMLButtonElement>('[data-bento-eq]').forEach((b) => {
+        b.setAttribute('aria-pressed', String(b === btn));
+      });
+      const heights = presetHeights[key] || presetHeights.electronic;
+      bars.forEach((bar, idx) => {
+        bar.style.height = `${heights[idx] ?? 50}%`;
+      });
+    });
+  });
+</script>
