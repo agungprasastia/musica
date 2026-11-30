@@ -1,0 +1,118 @@
+---
+import { TRANSLATIONS } from '../lib/i18n';
+import { MUSICA_RELEASES_LATEST, MUSICA_REPO_URL } from '../lib/releases';
+import { withBase } from '../lib/url';
+
+const copy = TRANSLATIONS.en;
+const base = import.meta.env.BASE_URL;
+const nowPlayingShot = withBase('screenshots/now-playing.webp', base);
+const homeShot = withBase('screenshots/home.webp', base);
+---
+
+<section
+  id="top"
+  class="relative z-10 mc-container pt-9 pb-14 sm:pt-12 md:py-16 lg:py-12 lg:min-h-[min(820px,calc(100svh-5.25rem))] flex items-center"
+>
+  <div class="w-full grid grid-cols-1 md:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)] lg:grid-cols-[minmax(0,1.16fr)_minmax(0,0.84fr)] gap-11 md:gap-8 lg:gap-12 xl:gap-16 items-center">
+    <div class="text-center md:text-left flex flex-col items-center md:items-start">
+      <h1 class="mc-hero-h1 mb-5 sm:mb-6 lg:mb-7 select-none">
+        <span class="block mc-hero-stagger" style="--delay: 0ms;">
+          Your music.
+        </span>
+        <span class="inline-flex items-baseline justify-center md:justify-start flex-wrap gap-x-2.5 sm:gap-x-4 mc-hero-stagger" style="--delay: 90ms;">
+          <span>Pure</span>
+          <span class="mc-hero-serif">sound.</span>
+          <svg
+            class="mc-hero-spark inline-block self-center -mt-2.5 sm:-mt-4 lg:-mt-5 shrink-0"
+            width="38"
+            height="38"
+            viewBox="0 0 40 40"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M20 4v32M4 20h32M8.7 8.7l22.6 22.6M31.3 8.7 8.7 31.3"
+              stroke="currentColor"
+              stroke-width="2.6"
+              stroke-linecap="round"
+            />
+          </svg>
+        </span>
+      </h1>
+
+      <p
+        class="max-w-[38ch] md:max-w-xl text-[0.95rem] sm:text-[1.04rem] lg:text-[1.16rem] text-[var(--mc-text-muted)] leading-relaxed mb-7 sm:mb-8 lg:mb-9 mc-hero-stagger"
+        style="--delay: 200ms;"
+        data-i18n="heroSubtitle"
+      >
+        {copy.heroSubtitle}
+      </p>
+
+      <!-- Responsive CTA cluster: centered & thumb-friendly on mobile, left-aligned on tablet/desktop -->
+      <div
+        class="w-full max-w-[360px] md:max-w-none grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-center md:justify-start gap-2.5 sm:gap-3 lg:gap-3.5 mc-hero-stagger"
+        style="--delay: 280ms;"
+      >
+        <a
+          id="hero-download-cta"
+          href={MUSICA_RELEASES_LATEST}
+          data-release-apk
+          target="_blank"
+          rel="noopener noreferrer"
+          class="mc-btn-primary col-span-2 sm:col-span-1 w-full sm:w-auto !min-h-[48px] lg:!min-h-[50px] lg:!px-6 lg:!text-[0.98rem]"
+        >
+          <svg width="18" height="18" aria-hidden="true"><use href="#i-download" /></svg>
+          <span data-i18n="heroCtaPrimary">{copy.heroCtaPrimary}</span>
+        </a>
+
+        <a
+          href="#player"
+          class="mc-btn-secondary w-full sm:w-auto whitespace-nowrap !min-h-[46px] lg:!min-h-[50px] !px-3.5 sm:!px-4 lg:!px-5 text-[13px] sm:text-sm lg:text-[0.95rem]"
+        >
+          <svg width="14" height="14" class="shrink-0" aria-hidden="true"><use href="#i-play" /></svg>
+          <span data-i18n="heroCtaTry">{copy.heroCtaTry}</span>
+        </a>
+
+        <a
+          href={MUSICA_REPO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="mc-btn-secondary w-full sm:w-auto whitespace-nowrap !min-h-[46px] lg:!min-h-[50px] !px-3.5 sm:!px-4 lg:!px-5 text-[13px] sm:text-sm lg:text-[0.95rem]"
+        >
+          <svg width="14" height="14" class="shrink-0" aria-hidden="true"><use href="#i-star" /></svg>
+          <span data-i18n="heroCtaStar">{copy.heroCtaStar}</span>
+        </a>
+      </div>
+    </div>
+
+    <!-- Layered real Musica Android hardware preview scaling smoothly across 360px -> 768px -> 1440px -->
+    <div class="flex items-center justify-center md:justify-end relative pt-1 md:pt-0 mc-hero-device-in">
+      <div
+        class="absolute -inset-5 sm:-inset-8 rounded-full blur-3xl opacity-38 pointer-events-none"
+        style="background: radial-gradient(circle at 60% 40%, #FA2D48 0%, transparent 58%), radial-gradient(circle at 30% 70%, #7B2FF7 0%, transparent 62%);"
+        aria-hidden="true"
+      >
+      </div>
+      <div class="relative flex items-end">
+        <img
+          src={homeShot}
+          alt="Musica Home screen with Top Picks and Liquid Glass navigation bar"
+          width="552"
+          height="1146"
+          class="w-[132px] min-[400px]:w-[144px] sm:w-[164px] md:w-[146px] lg:w-[192px] xl:w-[210px] h-auto rounded-[1.45rem] sm:rounded-[1.85rem] lg:rounded-[2.15rem] shadow-[0_26px_62px_rgba(0,0,0,0.74)] -mr-9 sm:-mr-12 md:-mr-10 lg:-mr-14 mb-3 sm:mb-4 opacity-90 border border-white/10"
+          loading="eager"
+          decoding="async"
+        />
+        <img
+          src={nowPlayingShot}
+          alt="Musica Now Playing screen with full-bleed album art and word-synced lyrics"
+          width="552"
+          height="1146"
+          class="relative z-10 w-[170px] min-[400px]:w-[186px] sm:w-[212px] md:w-[188px] lg:w-[248px] xl:w-[270px] h-auto rounded-[1.75rem] sm:rounded-[2.1rem] lg:rounded-[2.45rem] shadow-[0_34px_84px_rgba(0,0,0,0.86)] border border-white/15"
+          fetchpriority="high"
+          decoding="async"
+        />
+      </div>
+    </div>
+  </div>
+</section>
