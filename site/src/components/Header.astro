@@ -1,0 +1,188 @@
+---
+import { TRANSLATIONS } from '../lib/i18n';
+import { MUSICA_RELEASES_LATEST, MUSICA_REPO_URL } from '../lib/releases';
+import { withBase } from '../lib/url';
+
+const copy = TRANSLATIONS.en;
+const base = import.meta.env.BASE_URL;
+const iconUrl = withBase('icon.png', base);
+---
+
+<header class="sticky top-3 sm:top-3.5 z-50 px-3 sm:px-5 pointer-events-none">
+  <div
+    data-appbar
+    class="mc-appbar mc-glass-panel pointer-events-auto max-w-6xl mx-auto rounded-full px-3 sm:px-4 min-h-[3.35rem] sm:min-h-[3.6rem] py-1.5 flex items-center justify-between gap-2 sm:gap-3 relative"
+  >
+    <a
+      href="#top"
+      class="inline-flex items-center gap-2 sm:gap-2.5 pl-1 pr-1.5 text-white no-underline shrink-0"
+      aria-label="Musica home"
+    >
+      <img
+        src={iconUrl}
+        alt=""
+        width="26"
+        height="26"
+        class="w-[26px] h-[26px] rounded-[7px] block"
+        decoding="async"
+      />
+      <span class="font-extrabold tracking-[-0.02em] text-[1.02rem] sm:text-[1.06rem]">Musica</span>
+    </a>
+
+    <nav aria-label="Primary" class="hidden md:flex items-center md:gap-4 lg:gap-6">
+      <a
+        href="#player"
+        data-i18n="navPlayer"
+        class="text-[13px] lg:text-sm font-medium text-[var(--mc-text-muted)] hover:text-white no-underline whitespace-nowrap py-2 px-1 transition-[color] duration-[170ms]"
+      >
+        {copy.navPlayer}
+      </a>
+      <a
+        href="#features"
+        data-i18n="navFeatures"
+        class="text-[13px] lg:text-sm font-medium text-[var(--mc-text-muted)] hover:text-white no-underline whitespace-nowrap py-2 px-1 transition-[color] duration-[170ms]"
+      >
+        {copy.navFeatures}
+      </a>
+      <a
+        href="#benchmarks"
+        data-i18n="navBenchmarks"
+        class="text-[13px] lg:text-sm font-medium text-[var(--mc-text-muted)] hover:text-white no-underline whitespace-nowrap py-2 px-1 transition-[color] duration-[170ms]"
+      >
+        {copy.navBenchmarks}
+      </a>
+      <a
+        href="#download"
+        data-i18n="navDownload"
+        class="text-[13px] lg:text-sm font-medium text-[var(--mc-text-muted)] hover:text-white no-underline whitespace-nowrap py-2 px-1 transition-[color] duration-[170ms]"
+      >
+        {copy.navDownload}
+      </a>
+    </nav>
+
+    <div class="flex items-center gap-1.5 sm:gap-2 shrink-0 relative">
+      <button
+        id="mc-lang-toggle"
+        type="button"
+        aria-label="Switch language"
+        aria-haspopup="menu"
+        aria-expanded="false"
+        class="w-[38px] h-[38px] rounded-full inline-flex items-center justify-center bg-white/[0.04] hover:bg-white/10 border border-white/10 hover:border-white/20 text-[var(--mc-text-muted)] hover:text-white cursor-pointer transition-[background-color,color,border-color] duration-[170ms]"
+      >
+        <svg width="17" height="17" aria-hidden="true"><use href="#i-globe" /></svg>
+      </button>
+
+      <div
+        id="mc-lang-menu"
+        role="menu"
+        hidden
+        class="mc-mobile-drawer absolute right-0 top-[calc(100%+0.6rem)] w-48 rounded-[20px] p-1.5 mc-glass-panel !bg-[#121318]/96 z-50"
+      >
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked="true"
+          data-lang-choice="en"
+          class="w-full min-h-[42px] px-3.5 py-2 rounded-xl flex items-center justify-between text-left text-sm font-semibold text-white hover:bg-white/10 bg-transparent border-0 cursor-pointer"
+        >
+          <span>English</span>
+          <span data-lang-check class="text-[var(--mc-accent)]">✓</span>
+        </button>
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked="false"
+          data-lang-choice="id"
+          class="w-full min-h-[42px] px-3.5 py-2 rounded-xl flex items-center justify-between text-left text-sm font-semibold text-[var(--mc-text-muted)] hover:text-white hover:bg-white/10 bg-transparent border-0 cursor-pointer"
+        >
+          <span>Bahasa Indonesia</span>
+          <span data-lang-check class="hidden text-[var(--mc-accent)]">✓</span>
+        </button>
+      </div>
+
+      <a
+        href={MUSICA_REPO_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Star Musica on GitHub"
+        class="h-[38px] min-w-[38px] px-0 min-[420px]:px-3.5 rounded-full inline-flex items-center justify-center gap-1.5 sm:gap-2 border border-white/15 bg-white/[0.04] hover:bg-white/10 text-xs sm:text-sm font-semibold text-white no-underline whitespace-nowrap transition-[background-color,border-color] duration-[170ms]"
+      >
+        <svg width="15" height="15" class="text-[var(--mc-accent)] shrink-0" aria-hidden="true"><use href="#i-star" /></svg>
+        <span class="hidden lg:inline" data-i18n="navStar">{copy.navStar}</span>
+        <span class="hidden min-[420px]:inline lg:hidden">GitHub</span>
+      </a>
+
+      <button
+        id="mc-mobile-nav-toggle"
+        type="button"
+        aria-label="Toggle navigation menu"
+        aria-haspopup="menu"
+        aria-expanded="false"
+        aria-controls="mc-mobile-nav-menu"
+        class="md:hidden w-[38px] h-[38px] rounded-full inline-flex items-center justify-center bg-white/[0.04] hover:bg-white/10 border border-white/15 text-white cursor-pointer transition-[background-color,border-color] duration-[170ms]"
+      >
+        <span class="mc-burger" aria-hidden="true">
+          <span></span>
+          <span></span>
+        </span>
+      </button>
+    </div>
+
+    <!-- Mobile vertical frosted glass drawer (46px+ touch targets) -->
+    <nav
+      id="mc-mobile-nav-menu"
+      aria-label="Mobile navigation"
+      hidden
+      class="mc-mobile-drawer md:hidden absolute left-0 right-0 top-[calc(100%+0.6rem)] rounded-[24px] p-3 mc-glass-panel !bg-[#121318]/96 z-40"
+    >
+      <div class="flex flex-col gap-1">
+        <a
+          href="#player"
+          data-mobile-nav-link
+          data-i18n="navPlayer"
+          class="min-h-[46px] px-4 rounded-2xl flex items-center text-[0.95rem] font-semibold text-white hover:bg-white/10 no-underline"
+        >
+          {copy.navPlayer}
+        </a>
+        <a
+          href="#features"
+          data-mobile-nav-link
+          data-i18n="navFeatures"
+          class="min-h-[46px] px-4 rounded-2xl flex items-center text-[0.95rem] font-semibold text-white hover:bg-white/10 no-underline"
+        >
+          {copy.navFeatures}
+        </a>
+        <a
+          href="#benchmarks"
+          data-mobile-nav-link
+          data-i18n="navBenchmarks"
+          class="min-h-[46px] px-4 rounded-2xl flex items-center text-[0.95rem] font-semibold text-white hover:bg-white/10 no-underline"
+        >
+          {copy.navBenchmarks}
+        </a>
+        <a
+          href="#download"
+          data-mobile-nav-link
+          data-i18n="navDownload"
+          class="min-h-[46px] px-4 rounded-2xl flex items-center text-[0.95rem] font-semibold text-white hover:bg-white/10 no-underline"
+        >
+          {copy.navDownload}
+        </a>
+      </div>
+
+      <div class="mt-2 pt-2 border-t border-white/10">
+        <a
+          href={MUSICA_RELEASES_LATEST}
+          data-release-apk
+          data-mobile-nav-link
+          target="_blank"
+          rel="noopener noreferrer"
+          class="mc-btn-primary w-full !min-h-[46px] !text-sm"
+        >
+          <svg width="16" height="16" aria-hidden="true"><use href="#i-download" /></svg>
+          <span data-i18n="downloadApkCta">{copy.downloadApkCta}</span>
+        </a>
+      </div>
+    </nav>
+  </div>
+</header>

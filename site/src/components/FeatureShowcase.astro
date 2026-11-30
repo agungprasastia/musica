@@ -1,0 +1,267 @@
+---
+import { REAL_SCREENS, TRANSLATIONS } from '../lib/i18n';
+import { withBase } from '../lib/url';
+
+const copy = TRANSLATIONS.en;
+const base = import.meta.env.BASE_URL;
+const screens = REAL_SCREENS.map((item) => ({
+  ...item,
+  imageUrl: withBase(item.image, base),
+}));
+
+const tabIconById: Record<string, string> = {
+  'now-playing': '#i-play',
+  lyrics: '#i-lyrics',
+  equalizer: '#i-eq',
+  home: '#i-home',
+  explore: '#i-search',
+  library: '#i-library',
+};
+---
+
+<section id="features" class="relative z-10 mc-container py-14 md:py-20 xl:py-24">
+  <div class="mc-section-head" data-reveal="head">
+    <h2 data-i18n="featuresHeading">{copy.featuresHeading}</h2>
+    <p data-i18n="featuresSub">{copy.featuresSub}</p>
+  </div>
+
+  <div id="mc-features-tabs" data-reveal style="--mc-delay: 80ms;">
+    <div
+      class="mc-tablist"
+      role="tablist"
+      focusgroup="tablist nomemory"
+      aria-label="Musica Android screens"
+    >
+      {screens.map((screen, idx) => (
+        <button
+          type="button"
+          role="tab"
+          id={`mc-ftab-${screen.id}`}
+          class="mc-tab"
+          data-screen-tab={screen.id}
+          aria-selected={idx === 0 ? 'true' : 'false'}
+          tabindex={idx === 0 ? 0 : -1}
+          focusgroupstart={idx === 0 ? '' : undefined}
+        >
+          <svg width="16" height="16" aria-hidden="true">
+            <use href={tabIconById[screen.id] || '#i-phone'} />
+          </svg>
+          <span data-lang-en={screen.tabEn} data-lang-id={screen.tabId}>
+            {screen.tabEn}
+          </span>
+        </button>
+      ))}
+    </div>
+
+    <!-- Single grid cell holds all tabpanels; zero padding/border directly on [role="tabpanel"] for hidden="until-found" -->
+    <div class="mc-tabpanels-grid mt-8">
+      {screens.map((screen, idx) => (
+        <div
+          role="tabpanel"
+          id={`mc-fpanel-${screen.id}`}
+          aria-labelledby={`mc-ftab-${screen.id}`}
+          class="mc-tabpanel"
+          tabindex={idx === 0 ? 0 : undefined}
+          hidden={idx === 0 ? undefined : 'until-found'}
+        >
+          <div class="mc-tabpanel-inner grid grid-cols-1 md:grid-cols-[1.02fr_1fr] lg:grid-cols-[1.2fr_1fr] gap-7 md:gap-8 lg:gap-12 items-center">
+            <!-- Left: Ambient Studio Stage Framing Real Android Screenshot -->
+            <div class="relative rounded-[24px] p-6 sm:p-8 lg:p-10 bg-[#0d0e13] border border-white/10 flex items-center justify-center overflow-hidden">
+              <div
+                class="absolute inset-0 pointer-events-none"
+                style={`background: radial-gradient(65% 65% at 50% 48%, ${screen.glow} 0%, transparent 72%);`}
+                aria-hidden="true"
+              >
+              </div>
+              <button
+                type="button"
+                data-zoom-src={screen.imageUrl}
+                data-zoom-title-en={screen.titleEn}
+                data-zoom-title-id={screen.titleId}
+                data-zoom-alt-en={screen.altEn}
+                data-zoom-alt-id={screen.altId}
+                class="group relative z-10 bg-transparent border-0 p-0 cursor-zoom-in"
+              >
+                <img
+                  src={screen.imageUrl}
+                  alt={screen.altEn}
+                  data-alt-en={screen.altEn}
+                  data-alt-id={screen.altId}
+                  width="552"
+                  height="1146"
+                  loading={idx === 0 ? 'eager' : 'lazy'}
+                  decoding="async"
+                  class="w-[212px] sm:w-[248px] md:w-[244px] lg:w-[292px] h-auto block rounded-[2rem] lg:rounded-[2.35rem] shadow-[0_28px_72px_rgba(0,0,0,0.78)] transition-[transform] duration-[260ms] group-hover:-translate-y-1.5"
+                />
+              </button>
+            </div>
+
+            <!-- Right: Feature Details + Highlights + Lightbox Trigger -->
+            <div class="space-y-4 sm:space-y-5">
+              <div class="flex items-center gap-2.5">
+                <span class="px-3 py-1 rounded-full bg-[var(--mc-accent-soft)] text-white border border-white/15 text-xs mc-mono font-bold">
+                  {screen.badge}
+                </span>
+              </div>
+
+              <h3
+                class="text-xl sm:text-[1.75rem] font-extrabold text-white tracking-[-0.025em] leading-tight"
+                data-lang-en={screen.titleEn}
+                data-lang-id={screen.titleId}
+              >
+                {screen.titleEn}
+              </h3>
+
+              <p
+                class="text-sm sm:text-base text-[var(--mc-text-muted)] leading-relaxed m-0"
+                data-lang-en={screen.descEn}
+                data-lang-id={screen.descId}
+              >
+                {screen.descEn}
+              </p>
+
+              <ul class="space-y-3 pt-3 border-t border-white/10 list-none p-0 m-0">
+                {screen.highlightsEn.map((hl, hIdx) => (
+                  <li class="flex items-start gap-3 text-sm sm:text-[0.95rem] text-white/90">
+                    <span class="mt-2 w-2 h-2 rounded-full bg-[var(--mc-accent)] shrink-0" aria-hidden="true"></span>
+                    <span data-lang-en={hl} data-lang-id={screen.highlightsId[hIdx]}>
+                      {hl}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+
+              <div class="pt-2">
+                <button
+                  type="button"
+                  data-zoom-src={screen.imageUrl}
+                  data-zoom-title-en={screen.titleEn}
+                  data-zoom-title-id={screen.titleId}
+                  data-zoom-alt-en={screen.altEn}
+                  data-zoom-alt-id={screen.altId}
+                  class="mc-btn-secondary w-full sm:w-auto"
+                >
+                  <svg width="16" height="16" aria-hidden="true"><use href="#i-zoom" /></svg>
+                  <span data-i18n="featuresInspect">{copy.featuresInspect}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+
+  <!-- Native light-dismiss modal dialog for full capture inspection -->
+  <dialog id="mc-shot-dialog" closedby="any" aria-labelledby="mc-shot-dialog-title" class="mc-lightbox">
+    <div class="flex flex-col items-center gap-4">
+      <div class="w-full flex items-center justify-between gap-4 px-1">
+        <p id="mc-shot-dialog-title" class="text-sm font-bold text-white m-0"></p>
+        <form method="dialog" class="m-0">
+          <button
+            type="submit"
+            class="px-4 py-1.5 rounded-full mc-glass-panel text-xs font-bold text-white cursor-pointer hover:bg-white/15"
+            data-i18n="featuresClose"
+          >
+            {copy.featuresClose}
+          </button>
+        </form>
+      </div>
+      <img
+        id="mc-shot-dialog-img"
+        src=""
+        alt=""
+        width="552"
+        height="1146"
+        class="w-auto max-h-[82dvh] max-w-full rounded-[2.4rem] shadow-[0_36px_90px_rgba(0,0,0,0.85)] block"
+      />
+    </div>
+  </dialog>
+</section>
+
+<script>
+  const tabsRoot = document.getElementById('mc-features-tabs');
+  if (tabsRoot) {
+    const tabs = Array.from(tabsRoot.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const panels = Array.from(tabsRoot.querySelectorAll<HTMLElement>('[role="tabpanel"]'));
+
+    function selectTab(nextTab: HTMLButtonElement, moveFocus: boolean = false) {
+      const targetId = nextTab.dataset.screenTab;
+      for (const tab of tabs) {
+        const active = tab === nextTab;
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
+        tab.toggleAttribute('focusgroupstart', active);
+      }
+
+      for (const panel of panels) {
+        const match = panel.id === `mc-fpanel-${targetId}`;
+        if (match) {
+          panel.removeAttribute('hidden');
+          panel.tabIndex = 0;
+        } else {
+          panel.setAttribute('hidden', 'until-found');
+          panel.removeAttribute('tabindex');
+        }
+      }
+
+      nextTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (moveFocus) nextTab.focus();
+    }
+
+    for (const tab of tabs) {
+      tab.addEventListener('click', () => selectTab(tab));
+      tab.addEventListener('keydown', (event) => {
+        const idx = tabs.indexOf(tab);
+        if (idx === -1) return;
+        let next = -1;
+        if (event.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabs.length - 1;
+        if (next !== -1) {
+          event.preventDefault();
+          selectTab(tabs[next], true);
+        }
+      });
+    }
+
+    tabsRoot.addEventListener('beforematch', (event) => {
+      const matchedPanel = (event.target as HTMLElement | null)?.closest<HTMLElement>('[role="tabpanel"]');
+      if (!matchedPanel) return;
+      const tabId = matchedPanel.getAttribute('aria-labelledby');
+      const owningTab = tabId ? (document.getElementById(tabId) as HTMLButtonElement | null) : null;
+      if (owningTab) selectTab(owningTab);
+    });
+  }
+
+  // Lightbox <dialog closedby="any"> + mandatory Safari backdrop click fallback
+  const dialog = document.getElementById('mc-shot-dialog') as HTMLDialogElement | null;
+  const dialogImg = document.getElementById('mc-shot-dialog-img') as HTMLImageElement | null;
+  const dialogTitle = document.getElementById('mc-shot-dialog-title');
+
+  if (dialog && dialogImg && dialogTitle) {
+    document.querySelectorAll<HTMLButtonElement>('[data-zoom-src]').forEach((trigger) => {
+      trigger.addEventListener('click', () => {
+        const isId = document.documentElement.lang === 'id';
+        dialogImg.src = trigger.dataset.zoomSrc || '';
+        dialogImg.alt = (isId ? trigger.dataset.zoomAltId : trigger.dataset.zoomAltEn) || '';
+        dialogTitle.textContent = (isId ? trigger.dataset.zoomTitleId : trigger.dataset.zoomTitleEn) || '';
+        dialog.showModal();
+      });
+    });
+
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      dialog.addEventListener('click', (event) => {
+        if (event.target !== dialog) return;
+        const rect = dialog.getBoundingClientRect();
+        const inside =
+          rect.top <= event.clientY &&
+          event.clientY <= rect.top + rect.height &&
+          rect.left <= event.clientX &&
+          event.clientX <= rect.left + rect.width;
+        if (!inside) dialog.close();
+      });
+    }
+  }
+</script>

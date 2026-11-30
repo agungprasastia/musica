@@ -24,3 +24,16 @@ keystore.properties
 # OS
 .DS_Store
 Thumbs.db
+
+# Website (Astro / Node)
+site/node_modules/
+site/dist/
+site/.astro/
+site/public/icon.png
+site/public/screenshots/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+npm-debug.log*
+
