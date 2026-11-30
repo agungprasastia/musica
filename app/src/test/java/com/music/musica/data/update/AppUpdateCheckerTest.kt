@@ -1,13 +1,24 @@
 package com.music.musica.data.update
 
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.net.InetSocketAddress
+import java.security.MessageDigest
 
 class AppUpdateCheckerTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun isNewerVersion_comparesNumericAndPrereleaseSemVerCorrectly() {
@@ -116,5 +127,132 @@ class AppUpdateCheckerTest {
         assertEquals(expectedHash, AppUpdateChecker.parseChecksumForAsset(checksums, "musica-v1.1.0.apk"))
         assertEquals("f".repeat(64), AppUpdateChecker.parseChecksumForAsset(checksums, "other-file.apk"))
         assertNull(AppUpdateChecker.parseChecksumForAsset(checksums, "missing.apk"))
+    }
+
+    @Test
+    fun downloadApk_failsClosedWhenNoChecksumAvailable() = runTest {
+        val apkBytes = "fake-apk-payload".toByteArray()
+        withHttpServer(mapOf("/musica-v1.1.0.apk" to apkBytes)) { baseUrl ->
+            val checker = AppUpdateChecker(okHttp = OkHttpClient())
+            val cacheDir = tempFolder.newFolder("cache-no-checksum")
+            val info = UpdateInfo(
+                version = "1.1.0",
+                releaseUrl = "$baseUrl/release",
+                apkName = "musica-v1.1.0.apk",
+                apkUrl = "$baseUrl/musica-v1.1.0.apk",
+                apkSha256 = null,
+                checksumsUrl = null,
+                apkSize = apkBytes.size.toLong(),
+            )
+
+            val file = checker.downloadApkToCacheDir(
+                cacheDir = cacheDir,
+                info = info,
+                resolveMessage = { it.name },
+            )
+
+            assertNull(file)
+            assertEquals(
+                UpdateDownloadState.Failed(UpdateFailureReason.CHECKSUM_UNAVAILABLE.name),
+                checker.downloadState.value,
+            )
+            val updatesDir = File(cacheDir, "updates")
+            assertTrue(updatesDir.listFiles().orEmpty().isEmpty())
+        }
+    }
+
+    @Test
+    fun downloadApk_rejectsChecksumMismatchAndDeletesPartFile() = runTest {
+        val apkBytes = "tampered-apk-payload".toByteArray()
+        val wrongHash = "0".repeat(64)
+        withHttpServer(mapOf("/musica-v1.1.0.apk" to apkBytes)) { baseUrl ->
+            val checker = AppUpdateChecker(okHttp = OkHttpClient())
+            val cacheDir = tempFolder.newFolder("cache-mismatch")
+            val info = UpdateInfo(
+                version = "1.1.0",
+                releaseUrl = "$baseUrl/release",
+                apkName = "musica-v1.1.0.apk",
+                apkUrl = "$baseUrl/musica-v1.1.0.apk",
+                apkSha256 = wrongHash,
+                apkSize = apkBytes.size.toLong(),
+            )
+
+            val file = checker.downloadApkToCacheDir(
+                cacheDir = cacheDir,
+                info = info,
+                resolveMessage = { it.name },
+            )
+
+            assertNull(file)
+            assertEquals(
+                UpdateDownloadState.Failed(UpdateFailureReason.CHECKSUM_MISMATCH.name),
+                checker.downloadState.value,
+            )
+            val updatesDir = File(cacheDir, "updates")
+            assertTrue(updatesDir.listFiles().orEmpty().isEmpty())
+        }
+    }
+
+    @Test
+    fun downloadApk_verifiesSha256FromChecksumsFallbackAndTransitionsToReady() = runTest {
+        val apkBytes = "verified-release-apk-bytes".toByteArray()
+        val validSha = sha256Hex(apkBytes)
+        val checksumsBody = "$validSha  musica-v1.2.0.apk\n".toByteArray()
+        withHttpServer(
+            mapOf(
+                "/musica-v1.2.0.apk" to apkBytes,
+                "/checksums.txt" to checksumsBody,
+            ),
+        ) { baseUrl ->
+            val checker = AppUpdateChecker(okHttp = OkHttpClient())
+            val cacheDir = tempFolder.newFolder("cache-valid")
+            val info = UpdateInfo(
+                version = "1.2.0",
+                releaseUrl = "$baseUrl/release",
+                apkName = "musica-v1.2.0.apk",
+                apkUrl = "$baseUrl/musica-v1.2.0.apk",
+                apkSha256 = null,
+                checksumsUrl = "$baseUrl/checksums.txt",
+                apkSize = apkBytes.size.toLong(),
+            )
+
+            val file = checker.downloadApkToCacheDir(
+                cacheDir = cacheDir,
+                info = info,
+                resolveMessage = { it.name },
+            )
+
+            assertNotNull(file)
+            assertTrue(file!!.isFile)
+            assertEquals(UpdateDownloadState.Ready(file, validSha), checker.downloadState.value)
+            assertTrue(AppUpdateChecker.verifyApkForInstall(file, validSha))
+            assertFalse(AppUpdateChecker.verifyApkForInstall(file, null))
+            assertFalse(AppUpdateChecker.verifyApkForInstall(file, ""))
+            assertFalse(AppUpdateChecker.verifyApkForInstall(file, "f".repeat(64)))
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+    private suspend fun withHttpServer(
+        routes: Map<String, ByteArray>,
+        block: suspend (baseUrl: String) -> Unit,
+    ) {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        routes.forEach { (path, payload) ->
+            server.createContext(path) { exchange ->
+                exchange.sendResponseHeaders(200, payload.size.toLong())
+                exchange.responseBody.use { it.write(payload) }
+            }
+        }
+        server.start()
+        try {
+            block("http://127.0.0.1:${server.address.port}")
+        } finally {
+            server.stop(0)
+        }
     }
 }

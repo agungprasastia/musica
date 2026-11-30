@@ -50,8 +50,17 @@ sealed interface UpdateDownloadState {
         val totalBytes: Long,
     ) : UpdateDownloadState
     data object Verifying : UpdateDownloadState
-    data class Ready(val file: File) : UpdateDownloadState
+    data class Ready(
+        val file: File,
+        val sha256: String = "",
+    ) : UpdateDownloadState
     data class Failed(val message: String) : UpdateDownloadState
+}
+
+internal enum class UpdateFailureReason {
+    MISSING_APK_URL,
+    CHECKSUM_UNAVAILABLE,
+    CHECKSUM_MISMATCH,
 }
 
 sealed interface UpdateCheckResult {
@@ -132,24 +141,55 @@ class AppUpdateChecker(
     suspend fun downloadApk(
         context: Context,
         info: UpdateInfo,
+    ): File? = downloadApkToCacheDir(
+        cacheDir = context.cacheDir,
+        info = info,
+        resolveMessage = { reason ->
+            when (reason) {
+                UpdateFailureReason.MISSING_APK_URL -> context.getString(R.string.update_failed_download)
+                UpdateFailureReason.CHECKSUM_UNAVAILABLE -> context.getString(R.string.update_checksum_unavailable)
+                UpdateFailureReason.CHECKSUM_MISMATCH -> context.getString(R.string.update_checksum_failed)
+            }
+        },
+        formatError = { error -> error.toFriendlyMessage(context) },
+    )
+
+    internal suspend fun downloadApkToCacheDir(
+        cacheDir: File,
+        info: UpdateInfo,
+        resolveMessage: (UpdateFailureReason) -> String,
+        formatError: (Throwable) -> String = { it.message ?: "Download error" },
     ): File? = withContext(Dispatchers.IO) {
         val url = info.apkUrl?.takeIf { it.isNotBlank() } ?: run {
             _downloadState.value = UpdateDownloadState.Failed(
-                context.getString(R.string.update_failed_download),
+                resolveMessage(UpdateFailureReason.MISSING_APK_URL),
             )
             return@withContext null
         }
 
         downloadCancelled = false
-        _downloadState.value = UpdateDownloadState.Downloading(0f, 0L, info.apkSize ?: -1L)
-
-        val updatesDir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
+        val updatesDir = File(cacheDir, CACHE_SUBDIR).apply { mkdirs() }
         val safeVersion = info.version.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val partFile = File(updatesDir, "musica-v$safeVersion.apk.part")
         val finalFile = File(updatesDir, "musica-v$safeVersion.apk")
 
         try {
+            // Fail closed: require a valid 64-char SHA-256 checksum before downloading or installing.
             val expectedSha256 = resolveExpectedSha256(info)
+                ?.trim()
+                ?.takeIf { HEX_64_REGEX.matches(it) }
+                ?.lowercase(Locale.ROOT)
+            if (expectedSha256 == null) {
+                partFile.delete()
+                finalFile.delete()
+                _downloadState.value = UpdateDownloadState.Failed(
+                    resolveMessage(UpdateFailureReason.CHECKSUM_UNAVAILABLE),
+                )
+                return@withContext null
+            }
+
+            _downloadState.value = UpdateDownloadState.Downloading(0f, 0L, info.apkSize ?: -1L)
+
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", "Musica/${BuildConfig.VERSION_NAME}")
@@ -158,7 +198,7 @@ class AppUpdateChecker(
             okHttp.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     _downloadState.value = UpdateDownloadState.Failed(
-                        IllegalStateException("HTTP ${response.code}").toFriendlyMessage(context),
+                        formatError(IllegalStateException("HTTP ${response.code}")),
                     )
                     return@withContext null
                 }
@@ -208,10 +248,11 @@ class AppUpdateChecker(
 
                 _downloadState.value = UpdateDownloadState.Verifying
                 val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!expectedSha256.isNullOrBlank() && !actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
                     partFile.delete()
+                    finalFile.delete()
                     _downloadState.value = UpdateDownloadState.Failed(
-                        context.getString(R.string.update_checksum_failed),
+                        resolveMessage(UpdateFailureReason.CHECKSUM_MISMATCH),
                     )
                     return@withContext null
                 }
@@ -221,7 +262,7 @@ class AppUpdateChecker(
                     partFile.copyTo(finalFile, overwrite = true)
                     partFile.delete()
                 }
-                _downloadState.value = UpdateDownloadState.Ready(finalFile)
+                _downloadState.value = UpdateDownloadState.Ready(finalFile, actualSha256)
                 finalFile
             }
         } catch (ce: CancellationException) {
@@ -233,14 +274,19 @@ class AppUpdateChecker(
             if (downloadCancelled) {
                 _downloadState.value = UpdateDownloadState.Idle
             } else {
-                _downloadState.value = UpdateDownloadState.Failed(e.toFriendlyMessage(context))
+                _downloadState.value = UpdateDownloadState.Failed(formatError(e))
             }
             null
         }
     }
 
     private fun resolveExpectedSha256(info: UpdateInfo): String? {
-        info.apkSha256?.takeIf { it.length == 64 }?.let { return it }
+        info.apkSha256
+            ?.trim()
+            ?.removePrefix("sha256:")
+            ?.takeIf { HEX_64_REGEX.matches(it) }
+            ?.lowercase(Locale.ROOT)
+            ?.let { return it }
         val checksumsUrl = info.checksumsUrl?.takeIf { it.isNotBlank() } ?: return null
         val assetName = info.apkName?.takeIf { it.isNotBlank() } ?: return null
         return runCatching {
@@ -264,8 +310,14 @@ class AppUpdateChecker(
         _downloadState.value = UpdateDownloadState.Idle
     }
 
-    fun installApk(context: Context, file: File): InstallLaunchResult {
-        if (!file.isFile) return InstallLaunchResult.FAILED
+    fun installApk(
+        context: Context,
+        file: File,
+        expectedSha256: String? = (downloadState.value as? UpdateDownloadState.Ready)
+            ?.takeIf { it.file == file }
+            ?.sha256,
+    ): InstallLaunchResult {
+        if (!verifyApkForInstall(file, expectedSha256)) return InstallLaunchResult.FAILED
         if (!context.packageManager.canRequestPackageInstalls()) {
             return runCatching {
                 val settingsIntent = Intent(
@@ -385,6 +437,33 @@ class AppUpdateChecker(
                 knownAbis.none { abi -> asset.name.contains(abi, ignoreCase = true) }
             }
             return universal ?: scoped.first()
+        }
+
+        internal fun verifyApkForInstall(file: File, expectedSha256: String?): Boolean {
+            if (!file.isFile) return false
+            val normalizedExpected = expectedSha256
+                ?.trim()
+                ?.removePrefix("sha256:")
+                ?.takeIf { HEX_64_REGEX.matches(it) }
+                ?: return false
+            val actual = computeFileSha256(file) ?: return false
+            return actual.equals(normalizedExpected, ignoreCase = true)
+        }
+
+        internal fun computeFileSha256(file: File): String? {
+            if (!file.isFile) return null
+            return runCatching {
+                val digest = MessageDigest.getInstance("SHA-256")
+                file.inputStream().buffered().use { input ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        digest.update(buffer, 0, read)
+                    }
+                }
+                digest.digest().joinToString("") { "%02x".format(it) }
+            }.getOrNull()
         }
 
         internal fun parseChecksumForAsset(checksumsText: String, assetName: String): String? {

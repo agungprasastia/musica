@@ -374,6 +374,7 @@
     <string name="update_later">Later</string>
     <string name="update_failed_download">Could not download update.</string>
     <string name="update_checksum_failed">Integrity check failed. Please try downloading again.</string>
+    <string name="update_checksum_unavailable">Checksum unavailable for this release. Install cancelled for your safety.</string>
     <string name="update_permission_needed">Allow Musica to install updates, then tap Install Now again.</string>
     <string name="update_install_failed">Could not open package installer.</string>
     <string name="update_check_title">Check for Updates</string>

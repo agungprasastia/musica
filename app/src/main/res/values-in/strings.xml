@@ -368,6 +368,7 @@
     <string name="update_later">Nanti</string>
     <string name="update_failed_download">Gagal mengunduh pembaruan.</string>
     <string name="update_checksum_failed">Verifikasi integritas gagal. Silakan unduh ulang.</string>
+    <string name="update_checksum_unavailable">Checksum tidak tersedia untuk rilis ini. Pemasangan dibatalkan demi keamanan.</string>
     <string name="update_permission_needed">Izinkan Musica memasang pembaruan, lalu ketuk Pasang Sekarang lagi.</string>
     <string name="update_install_failed">Tidak dapat membuka pemasang aplikasi.</string>
     <string name="update_check_title">Periksa Pembaruan</string>
