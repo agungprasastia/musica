@@ -1734,7 +1734,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onFailed: () -> Unit,
     ) {
         val ready = updateDownloadState.value as? UpdateDownloadState.Ready ?: return
-        when (container.updateChecker.installApk(getApplication(), ready.file)) {
+        when (container.updateChecker.installApk(getApplication(), ready.file, ready.sha256)) {
             InstallLaunchResult.LAUNCHED_INSTALLER -> Unit
             InstallLaunchResult.NEEDS_INSTALL_PERMISSION -> onPermissionNeeded()
             InstallLaunchResult.FAILED -> onFailed()

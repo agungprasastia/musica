@@ -69,17 +69,21 @@ jobs:
           KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
-            KS_FILE="${RUNNER_TEMP}/musica-release.jks"
-            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n[:space:]' | base64 --decode > "$KS_FILE"
-            echo "RELEASE_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
-            echo "RELEASE_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
-            echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "RELEASE_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
-            echo "Configured release signing keystore."
-          else
-            echo "::warning::Release keystore secrets are not set — falling back to debug signing. Configure RELEASE_KEYSTORE_* secrets for consistent in-place auto-updates."
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Release keystore secrets (RELEASE_KEYSTORE_BASE64, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD) must all be configured."
+            exit 1
           fi
+          KS_FILE="${RUNNER_TEMP}/musica-release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n[:space:]' | base64 --decode > "$KS_FILE"
+          if [ ! -s "$KS_FILE" ]; then
+            echo "::error::Decoded release keystore is empty."
+            exit 1
+          fi
+          echo "RELEASE_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+          echo "RELEASE_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+          echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "RELEASE_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+          echo "Configured release signing keystore."
 
       - name: Run unit tests and Android Lint
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug --console=plain
@@ -91,7 +95,7 @@ jobs:
         if: always()
         run: rm -f "${RUNNER_TEMP}/musica-release.jks"
 
-      - name: Package release APK
+      - name: Package and verify release APK
         run: |
           mkdir -p dist
           APK_FILE=$(find app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
@@ -103,6 +107,22 @@ jobs:
           OUT_APK="dist/musica-v${VERSION}.apk"
           cp "$APK_FILE" "$OUT_APK"
           echo "Packaged release APK: $OUT_APK"
+
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER=$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_ROOT/build-tools"
+            exit 1
+          fi
+          CERT_INFO=$("$APKSIGNER" verify --verbose --print-certs "$OUT_APK")
+          echo "$CERT_INFO"
+          if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
+            echo "::error::Release APK is signed with the debug certificate instead of the release keystore."
+            exit 1
+          fi
+
+          (cd dist && sha256sum "musica-v${VERSION}.apk" > checksums.txt && sha256sum -c checksums.txt)
+          echo "Verified APK signature and SHA-256 checksum."
 
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v7
@@ -135,13 +155,30 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate Checksums
+      - name: Verify APK signature and checksums before publishing
         run: |
           cd release-assets
-          sha256sum * > ../checksums.txt
-          mv ../checksums.txt ./checksums.txt
-          echo "Generated SHA256 checksums:"
+          if [ ! -s checksums.txt ]; then
+            echo "::error::checksums.txt missing from release assets"
+            exit 1
+          fi
+          sha256sum -c checksums.txt
           cat checksums.txt
+
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER=$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_ROOT/build-tools"
+            exit 1
+          fi
+          for apk in *.apk; do
+            CERT_INFO=$("$APKSIGNER" verify --print-certs "$apk")
+            echo "$CERT_INFO"
+            if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
+              echo "::error::Refusing to publish debug-signed APK: $apk"
+              exit 1
+            fi
+          done
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
