@@ -381,6 +381,12 @@
     <string name="update_checking">Checking…</string>
     <string name="update_up_to_date">Musica is up to date (v%1$s)</string>
     <string name="update_badge_desc">Update available</string>
+    <string name="stream_error_age_restricted">This track is age-restricted. Sign in with an eligible account to play it.</string>
+    <string name="stream_error_login_required">Sign in to YouTube Music to play this track.</string>
+    <string name="stream_error_geo_blocked">This track is not available in your region.</string>
+    <string name="stream_error_not_found">This track is unavailable, private, or removed.</string>
+    <string name="stream_error_expired">Stream link expired. Tap retry to reload.</string>
+    <string name="stream_error_network">Network error while loading audio. Check your connection.</string>
 
     <!-- Extended Player & UI Strings -->
     <string name="player_autoplay_off_hint">Autoplay is turned off</string>

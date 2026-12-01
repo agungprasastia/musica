@@ -108,13 +108,22 @@ class StreamResolver(
 
         return try {
             for (source in candidates) {
-                val resolved = runCatching { source.resolve(videoId, ceilingKbps) }
-                    .onFailure {
-                        if (it is CancellationException) throw it
-                        lastError = it
+                val resolved = try {
+                    source.resolve(videoId, ceilingKbps)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (se: StreamException) {
+                    if (se.streamError.isPermanent) {
+                        val permanentFailure = Result.failure<ResolvedStream>(se)
+                        mine.complete(permanentFailure)
+                        return permanentFailure
                     }
-                    .getOrNull()
-                    ?: continue
+                    lastError = se
+                    null
+                } catch (e: Throwable) {
+                    lastError = e
+                    null
+                } ?: continue
 
                 if (!shouldProbe || prober.isPlayable(resolved)) {
                     val stamped = resolved.copy(resolvedAtMs = now)
@@ -122,6 +131,10 @@ class StreamResolver(
                     val ok = Result.success(stamped)
                     mine.complete(ok)
                     return ok
+                } else {
+                    lastError = StreamException(
+                        StreamError.Expired("Probe rejected stream from ${source.name} for $videoId"),
+                    )
                 }
             }
 
