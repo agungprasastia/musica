@@ -14,12 +14,16 @@ import com.metrolist.innertubex.extraction.InnerTubeExtractor
 import com.metrolist.innertubex.extraction.TokenProvider
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
+import com.metrolist.innertubex.models.YouTubeClient
 import com.metrolist.innertubex.models.YouTubeLocale
 import com.music.musica.core.network.HttpClients
+import io.ktor.client.statement.bodyAsText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 
 /**
@@ -90,10 +94,32 @@ class InnerTubeXSource(
             maxKbps >= 256 -> AudioQuality.HIGH
             else -> AudioQuality.AUTO
         }
+
+        // Check playabilityStatus before running expensive PoToken minting and extraction.
+        // For age-gated content, rotate WEB_REMIX -> ANDROID_MUSIC -> WEB to find an eligible client.
+        val rotationOutcome = resolvePlayabilityWithRotation(
+            clients = AGE_GATE_ROTATION_CLIENTS,
+            checker = { client -> checkClientPlayability(client, videoId) },
+        )
+        val playableClient = when (rotationOutcome) {
+            is PlayabilityRotationOutcome.Playable -> rotationOutcome.client
+            is PlayabilityRotationOutcome.Unplayable -> throw StreamException(rotationOutcome.error)
+            PlayabilityRotationOutcome.CheckSkipped -> null
+        }
+
+        val hints = if (playableClient != null && playableClient != YouTubeClient.WEB_REMIX) {
+            ContentHints(
+                isAgeRestricted = true,
+                playbackClientOverrideId = playableClient.clientName,
+            ).withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true)
+        } else {
+            ContentHints()
+                .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true)
+        }
+
         val stream = extractor.extract(
             videoId = videoId,
-            hints = ContentHints()
-                .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true),
+            hints = hints,
             excludedClients = emptySet(),
             audioQuality = quality,
             clientPlaybackNonce = generateClientPlaybackNonce(),
@@ -109,6 +135,21 @@ class InnerTubeXSource(
             sourceClient = "InnerTubeX:${stream.clientName}",
             headers = stream.headers,
         )
+    }
+
+    private suspend fun checkClientPlayability(
+        client: YouTubeClient,
+        videoId: String,
+    ): PlayabilityCheckResult? = try {
+        val response = innerTube.player(client = client, videoId = videoId)
+        val body = response.bodyAsText()
+        val root = HttpClients.json.parseToJsonElement(body).jsonObject
+        PlayabilityStatusParser.parse(root)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (e: Throwable) {
+        Log.w(TAG, "Playability pre-check skipped for ${client.clientName}/$videoId: ${e.message}")
+        null
     }
 
     @Synchronized
@@ -139,9 +180,51 @@ class InnerTubeXSource(
             ?.forEach { it.delete() }
     }
 
+    internal sealed interface PlayabilityRotationOutcome<out T> {
+        data class Playable<T>(val client: T) : PlayabilityRotationOutcome<T>
+        data class Unplayable(val error: StreamError) : PlayabilityRotationOutcome<Nothing>
+        data object CheckSkipped : PlayabilityRotationOutcome<Nothing>
+    }
+
     companion object {
         private const val TAG = "MusicaITX"
         private const val DEFAULT_CONFIG_URL =
             "https://raw.githubusercontent.com/MetrolistGroup/innertubex/main/config/player-config.json"
+
+        internal val AGE_GATE_ROTATION_CLIENTS: List<YouTubeClient> = listOf(
+            YouTubeClient.WEB_REMIX,
+            YouTubeClient.ANDROID_MUSIC,
+            YouTubeClient.WEB,
+        )
+
+        internal suspend fun <T> resolvePlayabilityWithRotation(
+            clients: List<T>,
+            checker: suspend (T) -> PlayabilityCheckResult?,
+        ): PlayabilityRotationOutcome<T> {
+            var lastAgeError: StreamError.AgeRestricted? = null
+            for (client in clients) {
+                when (val result = checker(client)) {
+                    null -> return if (lastAgeError != null) {
+                        PlayabilityRotationOutcome.Unplayable(lastAgeError)
+                    } else {
+                        PlayabilityRotationOutcome.CheckSkipped
+                    }
+                    PlayabilityCheckResult.Playable -> return PlayabilityRotationOutcome.Playable(client)
+                    is PlayabilityCheckResult.Unplayable -> {
+                        val err = result.error
+                        if (err is StreamError.AgeRestricted) {
+                            lastAgeError = err
+                            continue
+                        }
+                        return PlayabilityRotationOutcome.Unplayable(err)
+                    }
+                }
+            }
+            return if (lastAgeError != null) {
+                PlayabilityRotationOutcome.Unplayable(lastAgeError)
+            } else {
+                PlayabilityRotationOutcome.CheckSkipped
+            }
+        }
     }
 }

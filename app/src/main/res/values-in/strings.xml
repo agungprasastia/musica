@@ -375,6 +375,12 @@
     <string name="update_checking">Memeriksa…</string>
     <string name="update_up_to_date">Musica sudah versi terbaru (v%1$s)</string>
     <string name="update_badge_desc">Pembaruan tersedia</string>
+    <string name="stream_error_age_restricted">Lagu ini dibatasi usia. Masuk dengan akun yang memenuhi syarat untuk memutarnya.</string>
+    <string name="stream_error_login_required">Masuk ke YouTube Music untuk memutar lagu ini.</string>
+    <string name="stream_error_geo_blocked">Lagu ini tidak tersedia di wilayah kamu.</string>
+    <string name="stream_error_not_found">Lagu ini tidak tersedia, bersifat pribadi, atau sudah dihapus.</string>
+    <string name="stream_error_expired">Tautan streaming kedaluwarsa. Ketuk coba lagi untuk memuat ulang.</string>
+    <string name="stream_error_network">Gangguan jaringan saat memuat audio. Periksa koneksimu.</string>
 
     <!-- Extended Player & UI Strings -->
     <string name="player_autoplay_off_hint">Putar otomatis dimatikan</string>

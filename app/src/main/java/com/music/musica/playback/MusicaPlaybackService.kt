@@ -872,7 +872,8 @@ class MusicaPlaybackService : MediaSessionService() {
                     }.getOrElse { err ->
                         lastResolveFailedVideoId = videoId
                         lastResolveFailedAtMs = System.currentTimeMillis()
-                        throw IOException("Failed to resolve stream for $videoId", err)
+                        throw (err as? com.music.musica.data.stream.StreamException)
+                            ?: IOException("Failed to resolve stream for $videoId", err)
                     }
 
                     if (lastResolveFailedVideoId == videoId) lastResolveFailedVideoId = null
@@ -1093,44 +1094,93 @@ class MusicaPlaybackService : MediaSessionService() {
                 return
             }
 
-            val canRetry = !container.audioCacheProvider.isDownloadCompleted(song.videoId) &&
-                (lastRetriedVideoId != song.videoId || retryCountForCurrent < MAX_RETRIES_PER_TRACK)
+            val currentTrackRetries = if (lastRetriedVideoId == song.videoId) retryCountForCurrent else 0
+            val nextIdx = queueManager.nextIndex(manualSkip = false)
+            val hasDifferentNext = nextIdx != null && nextIdx != queueManager.currentIndex
 
-            if (canRetry) {
-                val isSameTrack = lastRetriedVideoId == song.videoId
-                lastRetriedVideoId = song.videoId
-                retryCountForCurrent = if (isSameTrack) retryCountForCurrent + 1 else 1
-                retryJob?.cancel()
-                retryJob = serviceScope.launch {
-                    container.streamResolver.invalidate(song.videoId)
-                    container.audioCacheProvider.evictStreamTrack(song.videoId)
-                    val refreshed = container.streamResolver.resolve(song.videoId, forceRefresh = true)
-                    if (queueManager.currentSong?.videoId != song.videoId) return@launch
-                    if (refreshed.isSuccess) {
-                        loadCurrentFromQueue(autoPlay = true, resumeAtMs = resumePosition, resetRetry = false)
-                    } else {
-                        handleUnrecoverableTrackError(song, error)
+            val decision = PlaybackErrorPolicy.evaluate(
+                error = error,
+                isDownloaded = container.audioCacheProvider.isDownloadCompleted(song.videoId),
+                retryCountForTrack = currentTrackRetries,
+                maxRetriesPerTrack = MAX_RETRIES_PER_TRACK,
+                consecutiveAutoSkips = consecutiveAutoSkips,
+                maxConsecutiveAutoSkips = MAX_CONSECUTIVE_AUTO_SKIPS,
+                hasDifferentNext = hasDifferentNext,
+            )
+
+            when (decision) {
+                PlaybackErrorDecision.Retry -> {
+                    val isSameTrack = lastRetriedVideoId == song.videoId
+                    lastRetriedVideoId = song.videoId
+                    retryCountForCurrent = if (isSameTrack) retryCountForCurrent + 1 else 1
+                    retryJob?.cancel()
+                    retryJob = serviceScope.launch {
+                        container.streamResolver.invalidate(song.videoId)
+                        container.audioCacheProvider.evictStreamTrack(song.videoId)
+                        val refreshed = container.streamResolver.resolve(song.videoId, forceRefresh = true)
+                        if (queueManager.currentSong?.videoId != song.videoId) return@launch
+                        if (refreshed.isSuccess) {
+                            loadCurrentFromQueue(autoPlay = true, resumeAtMs = resumePosition, resetRetry = false)
+                        } else {
+                            handleUnrecoverableTrackError(song, refreshed.exceptionOrNull() ?: error)
+                        }
                     }
                 }
-            } else {
-                handleUnrecoverableTrackError(song, error)
+                is PlaybackErrorDecision.AutoSkip -> {
+                    consecutiveAutoSkips++
+                    val reasonText = decision.streamError?.toUserMessage(this@MusicaPlaybackService)
+                        ?: "Skipped unavailable track: ${song.title}"
+                    Log.w(
+                        TAG,
+                        "Auto-skipping unplayable track ${song.videoId} ($consecutiveAutoSkips/$MAX_CONSECUTIVE_AUTO_SKIPS): $reasonText",
+                    )
+                    _uiState.update { it.copy(errorMessage = reasonText) }
+                    skipNext(manual = false, resetAutoSkip = false)
+                }
+                is PlaybackErrorDecision.StopWithError -> {
+                    val reasonText = decision.streamError?.toUserMessage(this@MusicaPlaybackService)
+                        ?: error.toFriendlyMessage(this@MusicaPlaybackService)
+                    Log.w(
+                        TAG,
+                        "Stopping on unplayable track ${song.videoId} (permanent=${decision.isPermanent}): $reasonText",
+                    )
+                    _uiState.update { it.copy(errorMessage = reasonText) }
+                }
             }
         }
     }
 
-    private fun handleUnrecoverableTrackError(song: Song, error: PlaybackException) {
+    private fun handleUnrecoverableTrackError(song: Song, error: Throwable) {
         val nextIdx = queueManager.nextIndex(manualSkip = false)
         val hasDifferentNext = nextIdx != null && nextIdx != queueManager.currentIndex
-        if (hasDifferentNext && consecutiveAutoSkips < MAX_CONSECUTIVE_AUTO_SKIPS) {
-            consecutiveAutoSkips++
-            Log.w(
-                TAG,
-                "Auto-skipping unplayable track ${song.videoId} ($consecutiveAutoSkips/$MAX_CONSECUTIVE_AUTO_SKIPS)",
-            )
-            _uiState.update { it.copy(errorMessage = "Skipped unavailable track: ${song.title}") }
-            skipNext(manual = false, resetAutoSkip = false)
-        } else {
-            _uiState.update { it.copy(errorMessage = error.toFriendlyMessage(this)) }
+        val decision = PlaybackErrorPolicy.evaluate(
+            error = error,
+            isDownloaded = true,
+            retryCountForTrack = MAX_RETRIES_PER_TRACK,
+            maxRetriesPerTrack = MAX_RETRIES_PER_TRACK,
+            consecutiveAutoSkips = consecutiveAutoSkips,
+            maxConsecutiveAutoSkips = MAX_CONSECUTIVE_AUTO_SKIPS,
+            hasDifferentNext = hasDifferentNext,
+        )
+        when (decision) {
+            is PlaybackErrorDecision.AutoSkip -> {
+                consecutiveAutoSkips++
+                val reasonText = decision.streamError?.toUserMessage(this)
+                    ?: "Skipped unavailable track: ${song.title}"
+                Log.w(
+                    TAG,
+                    "Auto-skipping unplayable track ${song.videoId} ($consecutiveAutoSkips/$MAX_CONSECUTIVE_AUTO_SKIPS): $reasonText",
+                )
+                _uiState.update { it.copy(errorMessage = reasonText) }
+                skipNext(manual = false, resetAutoSkip = false)
+            }
+            is PlaybackErrorDecision.StopWithError,
+            PlaybackErrorDecision.Retry,
+            -> {
+                val streamErr = (decision as? PlaybackErrorDecision.StopWithError)?.streamError
+                val reasonText = streamErr?.toUserMessage(this) ?: error.toFriendlyMessage(this)
+                _uiState.update { it.copy(errorMessage = reasonText) }
+            }
         }
     }
 

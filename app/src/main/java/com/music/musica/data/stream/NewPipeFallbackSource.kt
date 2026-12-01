@@ -10,7 +10,18 @@ import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.exceptions.AccountTerminatedException
+import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException
+import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
+import org.schabi.newpipe.extractor.exceptions.ContentNotSupportedException
+import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException
+import org.schabi.newpipe.extractor.exceptions.PaidContentException
+import org.schabi.newpipe.extractor.exceptions.PrivateContentException
+import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException
+import org.schabi.newpipe.extractor.exceptions.UnsupportedContentInCountryException
+import org.schabi.newpipe.extractor.exceptions.YoutubeMusicPremiumContentException
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
+import java.io.IOException
 
 /**
  * Fallback YouTube stream source using NewPipeExtractor.
@@ -28,7 +39,31 @@ class NewPipeFallbackSource(
 
         val url = "https://www.youtube.com/watch?v=$videoId"
         val extractor = ServiceList.YouTube.getStreamExtractor(url)
-        extractor.fetchPage()
+        try {
+            extractor.fetchPage()
+        } catch (e: AgeRestrictedContentException) {
+            throw StreamException(StreamError.AgeRestricted(e.message), cause = e)
+        } catch (e: GeographicRestrictionException) {
+            throw StreamException(StreamError.GeoBlocked(e.message), cause = e)
+        } catch (e: UnsupportedContentInCountryException) {
+            throw StreamException(StreamError.GeoBlocked(e.message), cause = e)
+        } catch (e: SignInConfirmNotBotException) {
+            throw StreamException(StreamError.LoginRequired(e.message), cause = e)
+        } catch (e: PaidContentException) {
+            throw StreamException(StreamError.LoginRequired(e.message), cause = e)
+        } catch (e: YoutubeMusicPremiumContentException) {
+            throw StreamException(StreamError.LoginRequired(e.message), cause = e)
+        } catch (e: PrivateContentException) {
+            throw StreamException(StreamError.NotFound(e.message), cause = e)
+        } catch (e: AccountTerminatedException) {
+            throw StreamException(StreamError.NotFound(e.message), cause = e)
+        } catch (e: ContentNotAvailableException) {
+            throw StreamException(StreamError.NotFound(e.message), cause = e)
+        } catch (e: ContentNotSupportedException) {
+            throw StreamException(StreamError.NotFound(e.message), cause = e)
+        } catch (e: IOException) {
+            throw StreamException(StreamError.Network(e.message), cause = e)
+        }
 
         val streams = extractor.audioStreams
             .filter {
