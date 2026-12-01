@@ -174,6 +174,7 @@ fun SyncedLyricsPanel(
     onRequestOpenProviderSheet: (() -> Unit)? = null,
     onRequestOpenOffsetSheet: (() -> Unit)? = null,
     onRequestOpenShareSheet: ((Song, List<LyricsShareLine>, Bitmap?) -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -265,7 +266,9 @@ fun SyncedLyricsPanel(
                 }
 
                 is UiState.Error -> {
-                    EmptyLyricsNotice(
+                    LyricsErrorNotice(
+                        message = lyricsState.message,
+                        onRetry = onRetry,
                         onOpenProviders = {
                             if (onRequestOpenProviderSheet != null) onRequestOpenProviderSheet() else showProviderSheet = true
                         },
@@ -348,7 +351,7 @@ fun SyncedLyricsPanel(
                         val handoverRun = remember(song?.videoId) { HandoverRun() }
                         val handoverProgress = remember(song?.videoId) { Animatable(1f) }
                         var placedTrack by remember(song?.videoId) { mutableStateOf(false) }
-                        val anchorOffsetPx = remember(density) { with(density) { 48.dp.roundToPx() } }
+                        val anchorOffsetPx = remember(density) { with(density) { 44.dp.roundToPx() } }
 
                         LaunchedEffect(focusLine, browsing, isSynced) {
                             if (!isSynced || focusLine !in lines.indices || browsing || listState.isScrollInProgress) return@LaunchedEffect
@@ -437,11 +440,17 @@ fun SyncedLyricsPanel(
                                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                                         .drawWithContent {
                                             drawContent()
-                                            val topEdgePx = 28.dp.toPx().coerceAtMost(size.height * 0.18f)
-                                            val bottomEdgePx = 44.dp.toPx().coerceAtMost(size.height * 0.24f)
+                                            val topEdgePx = 52.dp.toPx().coerceAtMost(size.height * 0.20f)
+                                            val bottomEdgePx = 92.dp.toPx().coerceAtMost(size.height * 0.28f)
                                             drawRect(
                                                 brush = Brush.verticalGradient(
-                                                    colors = listOf(Color.Transparent, Color.Black),
+                                                    colorStops = arrayOf(
+                                                        0.00f to Color.Transparent,
+                                                        0.25f to Color.Black.copy(alpha = 0.14f),
+                                                        0.55f to Color.Black.copy(alpha = 0.52f),
+                                                        0.82f to Color.Black.copy(alpha = 0.88f),
+                                                        1.00f to Color.Black,
+                                                    ),
                                                     startY = 0f,
                                                     endY = topEdgePx,
                                                 ),
@@ -450,7 +459,13 @@ fun SyncedLyricsPanel(
                                             )
                                             drawRect(
                                                 brush = Brush.verticalGradient(
-                                                    colors = listOf(Color.Black, Color.Transparent),
+                                                    colorStops = arrayOf(
+                                                        0.00f to Color.Black,
+                                                        0.18f to Color.Black.copy(alpha = 0.88f),
+                                                        0.45f to Color.Black.copy(alpha = 0.52f),
+                                                        0.75f to Color.Black.copy(alpha = 0.14f),
+                                                        1.00f to Color.Transparent,
+                                                    ),
                                                     startY = size.height - bottomEdgePx,
                                                     endY = size.height,
                                                 ),
@@ -460,12 +475,12 @@ fun SyncedLyricsPanel(
                                             )
                                         },
                                     contentPadding = PaddingValues(
-                                        start = 24.dp - GLOW_ROOM,
-                                        end = 24.dp - GLOW_ROOM,
-                                        top = 36.dp - GLOW_ROOM,
-                                        bottom = 190.dp,
+                                        start = 26.dp - GLOW_ROOM,
+                                        end = 26.dp - GLOW_ROOM,
+                                        top = 52.dp,
+                                        bottom = 200.dp,
                                     ),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(18.dp),
                                 ) {
                                     itemsIndexed(
                                         items = lines,
@@ -584,41 +599,41 @@ fun SyncedLyricsPanel(
                                         },
                                     )
                                 }
-                            }
-
-                            AnimatedVisibility(
-                                visible = showInlineControls && !picking,
-                                enter = fadeIn(tween(200)),
-                                exit = fadeOut(tween(180)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = showInlineControls && !picking,
+                                    enter = fadeIn(tween(200)),
+                                    exit = fadeOut(tween(180)),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 22.dp, vertical = 12.dp),
                                 ) {
-                                    LyricsCircleToggleButton(
-                                        icon = Icons.Rounded.Language,
-                                        contentDescription = stringResource(R.string.lyrics_romanize),
-                                        active = displayMode == LyricsDisplayMode.ROMANIZED,
-                                        loading = translationLoading && displayMode == LyricsDisplayMode.ROMANIZED,
-                                        onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onToggleRomanize()
-                                        },
-                                    )
-                                    LyricsCircleToggleButton(
-                                        icon = Icons.Rounded.Translate,
-                                        contentDescription = stringResource(R.string.lyrics_translate),
-                                        active = displayMode == LyricsDisplayMode.TRANSLATED,
-                                        loading = translationLoading && displayMode == LyricsDisplayMode.TRANSLATED,
-                                        onClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onToggleTranslate()
-                                        },
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        LyricsCircleToggleButton(
+                                            icon = Icons.Rounded.Language,
+                                            contentDescription = stringResource(R.string.lyrics_romanize),
+                                            active = displayMode == LyricsDisplayMode.ROMANIZED,
+                                            loading = translationLoading && displayMode == LyricsDisplayMode.ROMANIZED,
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onToggleRomanize()
+                                            },
+                                        )
+                                        LyricsCircleToggleButton(
+                                            icon = Icons.Rounded.Translate,
+                                            contentDescription = stringResource(R.string.lyrics_translate),
+                                            active = displayMode == LyricsDisplayMode.TRANSLATED,
+                                            loading = translationLoading && displayMode == LyricsDisplayMode.TRANSLATED,
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onToggleTranslate()
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }

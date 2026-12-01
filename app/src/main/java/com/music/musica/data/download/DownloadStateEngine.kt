@@ -7,11 +7,25 @@ import androidx.media3.exoplayer.offline.Download
 import com.music.musica.core.database.DownloadEntity
 import com.music.musica.core.model.DownloadState
 import com.music.musica.core.model.Song
+import com.music.musica.data.stream.PlayabilityStatusParser
+import com.music.musica.data.stream.StreamError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
+
+object DownloadFailureReason {
+    const val INSUFFICIENT_STORAGE = "INSUFFICIENT_STORAGE"
+    const val NO_NETWORK = "NO_NETWORK"
+    const val UNAVAILABLE = "UNAVAILABLE"
+    const val CORRUPT_FILE = "CORRUPT_FILE"
+    const val INTERRUPTED = "INTERRUPTED"
+}
 
 internal data class DownloadSnapshot(
     val videoId: String,
@@ -19,6 +33,7 @@ internal data class DownloadSnapshot(
     val percentDownloaded: Float,
     val contentLength: Long,
     val bytesDownloaded: Long,
+    val failureReason: String? = null,
 )
 
 internal interface DownloadStorePort {
@@ -28,15 +43,18 @@ internal interface DownloadStorePort {
     suspend fun delete(videoId: String)
     suspend fun getCompletedIds(): List<String>
     suspend fun getIncompleteIds(): List<String>
+    suspend fun getFailedDownloads(): List<Pair<Song, DownloadEntity>>
 }
 
 internal interface DownloadCachePort {
+    fun hasCachedBytes(videoId: String): Boolean
     fun isDownloadCompleted(videoId: String): Boolean
     fun markCompleted(videoId: String)
     fun unmarkCompleted(videoId: String)
     fun removeDownload(videoId: String)
     fun syncCompletedIds(ids: Collection<String>)
     fun invalidateStream(videoId: String)
+    fun availableStorageBytes(): Long = Long.MAX_VALUE
 }
 
 internal interface DownloadDispatcherPort {
@@ -57,6 +75,7 @@ internal class DownloadStateEngine(
     private val dispatcher: DownloadDispatcherPort,
     private val qualityKbpsProvider: () -> Int = { 256 },
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val minFreeStorageBytes: Long = DEFAULT_MIN_FREE_STORAGE_BYTES,
     private val onWarn: (String) -> Unit = { msg -> Log.w(TAG, msg) },
 ) {
     private val collectionMeta = ConcurrentHashMap<String, Pair<String?, String?>>()
@@ -108,15 +127,43 @@ internal class DownloadStateEngine(
                     }
                 }
 
+                val preservedProgress = if (forceRequeue) {
+                    existing?.progressPercent?.coerceIn(0, 99) ?: 0
+                } else {
+                    0
+                }
+
+                val availableBytes = cache.availableStorageBytes()
+                if (availableBytes in 0L until minFreeStorageBytes) {
+                    activeDownloadEpoch.remove(song.videoId)
+                    onWarn("Skipping download ${song.videoId}: insufficient storage (${availableBytes / (1024 * 1024)} MB free)")
+                    store.upsert(
+                        DownloadEntity(
+                            videoId = song.videoId,
+                            status = DownloadState.FAILED.name,
+                            progressPercent = preservedProgress,
+                            fileSizeBytes = existing?.fileSizeBytes ?: 0L,
+                            qualityKbps = existing?.qualityKbps ?: qualityKbpsProvider().coerceAtMost(320),
+                            updatedAtMs = clockMs(),
+                            collectionId = resolvedColId,
+                            collectionTitle = resolvedColTitle,
+                            failureReason = DownloadFailureReason.INSUFFICIENT_STORAGE,
+                        ),
+                    )
+                    return@launch
+                }
+
                 store.upsert(
                     DownloadEntity(
                         videoId = song.videoId,
                         status = DownloadState.QUEUED.name,
-                        progressPercent = 0,
+                        progressPercent = preservedProgress,
+                        fileSizeBytes = existing?.fileSizeBytes ?: 0L,
                         qualityKbps = qualityKbpsProvider().coerceAtMost(320),
                         updatedAtMs = clockMs(),
                         collectionId = resolvedColId,
                         collectionTitle = resolvedColTitle,
+                        failureReason = null,
                     ),
                 )
 
@@ -138,10 +185,46 @@ internal class DownloadStateEngine(
             val existing = runCatching { store.get(song.videoId) }.getOrNull()
             val colId = existing?.collectionId ?: collectionMeta[song.videoId]?.first
             val colTitle = existing?.collectionTitle ?: collectionMeta[song.videoId]?.second
+            // Invalidate expired stream URL and ensure track isn't marked completed,
+            // while preserving partial cached bytes in downloadCache so Media3 resumes.
             cache.invalidateStream(song.videoId)
-            cache.removeDownload(song.videoId)
+            cache.unmarkCompleted(song.videoId)
             // Media3's mergeRequest resets STATE_FAILED -> STATE_QUEUED without a racy remove callback.
             enqueue(song, colId, colTitle, forceRequeue = true)
+        }
+    }
+
+    fun markCorrupt(videoId: String, reason: String = DownloadFailureReason.CORRUPT_FILE) {
+        activeDownloadEpoch.remove(videoId)
+        cache.removeDownload(videoId)
+        ioScope.launch {
+            runCatching {
+                val existing = store.get(videoId) ?: return@launch
+                store.upsert(
+                    existing.copy(
+                        status = DownloadState.FAILED.name,
+                        progressPercent = 0,
+                        updatedAtMs = clockMs(),
+                        failureReason = reason,
+                    ),
+                )
+            }.onFailure { err ->
+                onWarn("Failed to mark download $videoId corrupt: ${err.message}")
+            }
+        }
+    }
+
+    fun retryRetryableFailures() {
+        ioScope.launch {
+            val failed = runCatching { store.getFailedDownloads() }.getOrElse { err ->
+                onWarn("Failed to inspect failed downloads for recovery: ${err.message}")
+                return@launch
+            }
+            failed.forEach { (song, entity) ->
+                if (isAutoRetryable(entity.failureReason)) {
+                    retry(song)
+                }
+            }
         }
     }
 
@@ -190,12 +273,24 @@ internal class DownloadStateEngine(
                                 existing.copy(
                                     status = DownloadState.FAILED.name,
                                     progressPercent = 0,
+                                    failureReason = existing.failureReason ?: DownloadFailureReason.INTERRUPTED,
                                 ),
                             )
                         }
                     }
                 }
-                cache.syncCompletedIds(store.getCompletedIds())
+                val completed = store.getCompletedIds()
+                val validCompleted = mutableListOf<String>()
+                completed.forEach { id ->
+                    if (cache.hasCachedBytes(id)) {
+                        validCompleted += id
+                    } else {
+                        onWarn("Pruning stale completed download row $id with missing cached bytes")
+                        cache.removeDownload(id)
+                        store.delete(id)
+                    }
+                }
+                cache.syncCompletedIds(validCompleted)
             }.onFailure { err ->
                 onWarn("Failed to reconcile orphaned downloads: ${err.message}")
             }
@@ -210,6 +305,10 @@ internal class DownloadStateEngine(
             DownloadState.DOWNLOADING -> {
                 val raw = snapshot.percentDownloaded
                 if (raw >= 0f) raw.roundToInt().coerceIn(0, 99) else 0
+            }
+            DownloadState.FAILED -> {
+                val raw = snapshot.percentDownloaded
+                if (raw > 0f) raw.roundToInt().coerceIn(0, 99) else -1
             }
             else -> 0
         }
@@ -244,20 +343,27 @@ internal class DownloadStateEngine(
                     return@launch
                 }
                 val meta = collectionMeta[videoId]
+                val resolvedPct = if (pct >= 0) pct else (existing?.progressPercent?.coerceIn(0, 99) ?: 0)
+                val resolvedFailureReason = if (state == DownloadState.FAILED) {
+                    snapshot.failureReason ?: existing?.failureReason
+                } else {
+                    null
+                }
                 store.upsert(
                     DownloadEntity(
                         videoId = videoId,
                         status = state.name,
-                        progressPercent = pct,
+                        progressPercent = resolvedPct,
                         fileSizeBytes = if (sizeBytes > 0L) sizeBytes else existing?.fileSizeBytes ?: 0L,
                         qualityKbps = existing?.qualityKbps ?: qualityKbpsProvider().coerceAtMost(320),
-                        updatedAtMs = if (state == DownloadState.COMPLETED) {
+                        updatedAtMs = if (state == DownloadState.COMPLETED || state == DownloadState.FAILED) {
                             clockMs()
                         } else {
                             existing?.updatedAtMs ?: clockMs()
                         },
                         collectionId = existing?.collectionId ?: meta?.first,
                         collectionTitle = existing?.collectionTitle ?: meta?.second,
+                        failureReason = resolvedFailureReason,
                     ),
                 )
             }.onFailure { err ->
@@ -268,6 +374,7 @@ internal class DownloadStateEngine(
 
     companion object {
         private const val TAG = "MusicaDownloads"
+        internal const val DEFAULT_MIN_FREE_STORAGE_BYTES = 100L * 1024L * 1024L
 
         internal fun mapMedia3State(media3State: Int): DownloadState = when (media3State) {
             Download.STATE_QUEUED -> DownloadState.QUEUED
@@ -275,6 +382,51 @@ internal class DownloadStateEngine(
             Download.STATE_COMPLETED -> DownloadState.COMPLETED
             Download.STATE_FAILED, Download.STATE_STOPPED -> DownloadState.FAILED
             else -> DownloadState.NOT_DOWNLOADED
+        }
+
+        internal fun classifyFailureReason(error: Throwable?): String? {
+            if (error == null) return null
+            var cur: Throwable? = error
+            var depth = 0
+            while (cur != null && depth < 10) {
+                val msg = cur.message.orEmpty()
+                if (msg.contains("ENOSPC", ignoreCase = true) ||
+                    msg.contains("no space left", ignoreCase = true) ||
+                    msg.contains("not enough space", ignoreCase = true)
+                ) {
+                    return DownloadFailureReason.INSUFFICIENT_STORAGE
+                }
+                if (cur is UnknownHostException ||
+                    cur is ConnectException ||
+                    cur is SocketTimeoutException ||
+                    cur is NoRouteToHostException
+                ) {
+                    return DownloadFailureReason.NO_NETWORK
+                }
+                cur = cur.cause
+                depth++
+            }
+            val streamErr = PlayabilityStatusParser.findStreamError(error)
+            if (streamErr != null) {
+                return when {
+                    streamErr.isPermanent -> DownloadFailureReason.UNAVAILABLE
+                    streamErr is StreamError.Network -> DownloadFailureReason.NO_NETWORK
+                    else -> null
+                }
+            }
+            return error.message
+                ?.replace('\n', ' ')
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.take(80)
+        }
+
+        internal fun isAutoRetryable(reason: String?): Boolean = when (reason) {
+            DownloadFailureReason.INSUFFICIENT_STORAGE,
+            DownloadFailureReason.UNAVAILABLE,
+            DownloadFailureReason.CORRUPT_FILE,
+            -> false
+            else -> true
         }
     }
 }

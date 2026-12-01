@@ -55,6 +55,7 @@ internal fun SettingsOverlayHost(
     val resources = LocalResources.current
     val networkType by vm.networkType.collectAsStateWithLifecycle()
     val audioCacheBytes by vm.audioCacheBytes.collectAsStateWithLifecycle()
+    val downloadCacheBytes by vm.downloadCacheBytes.collectAsStateWithLifecycle()
     val availableUpdate by vm.availableUpdate.collectAsStateWithLifecycle()
     val checkingUpdate by vm.checkingUpdate.collectAsStateWithLifecycle()
     SettingsScreen(
@@ -63,6 +64,7 @@ internal fun SettingsOverlayHost(
         isSignedIn = authSession?.isSignedIn == true,
         networkType = networkType,
         audioCacheBytes = audioCacheBytes,
+        downloadCacheBytes = downloadCacheBytes,
         hazeState = hazeState,
         frostedGlassEnabled = settings.frostedGlassEnabled,
         bottomPadding = bottomPadding,
@@ -192,6 +194,7 @@ internal fun DownloadsOverlayHost(
     hazeState: HazeState,
     frostedGlassEnabled: Boolean,
     bottomPadding: Dp,
+    onRequestNotifications: () -> Unit,
     onBack: () -> Unit,
 ) {
     val downloads by vm.downloads.collectAsStateWithLifecycle()
@@ -208,7 +211,10 @@ internal fun DownloadsOverlayHost(
         onPlayTracks = { songs, idx ->
             vm.playTracks(songs, idx, shuffled = false, sourceLabel = downloadsLabel)
         },
-        onRetryDownload = vm::retryDownload,
+        onRetryDownload = { song ->
+            onRequestNotifications()
+            vm.retryDownload(song)
+        },
         onCancelDownload = vm::cancelDownload,
         onRemoveDownload = vm::removeDownload,
     )
@@ -286,6 +292,7 @@ internal fun NowPlayingOverlayHost(
                 onSelectProvider = { src ->
                     currentSong?.let { vm.selectOrFetchLyricsProvider(it, src) }
                 },
+                onRetry = vm::retryLyrics,
                 onToggleRomanize = vm::toggleLyricsRomanization,
                 onToggleTranslate = vm::toggleLyricsTranslation,
                 onSetShowLyricsCardLogo = vm::setShowLyricsCardLogo,
@@ -341,6 +348,7 @@ internal fun DetailOverlayHost(
     val resources = LocalResources.current
     val detailStates by vm.detailStates.collectAsStateWithLifecycle()
     val detailLoadingMore by vm.detailLoadingMore.collectAsStateWithLifecycle()
+    val detailLoadMoreError by vm.detailLoadMoreError.collectAsStateWithLifecycle()
     val detailState = detailStates[route.entryId] ?: UiState.Loading
     DetailScreen(
         state = detailState,
@@ -350,6 +358,7 @@ internal fun DetailOverlayHost(
         subscribedArtistIds = subscribedArtistIds,
         savedCollectionIds = savedCollectionIds,
         isLoadingMore = detailLoadingMore,
+        loadMoreError = detailLoadMoreError,
         hazeState = hazeState,
         frostedGlassEnabled = settings.frostedGlassEnabled,
         fullBleedCoverArt = settings.fullBleedCoverArt,

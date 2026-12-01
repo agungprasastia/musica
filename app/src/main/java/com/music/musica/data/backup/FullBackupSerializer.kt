@@ -17,9 +17,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
 @Serializable
 data class SongBackup(
@@ -92,7 +97,10 @@ data class MusicaBackupV2(
 }
 
 sealed interface ParsedBackup {
-    data class FullV2(val data: MusicaBackupV2) : ParsedBackup
+    data class FullV2(
+        val data: MusicaBackupV2,
+        val skippedEntries: Int = 0,
+    ) : ParsedBackup
     data class SettingsOnlyV1(val settings: UserSettings) : ParsedBackup
 }
 
@@ -105,6 +113,7 @@ enum class BackupImportMode {
 
 enum class BackupImportErrorKind {
     UNSUPPORTED_VERSION,
+    FILE_TOO_LARGE,
     INVALID_FORMAT,
     DATABASE_ERROR,
     SETTINGS_ERROR,
@@ -121,6 +130,7 @@ sealed interface BackupImportResult {
         val artistsImported: Int,
         val collectionsImported: Int,
         val restoredLanguage: AppLanguage,
+        val skippedEntries: Int = 0,
     ) : BackupImportResult
 
     data class Failure(
@@ -136,6 +146,13 @@ class UnsupportedBackupVersionException(
     val maxSupportedVersion: Int,
 ) : IllegalArgumentException(
     "Unsupported backup schemaVersion $foundVersion (max supported: $maxSupportedVersion)",
+)
+
+class BackupTooLargeException(
+    val actualBytes: Long,
+    val maxBytes: Long,
+) : IllegalArgumentException(
+    "Backup file exceeds maximum allowed size (${maxBytes / (1024 * 1024)} MB)",
 )
 
 internal class BackupSettingsRestoreException(cause: Throwable) :
@@ -248,10 +265,35 @@ object FullBackupSerializer {
         "equalizerBands",
     )
 
+    const val MAX_BACKUP_FILE_BYTES: Long = 25L * 1024L * 1024L
+
+    /**
+     * Reads UTF-8 text from [input] in bounded chunks, aborting immediately with
+     * [BackupTooLargeException] if the stream exceeds [maxBytes] (preventing OOM on hostile/corrupt files).
+     */
+    fun readBoundedUtf8(input: InputStream, maxBytes: Long = MAX_BACKUP_FILE_BYTES): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                throw BackupTooLargeException(actualBytes = total, maxBytes = maxBytes)
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
     fun encodeV2(backup: MusicaBackupV2): String =
         HttpClients.json.encodeToString(backup)
 
-    fun parse(rawJson: String): ParsedBackup {
+    fun parse(rawJson: String, maxBytes: Long = MAX_BACKUP_FILE_BYTES): ParsedBackup {
+        if (rawJson.length.toLong() > maxBytes) {
+            throw BackupTooLargeException(actualBytes = rawJson.length.toLong(), maxBytes = maxBytes)
+        }
         val cleaned = rawJson.removePrefix("\uFEFF").trim()
         val element = HttpClients.json.parseToJsonElement(cleaned)
         val obj = element as? JsonObject
@@ -266,15 +308,71 @@ object FullBackupSerializer {
         }
 
         return if (version == MusicaBackupV2.SCHEMA_VERSION || obj.containsKey("settings")) {
-            val v2 = HttpClients.json.decodeFromString<MusicaBackupV2>(cleaned)
-            ParsedBackup.FullV2(v2)
+            parseResilientV2(obj, version ?: MusicaBackupV2.SCHEMA_VERSION)
         } else {
             if (obj.keys.none { it in KNOWN_V1_SETTINGS_KEYS }) {
                 throw IllegalArgumentException("Unrecognized backup JSON format")
             }
-            val v1Settings = HttpClients.json.decodeFromString<UserSettings>(cleaned)
+            val v1Settings = HttpClients.json.decodeFromJsonElement<UserSettings>(obj)
             ParsedBackup.SettingsOnlyV1(v1Settings)
         }
+    }
+
+    private inline fun <reified T> decodeListResilient(
+        array: JsonArray?,
+        isValid: (T) -> Boolean = { true },
+    ): Pair<List<T>, Int> {
+        if (array == null) return emptyList<T>() to 0
+        val out = ArrayList<T>(array.size)
+        var skipped = 0
+        for (elem in array) {
+            val decoded = runCatching { HttpClients.json.decodeFromJsonElement<T>(elem) }.getOrNull()
+            if (decoded != null && isValid(decoded)) {
+                out += decoded
+            } else {
+                skipped++
+            }
+        }
+        return out to skipped
+    }
+
+    private fun parseResilientV2(obj: JsonObject, version: Int): ParsedBackup.FullV2 {
+        val exportedAtMs = (obj["exportedAtMs"] as? JsonPrimitive)?.longOrNull ?: System.currentTimeMillis()
+        val settingsObj = obj["settings"]
+        val settings = if (settingsObj != null) {
+            HttpClients.json.decodeFromJsonElement<UserSettings>(settingsObj)
+        } else {
+            UserSettings()
+        }
+        val (songs, skippedSongs) = decodeListResilient<SongBackup>(obj["songs"] as? JsonArray) {
+            it.videoId.isNotBlank() && it.title.isNotBlank()
+        }
+        val (playlists, skippedPlaylists) = decodeListResilient<PlaylistBackup>(obj["playlists"] as? JsonArray) {
+            it.playlistId.isNotBlank() && it.title.isNotBlank()
+        }
+        val (history, skippedHistory) = decodeListResilient<PlayHistoryBackup>(obj["playHistory"] as? JsonArray) {
+            it.videoId.isNotBlank() && it.playedAtMs > 0L
+        }
+        val (artists, skippedArtists) = decodeListResilient<SubscribedArtistBackup>(obj["subscribedArtists"] as? JsonArray) {
+            it.browseId.isNotBlank() && it.name.isNotBlank()
+        }
+        val (collections, skippedCollections) = decodeListResilient<SavedCollectionBackup>(obj["savedCollections"] as? JsonArray) {
+            it.browseId.isNotBlank() && it.title.isNotBlank()
+        }
+        val totalSkipped = skippedSongs + skippedPlaylists + skippedHistory + skippedArtists + skippedCollections
+        return ParsedBackup.FullV2(
+            data = MusicaBackupV2(
+                schemaVersion = version,
+                exportedAtMs = exportedAtMs,
+                settings = settings,
+                songs = songs,
+                playlists = playlists,
+                playHistory = history,
+                subscribedArtists = artists,
+                savedCollections = collections,
+            ),
+            skippedEntries = totalSkipped,
+        )
     }
 
     suspend fun exportFromDatabase(
@@ -391,6 +489,11 @@ object FullBackupSerializer {
                 foundVersion = u.foundVersion,
                 maxSupportedVersion = u.maxSupportedVersion,
             )
+        } catch (large: BackupTooLargeException) {
+            return BackupImportResult.Failure(
+                kind = BackupImportErrorKind.FILE_TOO_LARGE,
+                detail = large.message ?: "Backup file is too large",
+            )
         } catch (e: Throwable) {
             return BackupImportResult.Failure(
                 kind = BackupImportErrorKind.INVALID_FORMAT,
@@ -422,7 +525,7 @@ object FullBackupSerializer {
                 }
             }
 
-            is ParsedBackup.FullV2 -> importV2Atomically(db, settings, parsed.data, mode)
+            is ParsedBackup.FullV2 -> importV2Atomically(db, settings, parsed.data, mode, parsed.skippedEntries)
         }
     }
 
@@ -431,6 +534,7 @@ object FullBackupSerializer {
         settings: BackupSettingsGateway,
         data: MusicaBackupV2,
         mode: BackupImportMode,
+        skippedEntries: Int = 0,
     ): BackupImportResult {
         val previousSettings = runCatching { settings.readCurrent() }.getOrNull()
         var settingsApplied = false
@@ -592,6 +696,7 @@ object FullBackupSerializer {
                 artistsImported = data.subscribedArtists.size,
                 collectionsImported = data.savedCollections.size,
                 restoredLanguage = data.settings.appLanguage,
+                skippedEntries = skippedEntries,
             )
         } catch (ce: CancellationException) {
             if (settingsApplied && previousSettings != null) {

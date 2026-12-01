@@ -1,12 +1,8 @@
 package com.music.musica.ui
 
-import android.Manifest
-import android.os.Build
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
@@ -58,7 +54,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -79,8 +74,8 @@ import com.music.musica.core.model.TopPick
 import com.music.musica.core.model.TopPickKind
 import com.music.musica.core.model.UiState
 import com.music.musica.core.settings.UserSettings
-import com.music.musica.playback.AudioOutputRouter
 import com.music.musica.playback.EqualizerPreset
+import com.music.musica.playback.rememberAudioOutputPicker
 import com.music.musica.playback.rememberAudioOutputSnapshot
 import com.music.musica.ui.components.BrowseActionTarget
 import com.music.musica.ui.components.FloatingGlassNavRail
@@ -126,7 +121,6 @@ internal fun MusicaAppRoot(
     onShareSong: (Song) -> Unit,
     onRequestNotificationPermission: () -> Unit = {},
 ) {
-    val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
 
@@ -136,6 +130,7 @@ internal fun MusicaAppRoot(
     val settings = loadedSettings ?: initialSettings
     val authSession by vm.authSession.collectAsStateWithLifecycle()
     val authNotice by vm.authNotice.collectAsStateWithLifecycle()
+    val libraryNotice by vm.libraryNotice.collectAsStateWithLifecycle()
     val playerState by vm.playerState.collectAsStateWithLifecycle()
     val likedIds by vm.likedIds.collectAsStateWithLifecycle()
     val dislikedIds by vm.dislikedIds.collectAsStateWithLifecycle()
@@ -150,8 +145,6 @@ internal fun MusicaAppRoot(
     var nowPlayingExpanded by rememberSaveable { mutableStateOf(false) }
     var onboardingLoginOpen by rememberSaveable { mutableStateOf(false) }
     var onboardingCompleting by rememberSaveable { mutableStateOf(false) }
-    var btPermissionRequestedOnce by rememberSaveable { mutableStateOf(false) }
-    var notificationPermissionAsked by rememberSaveable { mutableStateOf(false) }
     var appForeground by remember { mutableStateOf(true) }
     var audioOutputRefreshKey by remember { mutableIntStateOf(0) }
     var resumeTick by remember { mutableIntStateOf(0) }
@@ -190,14 +183,9 @@ internal fun MusicaAppRoot(
         }
     }
 
-    val requestNotificationsOnce: () -> Unit = remember(onRequestNotificationPermission) {
-        {
-            if (!notificationPermissionAsked) {
-                notificationPermissionAsked = true
-                onRequestNotificationPermission()
-            }
-        }
-    }
+    // Asked only when initiating or retrying an offline download (never on launch or playback),
+    // matching BitChord's just-in-time permission flow.
+    val requestDownloadNotifications: () -> Unit = onRequestNotificationPermission
 
     LaunchedEffect(playerState.currentSong) {
         if (playerState.currentSong == null) {
@@ -205,9 +193,6 @@ internal fun MusicaAppRoot(
         } else if (nowPlayingExpanded && !playerSheetMotion.isVisible) {
             playerSheetMotion.syncRestoredExpanded(true)
         }
-    }
-    LaunchedEffect(settings.onboardingCompleted, playerState.isPlaying) {
-        if (settings.onboardingCompleted && playerState.isPlaying) requestNotificationsOnce()
     }
     LaunchedEffect(settings.onboardingCompleted) {
         if (settings.onboardingCompleted) onboardingCompleting = false
@@ -220,6 +205,11 @@ internal fun MusicaAppRoot(
         }
         showSnackbar(message, null, null)
         vm.consumeAuthNotice()
+    }
+    LaunchedEffect(libraryNotice) {
+        val msg = libraryNotice ?: return@LaunchedEffect
+        showSnackbar(msg, null, null)
+        vm.consumeLibraryNotice()
     }
     LaunchedEffect(playerState.errorMessage) {
         val msg = playerState.errorMessage
@@ -239,11 +229,10 @@ internal fun MusicaAppRoot(
         appForeground = false
     }
 
-    val btPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) {
-        audioOutputRefreshKey++
-    }
+    val openAudioOutput = rememberAudioOutputPicker(
+        onGranted = { audioOutputRefreshKey++ },
+        onOpen = { overlay.showAudioOutputSheet = true },
+    )
 
     val backupActions = rememberBackupLauncherActions(
         vm = vm,
@@ -663,6 +652,7 @@ internal fun MusicaAppRoot(
                                 hazeState = hazeState,
                                 frostedGlassEnabled = settings.frostedGlassEnabled,
                                 bottomPadding = chromeBottomPadding,
+                                onRequestNotifications = requestDownloadNotifications,
                                 onBack = { navigator.pop() },
                             )
 
@@ -679,7 +669,7 @@ internal fun MusicaAppRoot(
                                 effectiveReduceAnimation = effectiveReduceAnimation,
                                 bottomPadding = chromeBottomPadding,
                                 onBack = { navigator.pop() },
-                                onRequestNotificationsOnce = requestNotificationsOnce,
+                                onRequestNotificationsOnce = requestDownloadNotifications,
                                 onOpenBrowseMore = onOpenBrowseMore,
                                 onOpenSongMore = onOpenSongMore,
                                 onPlayNext = onPlayNextWithToast,
@@ -946,16 +936,7 @@ internal fun MusicaAppRoot(
                         onOpenLyricsShare = { song, lines, bmp ->
                             overlay.lyricsShareRequest = LyricsShareRequest(song, lines, bmp)
                         },
-                        onOpenAudioOutput = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                                AudioOutputRouter.needsBluetoothConnectPermission(context) &&
-                                !btPermissionRequestedOnce
-                            ) {
-                                btPermissionRequestedOnce = true
-                                btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                            }
-                            overlay.showAudioOutputSheet = true
-                        },
+                        onOpenAudioOutput = openAudioOutput,
                         sheetMotion = playerSheetMotion,
                     )
                 }
@@ -975,14 +956,9 @@ internal fun MusicaAppRoot(
                 updateDownloadState = updateDownloadState,
                 showUpdateDialog = showUpdateDialog,
                 audioOutputSnapshot = audioOutputSnapshot,
-                btPermissionRequestedOnce = btPermissionRequestedOnce,
                 activeOverlayHazeState = activeOverlayHazeState,
                 onCollapseNowPlaying = { playerSheetMotion.close() },
-                onRequestNotificationsOnce = requestNotificationsOnce,
-                onRequestBtPermission = {
-                    btPermissionRequestedOnce = true
-                    btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                },
+                onRequestNotificationsOnce = requestDownloadNotifications,
                 onPlayNextWithToast = onPlayNextWithToast,
                 onAddToQueueWithToast = onAddToQueueWithToast,
                 onShareSong = onShareSong,

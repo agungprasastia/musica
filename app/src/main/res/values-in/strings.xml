@@ -175,6 +175,7 @@
 
     <!-- Lyrics -->
     <string name="lyrics_unavailable">Lirik tidak tersedia untuk lagu ini</string>
+    <string name="lyrics_load_error">Gagal memuat lirik. Periksa koneksi lalu coba lagi.</string>
     <string name="lyrics_source_label">Sumber: %1$s</string>
     <string name="lyrics_offset_title">Penyesuaian Waktu Lirik</string>
     <string name="lyrics_offset_reset">Reset</string>
@@ -256,6 +257,12 @@
     <string name="downloads_status_waiting_wifi">Menunggu Wi-Fi…</string>
     <string name="downloads_status_downloading">Mengunduh %1$d%%</string>
     <string name="downloads_status_failed">Gagal</string>
+    <string name="downloads_status_failed_storage">Gagal — Ruang penyimpanan tidak cukup</string>
+    <string name="downloads_status_failed_network">Gagal — Tidak ada koneksi internet</string>
+    <string name="downloads_status_failed_unavailable">Gagal — Lagu tidak tersedia</string>
+    <string name="downloads_status_failed_corrupt">Gagal — File rusak</string>
+    <string name="downloads_status_failed_interrupted">Gagal — Unduhan terputus</string>
+    <string name="downloads_status_failed_detail">Gagal — %1$s</string>
     <string name="downloads_notification_channel">Unduhan Offline</string>
     <string name="downloads_notification_progress">Mengunduh %1$d dari %2$d — %3$d%%</string>
     <string name="downloads_notification_waiting_wifi">Dijeda — menunggu Wi-Fi</string>
@@ -392,7 +399,11 @@
     <string name="backup_import_mode_replace">Ganti</string>
     <string name="backup_import_success_detail">Berhasil memulihkan %1$d lagu, %2$d playlist, dan %3$d riwayat putar.</string>
     <string name="backup_import_unsupported_version">Format cadangan v%1$d lebih baru dari batas aplikasi (maks v%2$d). Perbarui Musica terlebih dahulu.</string>
+    <string name="backup_import_file_too_large">Ukuran file cadangan terlalu besar (maks %1$d MB).</string>
     <string name="backup_import_failed_detail">Impor gagal: %1$s</string>
+    <string name="library_sync_action_failed">Gagal menyinkronkan ke YouTube Music. Perubahan dibatalkan.</string>
+    <string name="library_playlist_created_local_only">Disimpan secara lokal — gagal menyinkronkan playlist ke YouTube Music.</string>
+    <string name="pagination_load_more_failed">Gagal memuat item berikutnya.</string>
 
     <!-- Extended Player & UI Strings -->
     <string name="player_autoplay_off_hint">Putar otomatis dimatikan</string>
@@ -459,6 +470,7 @@
     <string name="lyrics_share_show_logo">Tampilkan logo Musica</string>
     <string name="lyrics_share_card_full">Kartu penuh (batas 250 karakter)</string>
     <string name="lyrics_share_saved">Kartu lirik disimpan ke Galeri</string>
+    <string name="lyrics_share_storage_required">Akses penyimpanan diperlukan untuk menyimpan gambar</string>
     <string name="lyrics_share_failed">Gagal mengekspor kartu lirik</string>
     <string name="settings_translation_language">Bahasa Terjemahan</string>
     <string name="settings_translation_auto">Otomatis (Bahasa aplikasi)</string>
@@ -471,8 +483,6 @@
     <string name="player_this_phone">Perangkat ini</string>
     <string name="player_audio_output_active">Aktif</string>
     <string name="player_audio_output_auto">Bawaan sistem</string>
-    <string name="player_audio_output_bt_hint">Izinkan akses Bluetooth untuk melihat nama headphone dan speaker yang terhubung.</string>
-    <string name="player_audio_output_allow_bt">Izinkan Bluetooth</string>
     <string name="player_repeat">Ulangi</string>
     <string name="player_quality_high_quality">Kualitas Tinggi</string>
     <string name="player_lyrics_by">Lirik oleh %1$s</string>

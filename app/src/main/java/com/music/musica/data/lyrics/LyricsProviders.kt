@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 
 /**
@@ -127,14 +128,32 @@ internal object LyricsHttp {
         call.enqueue(
             object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    if (cont.isActive) cont.resume(null)
+                    if (cont.isActive) cont.resumeWithException(e)
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    val body = runCatching {
-                        response.use { resp -> if (resp.isSuccessful) resp.body.string() else null }
-                    }.getOrNull()
-                    if (cont.isActive) cont.resume(body)
+                    try {
+                        response.use { resp ->
+                            when {
+                                resp.isSuccessful -> {
+                                    val body = resp.body.string()
+                                    if (cont.isActive) cont.resume(body)
+                                }
+                                resp.code >= 500 || resp.code == 429 || resp.code == 408 -> {
+                                    if (cont.isActive) {
+                                        cont.resumeWithException(IOException("Lyrics HTTP ${resp.code}"))
+                                    }
+                                }
+                                else -> {
+                                    if (cont.isActive) cont.resume(null)
+                                }
+                            }
+                        }
+                    } catch (e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    } catch (_: Throwable) {
+                        if (cont.isActive) cont.resume(null)
+                    }
                 }
             },
         )
@@ -832,24 +851,130 @@ class GeniusProvider(
         return if (lines.isEmpty()) null else buildResult(sourceId, lines)
     }
 
-    private fun extractGeniusSongUrl(body: String, query: LyricsQuery): String? {
+    internal fun extractGeniusSongUrl(body: String, query: LyricsQuery): String? {
         val sections = runCatching {
             HttpClients.json.parseToJsonElement(body).jsonObject["response"]?.jsonObject?.get("sections")?.jsonArray
         }.getOrNull() ?: return null
+
         val qCore = SyncedLyricsParser.normalizeCore(query.title)
+        val qVersions = SyncedLyricsParser.extractVersionWords(query.title)
+        val qArtists = SyncedLyricsParser.splitArtistsNormalized(
+            SyncedLyricsParser.cleanArtistForLyrics(query.artist),
+        )
+        val minAcceptScore = if (qArtists.isNotEmpty()) 80 else 50
+
+        var bestUrl: String? = null
+        var bestScore = Int.MIN_VALUE
+
         for (sec in sections) {
             val secObj = sec as? JsonObject ?: continue
+            val secType = secObj.str("type").orEmpty().lowercase(Locale.ROOT)
+            if (secType.isNotEmpty() && secType != "song" && secType != "top_hit") continue
             val hits = secObj["hits"] as? JsonArray ?: continue
             for (hit in hits) {
-                val res = (hit as? JsonObject)?.get("result") as? JsonObject ?: continue
+                val hitObj = hit as? JsonObject ?: continue
+                val hitType = hitObj.str("type").orEmpty().lowercase(Locale.ROOT)
+                if (hitType.isNotEmpty() && hitType != "song") continue
+                val res = hitObj["result"] as? JsonObject ?: continue
                 val url = res.str("url")?.takeIf { it.startsWith("https://genius.com/") } ?: continue
                 val title = res.str("title").orEmpty()
-                if (qCore.isEmpty() || SyncedLyricsParser.normalizeCore(title).contains(qCore) || qCore.contains(SyncedLyricsParser.normalizeCore(title))) {
-                    return url
+                val primaryArtist = (res["primary_artist"] as? JsonObject)?.str("name").orEmpty()
+                val artistNames = res.str("artist_names")?.takeIf { it.isNotBlank() } ?: primaryArtist
+                val score = scoreGeniusCandidate(
+                    url = url,
+                    candTitle = title,
+                    candArtist = artistNames,
+                    qCore = qCore,
+                    qVersions = qVersions,
+                    qArtists = qArtists,
+                )
+                if (score > bestScore) {
+                    bestScore = score
+                    bestUrl = url
                 }
             }
         }
-        return null
+        return if (bestScore >= minAcceptScore) bestUrl else null
+    }
+
+    private fun scoreGeniusCandidate(
+        url: String,
+        candTitle: String,
+        candArtist: String,
+        qCore: String,
+        qVersions: Set<String>,
+        qArtists: Set<String>,
+    ): Int {
+        val lowerUrl = url.lowercase(Locale.ROOT)
+        val lowerTitle = candTitle.lowercase(Locale.ROOT)
+        val lowerArtist = candArtist.lowercase(Locale.ROOT)
+
+        if (lowerUrl.contains("/artists/") || lowerUrl.contains("/albums/")) return Int.MIN_VALUE
+
+        // Reject Genius community translation, romanization, tracklist, and metadata pages
+        val isNonOriginalPage = GENIUS_NOISE_MARKERS.any { marker ->
+            lowerUrl.contains(marker) || lowerTitle.contains(marker) || lowerArtist.contains(marker)
+        }
+        if (isNonOriginalPage) return Int.MIN_VALUE
+
+        val cCore = SyncedLyricsParser.normalizeCore(candTitle)
+        if (cCore.isEmpty()) return Int.MIN_VALUE
+
+        var score = when {
+            qCore.isEmpty() -> 40
+            cCore == qCore -> 100
+            cCore.length >= 3 && qCore.length >= 3 && (cCore.contains(qCore) || qCore.contains(cCore)) -> 55
+            else -> return Int.MIN_VALUE
+        }
+
+        if (qVersions != SyncedLyricsParser.extractVersionWords(candTitle)) {
+            score -= 35
+        }
+
+        if (qArtists.isNotEmpty()) {
+            val cArtists = SyncedLyricsParser.splitArtistsNormalized(
+                SyncedLyricsParser.cleanArtistForLyrics(candArtist),
+            )
+            if (cArtists.isEmpty()) {
+                score -= 40
+            } else {
+                val exactArtist = qArtists.any { qa -> cArtists.any { ca -> qa == ca } }
+                val partialArtist = exactArtist || qArtists.any { qa ->
+                    cArtists.any { ca ->
+                        qa.length >= 3 && ca.length >= 3 && (qa.contains(ca) || ca.contains(qa))
+                    }
+                }
+                if (!partialArtist) return Int.MIN_VALUE
+                score += if (exactArtist) 90 else 65
+            }
+        }
+
+        if (lowerUrl.endsWith("-lyrics")) {
+            score += 15
+        }
+        return score
+    }
+
+    companion object {
+        private val GENIUS_NOISE_MARKERS = listOf(
+            "genius-english-translations",
+            "genius-romanizations",
+            "genius-traducciones",
+            "genius-traductions",
+            "genius-traducoes",
+            "genius-deutsche-ubersetzungen",
+            "genius-traduzioni-italiane",
+            "genius-turkce-ceviri",
+            "genius-brasil-traducoes",
+            "genius-polskie-tlumaczenia",
+            "english translation",
+            "romanized",
+            "tracklist",
+            "album art",
+            "credits",
+            "discography",
+            "annotated",
+        )
     }
 
     internal fun parseGeniusHtml(html: String): List<LyricLine> {

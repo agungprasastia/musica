@@ -70,7 +70,7 @@ private const val PHASE_AFTER = 2
 private const val PARTICLE_COUNT = 18
 
 private val WORD_RISE = 2.dp
-private val WIPE_FEATHER = 30.dp
+private val WIPE_FEATHER = 36.dp
 private val GLOW_RADIUS = 6.dp
 private const val GLOW_ALPHA = 0.62f
 private val GAP_ROW_HEIGHT = 40.dp
@@ -96,12 +96,14 @@ internal fun SweptLyricLine(
     modifier: Modifier = Modifier,
     baseColor: Color = Color.White,
     unsungAlpha: Float = 0.45f,
+    letterSpacing: TextUnit = (-0.45).sp,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
     enableWordLift: Boolean = true,
     enableGrowingWave: Boolean = true,
     enableBloom: Boolean = true,
     roomPadding: Dp = GLOW_ROOM,
+    verticalRoomPadding: Dp = roomPadding / 2,
     particleProgressProvider: (() -> Float)? = null,
     particleSeed: Int = 0,
 ) {
@@ -119,23 +121,28 @@ internal fun SweptLyricLine(
     }
 
     val isRtl = remember(line.text) { isRtlScript(line.text) }
-    val textStyle = remember(fontSize, lineHeight, fontWeight, textAlign, isRtl) {
+    val textStyle = remember(fontSize, lineHeight, fontWeight, textAlign, letterSpacing, isRtl) {
         TextStyle(
             fontSize = fontSize,
             lineHeight = lineHeight,
             fontWeight = fontWeight,
-            letterSpacing = (-0.4).sp,
+            letterSpacing = letterSpacing,
             textAlign = textAlign,
             textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
         )
     }
 
     if (!isSynced || !line.isWordSynced) {
-        Box(modifier = modifier.padding(horizontal = roomPadding, vertical = roomPadding / 2)) {
+        val plainAlpha by animateFloatAsState(
+            targetValue = if (!isSynced || isActive) 1f else unsungAlpha,
+            animationSpec = tween(durationMillis = 360, easing = LYRIC_EASING),
+            label = "plain_lyric_alpha",
+        )
+        Box(modifier = modifier.padding(horizontal = roomPadding, vertical = verticalRoomPadding)) {
             Text(
                 text = line.text,
                 style = textStyle,
-                color = baseColor,
+                color = baseColor.copy(alpha = baseColor.alpha * plainAlpha),
                 maxLines = maxLines,
                 overflow = overflow,
                 modifier = Modifier.fillMaxWidth(),
@@ -145,12 +152,17 @@ internal fun SweptLyricLine(
     }
 
     val dimAlpha by animateFloatAsState(
-        targetValue = if (phase == PHASE_AFTER) 1f else unsungAlpha,
-        animationSpec = tween(durationMillis = 280),
+        targetValue = if (phase == PHASE_AFTER && isActive) 1f else unsungAlpha,
+        animationSpec = tween(durationMillis = 360, easing = LYRIC_EASING),
         label = "swept_dim_alpha",
     )
+    val litLayerAlpha by animateFloatAsState(
+        targetValue = if (isActive && phase != PHASE_BEFORE) 1f else 0f,
+        animationSpec = tween(durationMillis = 360, easing = LYRIC_EASING),
+        label = "swept_lit_alpha",
+    )
     val glowAlpha by animateFloatAsState(
-        targetValue = if (enableBloom && phase == PHASE_MOVING && line.growingWords.isNotEmpty()) GLOW_ALPHA else 0f,
+        targetValue = if (enableBloom && isActive && phase == PHASE_MOVING && line.growingWords.isNotEmpty()) GLOW_ALPHA else 0f,
         animationSpec = tween(durationMillis = 420),
         label = "swept_glow_alpha",
     )
@@ -160,7 +172,7 @@ internal fun SweptLyricLine(
     val growingByWord = remember(line) { line.growingWords.associateBy { it.wordIndex } }
     val activeSlicesScratch = remember { ArrayList<Pair<Int, Rect>>(8) }
 
-    Box(modifier = modifier.padding(horizontal = roomPadding, vertical = roomPadding / 2)) {
+    Box(modifier = modifier.padding(horizontal = roomPadding, vertical = verticalRoomPadding)) {
         // 1. Dim base text with word lift / held-word growth
         Text(
             text = line.text,
@@ -245,18 +257,19 @@ internal fun SweptLyricLine(
             )
         }
 
-        // 3. Lit swept layer with pixel-constant syllable sweep + 30dp DstIn feather
-        if (phase != PHASE_BEFORE) {
+        // 3. Lit swept layer with pixel-constant syllable sweep + 36dp DstIn feather.
+        // Smoothly fades back down once the line stops being active so past lines never overpower the active lyric.
+        if (litLayerAlpha > 0.01f) {
             Text(
                 text = line.text,
                 style = textStyle,
-                color = baseColor,
+                color = baseColor.copy(alpha = baseColor.alpha * litLayerAlpha),
                 maxLines = maxLines,
                 overflow = overflow,
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer {
-                        if (isActive && phase == PHASE_MOVING) {
+                        if (phase == PHASE_MOVING) {
                             compositingStrategy = CompositingStrategy.Offscreen
                         }
                     }
@@ -290,8 +303,18 @@ internal fun SweptLyricLine(
                         for (visualLine in 0 until layout.lineCount) {
                             val lineStart = layout.getLineStart(visualLine)
                             val lineEnd = layout.getLineEnd(visualLine, visibleEnd = true)
-                            val top = layout.getLineTop(visualLine) - headRoom
-                            val bottom = layout.getLineBottom(visualLine) + 4f
+                            // Only extend above line 0 for upward lift/growth headroom; never extend
+                            // into the previous visual line or DstIn will slice its lower glyphs off.
+                            val top = if (visualLine == 0) {
+                                minOf(layout.getLineTop(0) - headRoom, -headRoom)
+                            } else {
+                                layout.getLineTop(visualLine)
+                            }
+                            val bottom = if (visualLine == layout.lineCount - 1) {
+                                maxOf(layout.getLineBottom(visualLine) + 4f, size.height)
+                            } else {
+                                layout.getLineBottom(visualLine)
+                            }
                             val rowH = (bottom - top).coerceAtLeast(1f)
                             val dir = layout.getParagraphDirection(lineStart)
                             val rtlRow = dir == ResolvedTextDirection.Rtl
@@ -441,6 +464,10 @@ private fun DrawScope.drawLiftedAndGrown(
         val vBottom = layout.getLineBottom(visualLine)
         val vLeft = layout.getLineLeft(visualLine)
         val vRight = layout.getLineRight(visualLine)
+        val staticTop = if (visualLine == 0) vTop - 2f else vTop
+        val staticBottom = if (visualLine == layout.lineCount - 1) vBottom + 2f else vBottom
+        val activeClipTop = if (visualLine == 0) vTop - headRoom else vTop
+        val activeClipBottom = if (visualLine == layout.lineCount - 1) vBottom + 4f else vBottom
 
         activeSlices.clear()
         for (wIdx in wordSpans.indices) {
@@ -461,7 +488,7 @@ private fun DrawScope.drawLiftedAndGrown(
         }
 
         if (activeSlices.isEmpty()) {
-            clipRect(left = vLeft - 2f, top = vTop - 2f, right = vRight + 2f, bottom = vBottom + 2f) {
+            clipRect(left = vLeft - 2f, top = staticTop, right = vRight + 2f, bottom = staticBottom) {
                 drawContent()
             }
             continue
@@ -473,14 +500,14 @@ private fun DrawScope.drawLiftedAndGrown(
         var cursorX = vLeft - 2f
         for ((_, rect) in activeSlices) {
             if (rect.left > cursorX + 0.5f) {
-                clipRect(left = cursorX, top = vTop - 2f, right = rect.left, bottom = vBottom + 2f) {
+                clipRect(left = cursorX, top = staticTop, right = rect.left, bottom = staticBottom) {
                     drawContent()
                 }
             }
             cursorX = max(cursorX, rect.right)
         }
         if (cursorX < vRight + 2f) {
-            clipRect(left = cursorX, top = vTop - 2f, right = vRight + 2f, bottom = vBottom + 2f) {
+            clipRect(left = cursorX, top = staticTop, right = vRight + 2f, bottom = staticBottom) {
                 drawContent()
             }
         }
@@ -508,9 +535,9 @@ private fun DrawScope.drawLiftedAndGrown(
                     }) {
                         clipRect(
                             left = cBox.left - 1f,
-                            top = vTop - headRoom,
+                            top = activeClipTop,
                             right = cBox.right + 1f,
-                            bottom = vBottom + 4f,
+                            bottom = activeClipBottom,
                         ) {
                             drawContent()
                         }
@@ -520,9 +547,9 @@ private fun DrawScope.drawLiftedAndGrown(
                 withTransform({ translate(top = -risePx * lift) }) {
                     clipRect(
                         left = rect.left - 1f,
-                        top = vTop - headRoom,
+                        top = activeClipTop,
                         right = rect.right + 1f,
-                        bottom = vBottom + 4f,
+                        bottom = activeClipBottom,
                     ) {
                         drawContent()
                     }

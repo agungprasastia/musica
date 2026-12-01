@@ -55,14 +55,14 @@ private const val LYRIC_SETTLE_MS = 400
 private const val BACKING_LEAD_MS = 250L
 private const val BACKING_OPEN_MS = 400
 private const val BACKING_CLOSE_MS = 450
-private const val INACTIVE_SCALE = 0.98f
-private const val PRESSED_SCALE = 0.96f
-private const val BROWSING_ALPHA = 0.80f
+private const val INACTIVE_SCALE = 0.965f
+private const val PRESSED_SCALE = 0.945f
+private const val BROWSING_ALPHA = 0.82f
 private val DUET_LANE = 44.dp
-private val LINE_FALLOFF_ALPHA = floatArrayOf(1.0f, 0.78f, 0.66f, 0.56f, 0.50f, 0.46f)
-private val LINE_FALLOFF_BLUR_DP = floatArrayOf(0f, 0.75f, 1.0f, 1.3f, 1.6f)
+private val LINE_FALLOFF_ALPHA = floatArrayOf(1.0f, 0.78f, 0.64f, 0.52f, 0.44f, 0.38f)
+private val LINE_FALLOFF_BLUR_DP = floatArrayOf(0f, 1.0f, 1.4f, 1.8f, 2.2f)
 private const val BLUR_QUANTIZE_STEP_DP = 0.2f
-private const val BLUR_MAX_STEPS = 10
+private const val BLUR_MAX_STEPS = 12
 
 // Shared immutable RenderEffect cache (API 31+) keyed by quantized 0.2dp step to eliminate
 // structural Modifier.blur node reconstruction when lines activate/deactivate.
@@ -175,14 +175,14 @@ internal fun ProLyricLineRow(
     val densityValue = LocalDensity.current.density
 
     val fontSize = when {
-        line.isBackgroundVocal -> 23.sp
-        isSynced -> 34.sp
-        else -> 30.sp
+        line.isBackgroundVocal -> 20.sp
+        isSynced -> 27.sp
+        else -> 25.sp
     }
     val lineHeight = when {
-        line.isBackgroundVocal -> 29.sp
-        isSynced -> 41.sp
-        else -> 38.sp
+        line.isBackgroundVocal -> 26.sp
+        isSynced -> 34.sp
+        else -> 33.sp
     }
 
     val startLanePad = if (hasDuet && alignEnd) DUET_LANE else 0.dp
@@ -274,6 +274,11 @@ internal fun ProLyricLineRow(
             horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
         ) {
             val glowEnabled = !reduceAnimation && blurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            val mainUnsungAlpha = when {
+                picking && selectedForShare -> 1f
+                isBrowsing -> 0.76f
+                else -> 0.46f
+            }
             SweptLyricLine(
                 line = line,
                 clock = clock,
@@ -281,12 +286,15 @@ internal fun ProLyricLineRow(
                 isActive = isActive,
                 fontSize = fontSize,
                 lineHeight = lineHeight,
-                fontWeight = FontWeight.ExtraBold,
+                fontWeight = FontWeight.Bold,
                 textAlign = physicalAlign,
-                unsungAlpha = 0.45f,
+                letterSpacing = (-0.5).sp,
+                unsungAlpha = mainUnsungAlpha,
                 enableWordLift = isSynced && !line.isBackgroundVocal && !reduceAnimation,
                 enableGrowingWave = isSynced && !line.isBackgroundVocal && !reduceAnimation,
                 enableBloom = glowEnabled && !line.isBackgroundVocal,
+                roomPadding = GLOW_ROOM,
+                verticalRoomPadding = 4.dp,
                 particleProgressProvider = particleProgressProvider,
                 particleSeed = particleSeed,
                 modifier = Modifier.fillMaxWidth(),
@@ -300,6 +308,11 @@ internal fun ProLyricLineRow(
                     subRtl -> TextAlign.Right
                     else -> TextAlign.Left
                 }
+                val subUnsungAlpha = when {
+                    picking && selectedForShare -> 1f
+                    isBrowsing -> 0.72f
+                    else -> 0.44f
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -310,16 +323,18 @@ internal fun ProLyricLineRow(
                         clock = clock,
                         isSynced = isSynced,
                         isActive = isActive,
-                        fontSize = 20.sp,
-                        lineHeight = 25.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        lineHeight = 21.sp,
+                        fontWeight = FontWeight.Medium,
                         textAlign = subAlign,
-                        baseColor = Color.White.copy(alpha = 0.85f),
-                        unsungAlpha = 0.48f,
+                        letterSpacing = (-0.15).sp,
+                        baseColor = Color.White.copy(alpha = 0.84f),
+                        unsungAlpha = subUnsungAlpha,
                         enableWordLift = false,
                         enableGrowingWave = false,
                         enableBloom = false,
-                        roomPadding = 4.dp,
+                        roomPadding = GLOW_ROOM,
+                        verticalRoomPadding = 2.dp,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -339,16 +354,18 @@ internal fun ProLyricLineRow(
                         clock = clock,
                         isSynced = isSynced,
                         isActive = isActive || backingOpen,
-                        fontSize = 23.sp,
-                        lineHeight = 29.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        lineHeight = 26.sp,
+                        fontWeight = FontWeight.SemiBold,
                         textAlign = physicalAlign,
+                        letterSpacing = (-0.3).sp,
                         baseColor = Color.White.copy(alpha = 0.72f),
                         unsungAlpha = 0.45f,
                         enableWordLift = false,
                         enableGrowingWave = false,
                         enableBloom = false,
-                        roomPadding = 4.dp,
+                        roomPadding = GLOW_ROOM,
+                        verticalRoomPadding = 2.dp,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (bgSub != null && subVisible) {
@@ -358,16 +375,18 @@ internal fun ProLyricLineRow(
                                 clock = clock,
                                 isSynced = isSynced,
                                 isActive = isActive || backingOpen,
-                                fontSize = 16.sp,
-                                lineHeight = 21.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.Medium,
                                 textAlign = physicalAlign,
-                                baseColor = Color.White.copy(alpha = 0.62f),
-                                unsungAlpha = 0.48f,
+                                letterSpacing = (-0.1).sp,
+                                baseColor = Color.White.copy(alpha = 0.64f),
+                                unsungAlpha = if (isBrowsing) 0.72f else 0.45f,
                                 enableWordLift = false,
                                 enableGrowingWave = false,
                                 enableBloom = false,
-                                roomPadding = 2.dp,
+                                roomPadding = GLOW_ROOM,
+                                verticalRoomPadding = 1.dp,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }

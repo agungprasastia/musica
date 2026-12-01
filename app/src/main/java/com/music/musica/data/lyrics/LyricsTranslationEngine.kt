@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -54,7 +55,7 @@ private data class CachedTranslationPayload(
     val detectedSourceLang: String? = null,
 ) {
     companion object {
-        const val CACHE_VERSION = 2
+        const val CACHE_VERSION = 3
     }
 }
 
@@ -71,6 +72,8 @@ class LyricsTranslationEngine(
     baseClient: OkHttpClient = HttpClients.okHttp,
     private val translateBatchTransport: (suspend (text: String, sourceLang: String, targetLang: String, dt: String) -> TranslateBatchResponse?)? = null,
     private val inputToolsTransport: (suspend (text: String, sourceLang: String) -> String?)? = null,
+    private val maxBatchAttempts: Int = DEFAULT_MAX_BATCH_ATTEMPTS,
+    private val retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS,
 ) {
     data class TranslateBatchResponse(
         val translatedText: String,
@@ -201,6 +204,7 @@ class LyricsTranslationEngine(
         val batches = partitionBatches(slots)
         val sem = Semaphore(MAX_PARALLEL_REQUESTS)
         val dt = if (romanizeOnly) "rm" else "t"
+        val attempts = maxBatchAttempts.coerceAtLeast(1)
 
         val results = batches.map { batch ->
             async(Dispatchers.IO) {
@@ -208,19 +212,32 @@ class LyricsTranslationEngine(
                     val joined = batch.mapIndexed { idx, text ->
                         "$MARKER_OPEN${idx.toString().padStart(4, '0')}$MARKER_CLOSE$text"
                     }.joinToString("\n")
-                    val resp = if (translateBatchTransport != null) {
-                        translateBatchTransport.invoke(joined, sourceLang, targetLang, dt)
-                    } else {
-                        executeGoogleTranslate(joined, sourceLang, targetLang, dt)
-                    } ?: return@withPermit null
-                    val rawOut = if (romanizeOnly) {
-                        resp.romanizedText.ifBlank { resp.translatedText }
-                    } else {
-                        resp.translatedText
+                    var succeeded: Pair<List<String>, String?>? = null
+                    for (attempt in 1..attempts) {
+                        val resp = if (translateBatchTransport != null) {
+                            translateBatchTransport.invoke(joined, sourceLang, targetLang, dt)
+                        } else {
+                            executeGoogleTranslate(joined, sourceLang, targetLang, dt)
+                        }
+                        if (resp != null) {
+                            val rawOut = if (romanizeOnly) {
+                                resp.romanizedText.ifBlank { resp.translatedText }
+                            } else {
+                                resp.translatedText
+                            }
+                            if (rawOut.isNotBlank()) {
+                                val parsed = splitDelimitedSlots(rawOut, batch)
+                                if (parsed != null && parsed.size == batch.size) {
+                                    succeeded = parsed to resp.detectedSourceLang
+                                    break
+                                }
+                            }
+                        }
+                        if (attempt < attempts && retryDelayMs > 0L) {
+                            delay(retryDelayMs * attempt)
+                        }
                     }
-                    if (rawOut.isBlank()) return@withPermit null
-                    val parsed = splitDelimitedSlots(rawOut, batch)
-                    parsed to resp.detectedSourceLang
+                    succeeded
                 }
             }
         }.awaitAll()
@@ -234,18 +251,32 @@ class LyricsTranslationEngine(
     private suspend fun convertRomanizedToNative(slots: List<String>, sourceLang: String): List<String>? = coroutineScope {
         val batches = partitionBatches(slots)
         val sem = Semaphore(MAX_PARALLEL_REQUESTS)
+        val attempts = maxBatchAttempts.coerceAtLeast(1)
         val converted = batches.map { batch ->
             async(Dispatchers.IO) {
                 sem.withPermit {
                     val joined = batch.mapIndexed { idx, text ->
                         "$MARKER_OPEN${idx.toString().padStart(4, '0')}$MARKER_CLOSE$text"
                     }.joinToString("\n")
-                    val resp = if (inputToolsTransport != null) {
-                        inputToolsTransport.invoke(joined, sourceLang)
-                    } else {
-                        executeGoogleInputTools(joined, sourceLang)
-                    } ?: return@withPermit null
-                    splitDelimitedSlots(resp, batch)
+                    var succeeded: List<String>? = null
+                    for (attempt in 1..attempts) {
+                        val resp = if (inputToolsTransport != null) {
+                            inputToolsTransport.invoke(joined, sourceLang)
+                        } else {
+                            executeGoogleInputTools(joined, sourceLang)
+                        }
+                        if (resp != null) {
+                            val parsed = splitDelimitedSlots(resp, batch)
+                            if (parsed != null && parsed.size == batch.size) {
+                                succeeded = parsed
+                                break
+                            }
+                        }
+                        if (attempt < attempts && retryDelayMs > 0L) {
+                            delay(retryDelayMs * attempt)
+                        }
+                    }
+                    succeeded
                 }
             }
         }.awaitAll()
@@ -387,7 +418,7 @@ class LyricsTranslationEngine(
         return batches
     }
 
-    internal fun splitDelimitedSlots(raw: String, fallbackBatch: List<String>): List<String> {
+    internal fun splitDelimitedSlots(raw: String, fallbackBatch: List<String>): List<String>? {
         val matches = DELIMITER_REGEX.findAll(raw).toList()
         if (matches.isNotEmpty()) {
             val indexed = arrayOfNulls<String>(fallbackBatch.size)
@@ -414,24 +445,14 @@ class LyricsTranslationEngine(
                     sanitizeTranslatedSlot(raw.substring(start, end)).ifBlank { fallbackBatch[i] }
                 }
             }
-            if (matchedIndexedCount >= (fallbackBatch.size + 1) / 2) {
-                val lineFallback = raw.lineSequence()
-                    .map { sanitizeTranslatedSlot(it) }
-                    .filter { it.isNotEmpty() }
-                    .toList()
-                return fallbackBatch.indices.map { i ->
-                    indexed[i]?.takeIf { it.isNotBlank() }
-                        ?: lineFallback.getOrNull(i)?.takeIf { it.isNotBlank() }
-                        ?: fallbackBatch[i]
-                }
-            }
         }
         val byLines = raw.lineSequence()
             .map { sanitizeTranslatedSlot(it) }
             .filter { it.isNotEmpty() }
             .toList()
         if (byLines.size == fallbackBatch.size) return byLines
-        return fallbackBatch.indices.map { i -> byLines.getOrNull(i) ?: fallbackBatch[i] }
+        // Never silently shift or backfill misaligned slot counts onto wrong timestamps.
+        return null
     }
 
     private fun sanitizeTranslatedSlot(text: String): String {
@@ -516,6 +537,8 @@ class LyricsTranslationEngine(
         private const val DISK_CACHE_DIR_NAME = "lyrics_translation_v1"
         private const val MAX_BATCH_CHARS = 3_500
         private const val MAX_PARALLEL_REQUESTS = 2
+        private const val DEFAULT_MAX_BATCH_ATTEMPTS = 3
+        private const val DEFAULT_RETRY_DELAY_MS = 350L
         private const val SAME_LANG_UNCHANGED_RATIO = 0.80f
         private const val ROMANIZED_REPAIR_THRESHOLD = 0.33f
         private const val MARKER_OPEN = '\uE000'

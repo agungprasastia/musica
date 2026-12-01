@@ -108,7 +108,9 @@ fun LyricsShareSheet(
     }
 
     val savedMsg = stringResource(R.string.lyrics_share_saved)
+    val storageRequiredMsg = stringResource(R.string.lyrics_share_storage_required)
     val failedMsg = stringResource(R.string.lyrics_share_failed)
+    var pendingSaveBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     fun performGallerySave(bmp: Bitmap) {
         if (busy) return
@@ -125,11 +127,12 @@ fun LyricsShareSheet(
     val legacyWritePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        val bmp = previewBitmap
-        if (granted && bmp != null) {
-            performGallerySave(bmp)
-        } else {
-            Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
+        val bmp = pendingSaveBitmap ?: previewBitmap
+        pendingSaveBitmap = null
+        when {
+            bmp == null -> Unit
+            granted -> performGallerySave(bmp)
+            else -> Toast.makeText(context, storageRequiredMsg, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -259,6 +262,7 @@ fun LyricsShareSheet(
                                 Manifest.permission.WRITE_EXTERNAL_STORAGE,
                             ) != PackageManager.PERMISSION_GRANTED
                         if (needsLegacyPermission) {
+                            pendingSaveBitmap = bmp
                             legacyWritePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                         } else {
                             performGallerySave(bmp)

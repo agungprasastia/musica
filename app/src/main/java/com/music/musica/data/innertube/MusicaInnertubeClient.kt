@@ -47,34 +47,34 @@ class MusicaInnertubeClient(
 
     suspend fun browseHome(continuation: String? = null): BrowsePage {
         val root = if (continuation == null) {
-            postMusic("browse") {
+            postMusicOrThrow("browse") {
                 put("browseId", "FEmusic_home")
             }
         } else {
-            postMusic("browse", continuation = continuation) {}
-        } ?: return BrowsePage(emptyList())
+            postMusicOrThrow("browse", continuation = continuation) {}
+        }
         return InnertubeParsers.parseBrowseHome(root)
     }
 
     suspend fun browseExplore(): BrowsePage {
-        val root = postMusic("browse") {
+        val root = postMusicOrThrow("browse") {
             put("browseId", "FEmusic_explore")
-        } ?: return BrowsePage(emptyList())
+        }
         return InnertubeParsers.parseBrowseHome(root)
     }
 
     suspend fun browseMoodsAndGenres(): BrowsePage {
-        val root = postMusic("browse") {
+        val root = postMusicOrThrow("browse") {
             put("browseId", "FEmusic_moods_and_genres")
-        } ?: return BrowsePage(emptyList())
+        }
         return InnertubeParsers.parseBrowseHome(root)
     }
 
     suspend fun browseMoodCategory(params: String): List<HomeShelf> {
-        val root = postMusic("browse") {
+        val root = postMusicOrThrow("browse") {
             put("browseId", TopPickMood.CATEGORY_BROWSE_ID)
             put("params", params)
-        } ?: return emptyList()
+        }
         return InnertubeParsers.parseBrowseHome(root).shelves
     }
 
@@ -87,24 +87,24 @@ class MusicaInnertubeClient(
     }
 
     suspend fun browseMixedForYou(languageOverride: String? = null): List<com.music.musica.core.model.ShelfItem> {
-        val root = postMusic("browse", languageOverride = languageOverride) {
+        val root = postMusicOrThrow("browse", languageOverride = languageOverride) {
             put("browseId", "FEmusic_mixed_for_you")
-        } ?: return emptyList()
+        }
         return InnertubeParsers.parseTwoRowItemsDeep(root)
     }
 
     suspend fun browseLibrary(browseId: String = "FEmusic_liked_playlists"): BrowsePage {
-        val root = postMusic("browse") {
+        val root = postMusicOrThrow("browse") {
             put("browseId", browseId)
-        } ?: return BrowsePage(emptyList())
+        }
         return InnertubeParsers.parseBrowseHome(root)
     }
 
     suspend fun browseDetail(browseId: String, params: String? = null): DetailPage {
-        val root = postMusic("browse") {
+        val root = postMusicOrThrow("browse") {
             put("browseId", browseId)
             if (!params.isNullOrBlank()) put("params", params)
-        } ?: return InnertubeParsers.parseDetailPage(browseId, JsonObject(emptyMap()))
+        }
         return InnertubeParsers.parseDetailPage(browseId, root)
     }
 
@@ -115,8 +115,7 @@ class MusicaInnertubeClient(
         fallbackAlbum: com.music.musica.core.model.AlbumRef? = null,
         fallbackArtist: com.music.musica.core.model.ArtistRef? = null,
     ): Pair<List<Song>, String?> {
-        val root = postMusic("browse", continuation = continuation) {}
-            ?: return emptyList<Song>() to null
+        val root = postMusicOrThrow("browse", continuation = continuation) {}
         return InnertubeParsers.parseDetailContinuation(
             browseId = browseId,
             root = root,
@@ -140,12 +139,12 @@ class MusicaInnertubeClient(
         filter: SearchFilter = SearchFilter.ALL,
         continuation: String? = null,
     ): SearchPage {
-        val root = postMusic("search", continuation = continuation) {
+        val root = postMusicOrThrow("search", continuation = continuation) {
             if (continuation == null) {
                 put("query", query)
                 filter.innertubeParams?.let { put("params", it) }
             }
-        } ?: return SearchPage(emptyList())
+        }
         return InnertubeParsers.parseSearchPage(root)
     }
 
@@ -491,6 +490,18 @@ class MusicaInnertubeClient(
             visitorData = visitor,
         )
     }
+
+    private suspend fun postMusicOrThrow(
+        endpoint: String,
+        continuation: String? = null,
+        languageOverride: String? = null,
+        bodyBuilder: JsonObjectBuilder.() -> Unit,
+    ): JsonObject = postMusic(
+        endpoint = endpoint,
+        continuation = continuation,
+        languageOverride = languageOverride,
+        bodyBuilder = bodyBuilder,
+    ) ?: throw java.io.IOException("YouTube Music request failed ($endpoint)")
 
     private suspend fun postMusic(
         endpoint: String,

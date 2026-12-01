@@ -92,9 +92,13 @@ class MusicaDatabaseMigrationTest {
         v1Helper.writableDatabase.close()
         v1Helper.close()
 
-        // 2. Open with Room at version 3 using MIGRATION_1_2 + MIGRATION_2_3 (Room validates full schema equality!)
+        // 2. Open with Room at version 4 using MIGRATION_1_2 + MIGRATION_2_3 + MIGRATION_3_4 (Room validates full schema equality!)
         val migratedDb = Room.databaseBuilder(context, MusicaDatabase::class.java, dbName)
-            .addMigrations(MusicaDatabase.MIGRATION_1_2, MusicaDatabase.MIGRATION_2_3)
+            .addMigrations(
+                MusicaDatabase.MIGRATION_1_2,
+                MusicaDatabase.MIGRATION_2_3,
+                MusicaDatabase.MIGRATION_3_4,
+            )
             .allowMainThreadQueries()
             .build()
 
@@ -119,6 +123,18 @@ class MusicaDatabaseMigrationTest {
 
             val completedDownloads = migratedDb.downloadDao().getCompletedIds()
             assertEquals(listOf("vid_mig_1"), completedDownloads)
+            assertEquals(null, migratedDb.downloadDao().get("vid_mig_1")?.failureReason)
+
+            // Verify v4 failureReason column persists cleanly
+            migratedDb.downloadDao().upsert(
+                DownloadEntity(
+                    videoId = "vid_mig_fail",
+                    status = "FAILED",
+                    progressPercent = 40,
+                    failureReason = "NO_NETWORK",
+                ),
+            )
+            assertEquals("NO_NETWORK", migratedDb.downloadDao().get("vid_mig_fail")?.failureReason)
 
             // Verify new v2 operations work cleanly on migrated database
             migratedDb.playlistDao().setPinned("pl_mig_1", pinned = true, pinnedAtMs = 12_000L)

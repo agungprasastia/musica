@@ -2,6 +2,7 @@ package com.music.musica.data.lyrics
 
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -130,5 +131,60 @@ class LyricsTranslationEngineTest {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun splitDelimitedSlots_returnsNullInsteadOfShiftingWhenGoogleMergesLines() = runTest {
+        val engine = LyricsTranslationEngine(maxBatchAttempts = 1, retryDelayMs = 0L)
+        val fallback = listOf("Line one", "Line two", "Line three", "Line four")
+        // Only 2 of 4 markers survived and lines were merged — old code shifted slots positionally
+        val mergedOutput = "\uE0000000\uE001Baris satu dua\n\uE0000002\uE001Baris tiga empat"
+        assertNull(
+            "Mismatched slot count must fail cleanly instead of shifting lines onto wrong timestamps",
+            engine.splitDelimitedSlots(mergedOutput, fallback),
+        )
+    }
+
+    @Test
+    fun translate_retriesOnlyFailedBatchInsteadOfFailingWholeSong() = runTest {
+        // Build enough lines (> 3,500 chars) to force 2 separate translation batches
+        val lines = (0 until 45).map { idx ->
+            LyricLine(
+                startMs = idx * 2_000L,
+                endMs = (idx + 1) * 2_000L,
+                text = "Original lyric line $idx " + "x".repeat(90),
+            )
+        }
+        val attemptsByBatch = java.util.concurrent.ConcurrentHashMap<Int, java.util.concurrent.atomic.AtomicInteger>()
+        val engine = LyricsTranslationEngine(
+            maxBatchAttempts = 3,
+            retryDelayMs = 0L,
+            translateBatchTransport = { joined, _, _, _ ->
+                val batchIndex = if (joined.lineSequence().first().contains("Original lyric line 0 ")) 0 else 1
+                val attempt = attemptsByBatch
+                    .computeIfAbsent(batchIndex) { java.util.concurrent.atomic.AtomicInteger(0) }
+                    .incrementAndGet()
+
+                // Fail the 2nd batch on its 1st attempt; 1st batch succeeds immediately
+                if (batchIndex == 1 && attempt == 1) {
+                    return@LyricsTranslationEngine null
+                }
+                LyricsTranslationEngine.TranslateBatchResponse(
+                    translatedText = joined.replace("Original lyric line", "Baris lirik"),
+                    romanizedText = "",
+                    detectedSourceLang = "en",
+                )
+            },
+        )
+
+        val outcome = engine.translate("vid_multi_batch", lines, targetLanguageCode = "id", targetDisplayName = "Indonesian")
+        assertTrue("Expected Success after single-batch retry, got $outcome", outcome is LyricsTranslationOutcome.Success)
+        val translated = (outcome as LyricsTranslationOutcome.Success).lines
+        assertEquals(lines.size, translated.size)
+        assertTrue(translated.first().text.startsWith("Baris lirik 0 "))
+        assertTrue(translated.last().text.startsWith("Baris lirik 44 "))
+        assertEquals("Expected 2 batches", 2, attemptsByBatch.size)
+        assertEquals("Healthy first batch must not be re-requested", 1, attemptsByBatch[0]?.get())
+        assertEquals("Failed second batch must retry once and succeed", 2, attemptsByBatch[1]?.get())
     }
 }

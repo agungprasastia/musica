@@ -126,12 +126,15 @@ class MainViewModel internal constructor(
     val navigator: AppNavigator get() = detailAndLibrary.navigator
     val detailStates get() = detailAndLibrary.detailStates
     val detailLoadingMore get() = detailAndLibrary.detailLoadingMore
+    val detailLoadMoreError get() = detailAndLibrary.detailLoadMoreError
+    val libraryNotice get() = detailAndLibrary.libraryNotice
 
     val availableUpdate get() = settingsAndUpdates.availableUpdate
     val updateDownloadState get() = settingsAndUpdates.updateDownloadState
     val checkingUpdate get() = settingsAndUpdates.checkingUpdate
     val showUpdateDialog get() = settingsAndUpdates.showUpdateDialog
     val audioCacheBytes get() = settingsAndUpdates.audioCacheBytes
+    val downloadCacheBytes get() = settingsAndUpdates.downloadCacheBytes
 
     val likedSongs get() = detailAndLibrary.likedSongs
     val likedIds get() = detailAndLibrary.likedIds
@@ -170,6 +173,8 @@ class MainViewModel internal constructor(
     val searchResults get() = search.searchResults
     val searchHasMore get() = search.searchHasMore
     val searchLoadingMore get() = search.searchLoadingMore
+    val searchLoadMoreError get() = search.searchLoadMoreError
+    val homeLoadMoreError get() = browseFeed.homeLoadMoreError
 
     val lyricsState get() = lyrics.lyricsState
     val lyricsProviderStatuses get() = lyrics.providerStatuses
@@ -192,13 +197,24 @@ class MainViewModel internal constructor(
 
     private fun observeNetworkRecovery() {
         viewModelScope.launch {
-            var wasOffline = networkType.value == NetworkType.OFFLINE
+            var prevType = networkType.value
             networkType.collect { type ->
+                val wasOffline = prevType == NetworkType.OFFLINE
                 val isOffline = type == NetworkType.OFFLINE
+                val wifiOnly = settings.value.wifiOnlyDownloads
                 if (wasOffline && !isOffline) {
                     browseFeed.onNetworkRecovered()
+                    detailAndLibrary.onNetworkRecovered(
+                        isWifi = type == NetworkType.WIFI,
+                        wifiOnlyDownloads = wifiOnly,
+                    )
+                } else if (prevType != NetworkType.WIFI && type == NetworkType.WIFI && wifiOnly) {
+                    detailAndLibrary.onNetworkRecovered(
+                        isWifi = true,
+                        wifiOnlyDownloads = true,
+                    )
                 }
-                wasOffline = isOffline
+                prevType = type
             }
         }
     }
@@ -207,6 +223,7 @@ class MainViewModel internal constructor(
 
     fun completeOnboarding() = settingsAndUpdates.completeOnboarding()
     fun consumeAuthNotice() = deps.settingsAndUpdates.consumeAuthNotice()
+    fun consumeLibraryNotice() = detailAndLibrary.consumeLibraryNotice()
 
     fun onGoogleCookieCaptured(cookie: String) {
         if (!deps.settingsAndUpdates.saveSession(GoogleSession(cookie = cookie))) return
@@ -319,6 +336,7 @@ class MainViewModel internal constructor(
     fun prepareReplayLaunch(section: ReplayPassSection) = detailAndLibrary.prepareReplayLaunch(section)
 
     fun selectOrFetchLyricsProvider(song: Song, source: LyricsSourceId) = lyrics.selectOrFetchProvider(song, source)
+    fun retryLyrics() = lyrics.retryLyrics()
     fun toggleLyricsRomanization() = lyrics.toggleRomanization()
     fun toggleLyricsTranslation() = lyrics.toggleTranslation()
     fun updateLyricsOffset(offsetMs: Long) = lyrics.updateOffset(offsetMs)

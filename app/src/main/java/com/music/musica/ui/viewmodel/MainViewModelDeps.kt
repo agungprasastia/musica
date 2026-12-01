@@ -32,11 +32,13 @@ import com.music.musica.data.backup.BackupImportResult
 import com.music.musica.data.download.DownloadedTrackItem
 import com.music.musica.data.innertube.InnertubeParsers
 import com.music.musica.data.lyrics.LyricLine
+import com.music.musica.data.lyrics.LyricsFetchOutcome
 import com.music.musica.data.lyrics.LyricsProviderStatus
 import com.music.musica.data.lyrics.LyricsQuery
 import com.music.musica.data.lyrics.LyricsResult
 import com.music.musica.data.lyrics.LyricsTranslationOutcome
 import com.music.musica.data.repository.PlayEvent
+import com.music.musica.data.repository.PlaylistCreateResult
 import com.music.musica.data.repository.ReplaySummary
 import com.music.musica.data.repository.StoredTopPicks
 import com.music.musica.data.repository.TopPicksEngine
@@ -108,22 +110,24 @@ interface LibraryPort {
     suspend fun loadLocalPlaylistDetail(playlistId: String): DetailPage?
     suspend fun loadRemoteLibrary(): Result<List<HomeShelf>>
     fun invalidateDetail(browseId: String)
-    suspend fun toggleLike(song: Song)
-    suspend fun toggleDislike(song: Song)
+    suspend fun toggleLike(song: Song): Boolean
+    suspend fun toggleDislike(song: Song): Boolean
     suspend fun upNext(videoId: String, playlistId: String? = null): List<Song>
     suspend fun createPlaylist(title: String): UserPlaylist
-    suspend fun renamePlaylist(playlistId: String, newTitle: String)
-    suspend fun deletePlaylist(playlistId: String)
+    suspend fun createPlaylistWithStatus(title: String): PlaylistCreateResult =
+        PlaylistCreateResult(playlist = createPlaylist(title), fellBackToLocal = false)
+    suspend fun renamePlaylist(playlistId: String, newTitle: String): Boolean
+    suspend fun deletePlaylist(playlistId: String): Boolean
     suspend fun togglePlaylistPin(playlistId: String)
-    suspend fun toggleArtistSubscribed(browseId: String, name: String, thumbnailUrl: String?)
+    suspend fun toggleArtistSubscribed(browseId: String, name: String, thumbnailUrl: String?): Boolean
     suspend fun toggleSaveCollection(
         browseId: String,
         type: BrowseType,
         title: String,
         subtitle: String?,
         thumbnailUrl: String?,
-    )
-    suspend fun addSongToPlaylist(playlistId: String, song: Song)
+    ): Boolean
+    suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean
     suspend fun syncFromYouTubeMusic()
     suspend fun clearRemoteYtmPlaylists()
     suspend fun clearHistory()
@@ -132,6 +136,7 @@ interface LibraryPort {
     fun downloadSong(song: Song, collectionId: String? = null, collectionTitle: String? = null)
     fun downloadSongs(songs: List<Song>, collectionId: String? = null, collectionTitle: String? = null)
     fun retryDownload(song: Song)
+    fun retryFailedDownloadsOnNetworkRecovered(isWifi: Boolean, wifiOnly: Boolean) = Unit
     fun cancelDownload(videoId: String)
     fun removeDownload(videoId: String)
 }
@@ -180,6 +185,23 @@ interface LyricsPort {
         forceSource: LyricsSourceId?,
         onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
     ): LyricsResult?
+    suspend fun fetchLyricsDetailed(
+        query: LyricsQuery,
+        enabledSources: Set<LyricsSourceId>,
+        priorityOrder: List<LyricsSourceId>,
+        preferWordSynced: Boolean,
+        forceSource: LyricsSourceId?,
+        onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
+    ): LyricsFetchOutcome = LyricsFetchOutcome(
+        result = fetchLyrics(
+            query = query,
+            enabledSources = enabledSources,
+            priorityOrder = priorityOrder,
+            preferWordSynced = preferWordSynced,
+            forceSource = forceSource,
+            onProviderStatus = onProviderStatus,
+        ),
+    )
     suspend fun fetchSingleProvider(query: LyricsQuery, source: LyricsSourceId): LyricsResult?
     suspend fun persistSelection(videoId: String, result: LyricsResult)
     suspend fun saveOffset(videoId: String, offsetMs: Long)
@@ -254,6 +276,7 @@ interface SettingsAndUpdatesPort {
     suspend fun setAppLanguage(language: AppLanguage)
 
     fun streamCacheSizeBytes(): Long
+    fun downloadCacheSizeBytes(): Long = 0L
     fun updateStreamCacheLimitMb(mb: Int)
     fun clearStreamDiskCache()
     fun clearImageCache()

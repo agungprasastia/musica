@@ -69,19 +69,31 @@ class DetailAndLibraryController(
     val detailStates: StateFlow<Map<Long, UiState<DetailPage>>> = _detailStates.asStateFlow()
     private val _detailLoadingMore = MutableStateFlow(false)
     val detailLoadingMore: StateFlow<Boolean> = _detailLoadingMore.asStateFlow()
+    private val _detailLoadMoreError = MutableStateFlow<String?>(null)
+    val detailLoadMoreError: StateFlow<String?> = _detailLoadMoreError.asStateFlow()
+    private val _libraryNotice = MutableStateFlow<String?>(null)
+    val libraryNotice: StateFlow<String?> = _libraryNotice.asStateFlow()
     private var detailLoadMoreJob: Job? = null
-    private val failedDetailContinuations = mutableSetOf<String>()
+    private var consecutiveEmptyDetailPages = 0
     private val detailEntrySeq = AtomicLong(0L)
+
+    fun consumeLibraryNotice() {
+        _libraryNotice.value = null
+    }
 
     val navigator: AppNavigator = AppNavigator(
         onDetailPopped = { popped ->
             detailLoadMoreJob?.cancel()
             _detailLoadingMore.value = false
+            _detailLoadMoreError.value = null
+            consecutiveEmptyDetailPages = 0
             _detailStates.update { it - popped.entryId }
         },
         onCleared = {
             detailLoadMoreJob?.cancel()
             _detailLoadingMore.value = false
+            _detailLoadMoreError.value = null
+            consecutiveEmptyDetailPages = 0
             _detailStates.value = emptyMap()
         },
     )
@@ -174,6 +186,8 @@ class DetailAndLibraryController(
         }
         detailLoadMoreJob?.cancel()
         _detailLoadingMore.value = false
+        _detailLoadMoreError.value = null
+        consecutiveEmptyDetailPages = 0
         val id = detailEntrySeq.incrementAndGet()
         _detailStates.update { it + (id to UiState.Loading) }
         navigator.push(AppRoute.Detail(entryId = id, browseId = browseId, params = params, isLocalPlaylist = false))
@@ -192,6 +206,8 @@ class DetailAndLibraryController(
         }
         detailLoadMoreJob?.cancel()
         _detailLoadingMore.value = false
+        _detailLoadMoreError.value = null
+        consecutiveEmptyDetailPages = 0
         val id = detailEntrySeq.incrementAndGet()
         _detailStates.update { it + (id to UiState.Loading) }
         navigator.push(AppRoute.Detail(entryId = id, browseId = playlist.playlistId, isLocalPlaylist = true))
@@ -203,6 +219,8 @@ class DetailAndLibraryController(
         if (top is AppRoute.Detail && top.browseId == LOCAL_LIKED_SONGS_BROWSE_ID) return
         detailLoadMoreJob?.cancel()
         _detailLoadingMore.value = false
+        _detailLoadMoreError.value = null
+        consecutiveEmptyDetailPages = 0
         val id = detailEntrySeq.incrementAndGet()
         _detailStates.update { it + (id to UiState.Success(buildLikedSongsPage(title, likedSongs.value))) }
         navigator.push(AppRoute.Detail(entryId = id, browseId = LOCAL_LIKED_SONGS_BROWSE_ID, isLocalPlaylist = true))
@@ -211,7 +229,8 @@ class DetailAndLibraryController(
     fun retryTopDetail() {
         detailLoadMoreJob?.cancel()
         _detailLoadingMore.value = false
-        failedDetailContinuations.clear()
+        _detailLoadMoreError.value = null
+        consecutiveEmptyDetailPages = 0
         val top = navigator.currentRoute() as? AppRoute.Detail ?: return
         _detailStates.update { it + (top.entryId to UiState.Loading) }
         fetchDetailForEntry(top.entryId, top.browseId, top.params, top.isLocalPlaylist, forceRefresh = true)
@@ -222,9 +241,10 @@ class DetailAndLibraryController(
         val top = navigator.currentRoute() as? AppRoute.Detail ?: return
         if (top.isLocalPlaylist) return
         val currentPage = (_detailStates.value[top.entryId] as? UiState.Success)?.data ?: return
-        val token = currentPage.continuation?.takeIf { it.isNotBlank() && it !in failedDetailContinuations } ?: return
+        val token = currentPage.continuation?.takeIf { it.isNotBlank() } ?: return
 
         _detailLoadingMore.value = true
+        _detailLoadMoreError.value = null
         val fallbackAlbum = if (currentPage.type == BrowseType.ALBUM && currentPage.title.isNotBlank()) {
             AlbumRef(currentPage.title, currentPage.browseId)
         } else null
@@ -243,8 +263,13 @@ class DetailAndLibraryController(
                             val latest = (map[top.entryId] as? UiState.Success)?.data ?: return@update map
                             val seenIds = latest.tracks.map { it.videoId }.toHashSet()
                             val fresh = moreTracks.filter { seenIds.add(it.videoId) }
+                            if (fresh.isNotEmpty()) {
+                                consecutiveEmptyDetailPages = 0
+                            } else {
+                                consecutiveEmptyDetailPages++
+                            }
                             val effectiveNext = nextToken?.takeIf {
-                                it.isNotBlank() && it != token && fresh.isNotEmpty()
+                                it.isNotBlank() && it != token && consecutiveEmptyDetailPages < MAX_CONSECUTIVE_EMPTY_PAGES
                             }
                             map + (
                                 top.entryId to UiState.Success(
@@ -253,12 +278,9 @@ class DetailAndLibraryController(
                                 )
                         }
                     }
-                    .onFailure {
-                        failedDetailContinuations += token
-                        _detailStates.update { map ->
-                            val latest = (map[top.entryId] as? UiState.Success)?.data ?: return@update map
-                            map + (top.entryId to UiState.Success(latest.copy(continuation = null)))
-                        }
+                    .onFailure { err ->
+                        // Preserve continuation token so the user can retry without reloading the entire page.
+                        _detailLoadMoreError.value = formatError(err)
                     }
             } finally {
                 _detailLoadingMore.value = false
@@ -327,8 +349,21 @@ class DetailAndLibraryController(
         player.playQueue(tracks, startIndex, shuffled, sourceLabel, sourceBrowseId)
     }
 
-    fun toggleLike(song: Song) { scope.launch { library.toggleLike(song) } }
-    fun toggleDislike(song: Song) { scope.launch { library.toggleDislike(song) } }
+    fun toggleLike(song: Song) {
+        scope.launch {
+            if (!library.toggleLike(song)) {
+                _libraryNotice.value = getString(R.string.library_sync_action_failed)
+            }
+        }
+    }
+
+    fun toggleDislike(song: Song) {
+        scope.launch {
+            if (!library.toggleDislike(song)) {
+                _libraryNotice.value = getString(R.string.library_sync_action_failed)
+            }
+        }
+    }
 
     fun startRadio(song: Song) {
         scope.launch {
@@ -338,13 +373,23 @@ class DetailAndLibraryController(
         }
     }
 
-    fun createPlaylist(title: String) { scope.launch { library.createPlaylist(title) } }
+    fun createPlaylist(title: String) {
+        scope.launch {
+            val created = library.createPlaylistWithStatus(title)
+            if (created.fellBackToLocal) {
+                _libraryNotice.value = getString(R.string.library_playlist_created_local_only)
+            }
+        }
+    }
 
     fun renamePlaylist(playlistId: String, newTitle: String) {
         scope.launch {
             val clean = newTitle.trim()
             if (clean.isEmpty()) return@launch
-            library.renamePlaylist(playlistId, clean)
+            if (!library.renamePlaylist(playlistId, clean)) {
+                _libraryNotice.value = getString(R.string.library_sync_action_failed)
+                return@launch
+            }
             library.invalidateDetail(playlistId)
             val cleanId = playlistId.removePrefix("VL")
             val matchingIds = navigator.entries.map { it.route }
@@ -377,7 +422,10 @@ class DetailAndLibraryController(
                     DeletedLocalPlaylistSnapshot(title = it.title, tracks = it.tracks)
                 }
             } else null
-            library.deletePlaylist(playlistId)
+            if (!library.deletePlaylist(playlistId)) {
+                _libraryNotice.value = getString(R.string.library_sync_action_failed)
+                return@launch
+            }
             library.invalidateDetail(playlistId)
             val cleanId = playlistId.removePrefix("VL")
             navigator.removeDetailsMatching { it.browseId.removePrefix("VL") == cleanId }
@@ -390,16 +438,23 @@ class DetailAndLibraryController(
 
     fun restoreDeletedPlaylist(snapshot: DeletedLocalPlaylistSnapshot) {
         scope.launch {
-            val created = library.createPlaylist(snapshot.title)
-            snapshot.tracks.forEach { song -> library.addSongToPlaylist(created.playlistId, song) }
-            library.invalidateDetail(created.playlistId)
+            val created = library.createPlaylistWithStatus(snapshot.title)
+            if (created.fellBackToLocal) {
+                _libraryNotice.value = getString(R.string.library_playlist_created_local_only)
+            }
+            snapshot.tracks.forEach { song -> library.addSongToPlaylist(created.playlist.playlistId, song) }
+            library.invalidateDetail(created.playlist.playlistId)
         }
     }
 
     fun togglePlaylistPin(playlistId: String) { scope.launch { library.togglePlaylistPin(playlistId) } }
 
     fun toggleArtistSubscribed(browseId: String, name: String, thumbnailUrl: String?) {
-        scope.launch { library.toggleArtistSubscribed(browseId, name, thumbnailUrl) }
+        scope.launch {
+            if (!library.toggleArtistSubscribed(browseId, name, thumbnailUrl)) {
+                _libraryNotice.value = getString(R.string.library_sync_action_failed)
+            }
+        }
     }
 
     fun toggleSaveCollection(
@@ -409,7 +464,11 @@ class DetailAndLibraryController(
         subtitle: String?,
         thumbnailUrl: String?,
     ) {
-        scope.launch { library.toggleSaveCollection(browseId, type, title, subtitle, thumbnailUrl) }
+        scope.launch {
+            if (!library.toggleSaveCollection(browseId, type, title, subtitle, thumbnailUrl)) {
+                _libraryNotice.value = getString(R.string.library_sync_action_failed)
+            }
+        }
     }
 
     private suspend fun resolveTracksForTarget(target: BrowseActionTarget): List<Song> {
@@ -455,7 +514,10 @@ class DetailAndLibraryController(
 
     fun addSongToPlaylist(playlistId: String, song: Song) {
         scope.launch {
-            library.addSongToPlaylist(playlistId, song)
+            if (!library.addSongToPlaylist(playlistId, song)) {
+                _libraryNotice.value = getString(R.string.library_sync_action_failed)
+                return@launch
+            }
             library.invalidateDetail(playlistId)
             refreshOpenLocalPlaylist(playlistId)
         }
@@ -463,10 +525,16 @@ class DetailAndLibraryController(
 
     fun createPlaylistAndAddSong(title: String, song: Song) {
         scope.launch {
-            val created = library.createPlaylist(title)
-            library.addSongToPlaylist(created.playlistId, song)
-            library.invalidateDetail(created.playlistId)
-            refreshOpenLocalPlaylist(created.playlistId)
+            val created = library.createPlaylistWithStatus(title)
+            if (created.fellBackToLocal) {
+                _libraryNotice.value = getString(R.string.library_playlist_created_local_only)
+            }
+            if (!library.addSongToPlaylist(created.playlist.playlistId, song)) {
+                _libraryNotice.value = getString(R.string.library_sync_action_failed)
+                return@launch
+            }
+            library.invalidateDetail(created.playlist.playlistId)
+            refreshOpenLocalPlaylist(created.playlist.playlistId)
         }
     }
 
@@ -496,6 +564,8 @@ class DetailAndLibraryController(
         library.downloadSongs(songs, collectionId, collectionTitle)
 
     fun retryDownload(song: Song) = library.retryDownload(song)
+    fun onNetworkRecovered(isWifi: Boolean, wifiOnlyDownloads: Boolean) =
+        library.retryFailedDownloadsOnNetworkRecovered(isWifi, wifiOnlyDownloads)
     fun cancelDownload(videoId: String) = library.cancelDownload(videoId)
     fun removeDownload(videoId: String) = library.removeDownload(videoId)
 
@@ -511,5 +581,9 @@ class DetailAndLibraryController(
     fun prepareReplayLaunch(section: ReplayPassSection) {
         _replayPeriod.value = ReplayPeriod.ALL_TIME
         _replayLandingSection.value = section
+    }
+
+    companion object {
+        private const val MAX_CONSECUTIVE_EMPTY_PAGES = 3
     }
 }

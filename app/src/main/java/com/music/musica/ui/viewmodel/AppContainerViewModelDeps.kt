@@ -38,11 +38,13 @@ import com.music.musica.data.backup.FullBackupSerializer
 import com.music.musica.data.download.DownloadedTrackItem
 import com.music.musica.data.innertube.InnertubeParsers
 import com.music.musica.data.lyrics.LyricLine
+import com.music.musica.data.lyrics.LyricsFetchOutcome
 import com.music.musica.data.lyrics.LyricsProviderStatus
 import com.music.musica.data.lyrics.LyricsQuery
 import com.music.musica.data.lyrics.LyricsResult
 import com.music.musica.data.lyrics.LyricsTranslationOutcome
 import com.music.musica.data.repository.PlayEvent
+import com.music.musica.data.repository.PlaylistCreateResult
 import com.music.musica.data.repository.ReplaySummary
 import com.music.musica.data.repository.StoredTopPicks
 import com.music.musica.data.repository.TopPicksEngine
@@ -171,30 +173,30 @@ internal class AppContainerViewModelDeps(
             container.ytMusicRepository.loadRemoteLibrary()
 
         override fun invalidateDetail(browseId: String) = container.ytMusicRepository.invalidateDetail(browseId)
-        override suspend fun toggleLike(song: Song) { container.libraryRepository.toggleLike(song) }
-        override suspend fun toggleDislike(song: Song) { container.libraryRepository.toggleDislike(song) }
+        override suspend fun toggleLike(song: Song): Boolean = container.libraryRepository.toggleLike(song)
+        override suspend fun toggleDislike(song: Song): Boolean = container.libraryRepository.toggleDislike(song)
         override suspend fun upNext(videoId: String, playlistId: String?): List<Song> =
             container.ytMusicRepository.upNext(videoId, playlistId)
         override suspend fun createPlaylist(title: String): UserPlaylist =
             container.libraryRepository.createPlaylist(title)
-        override suspend fun renamePlaylist(playlistId: String, newTitle: String) =
+        override suspend fun createPlaylistWithStatus(title: String): PlaylistCreateResult =
+            container.libraryRepository.createPlaylistWithStatus(title)
+        override suspend fun renamePlaylist(playlistId: String, newTitle: String): Boolean =
             container.libraryRepository.renamePlaylist(playlistId, newTitle)
-        override suspend fun deletePlaylist(playlistId: String) = container.libraryRepository.deletePlaylist(playlistId)
+        override suspend fun deletePlaylist(playlistId: String): Boolean =
+            container.libraryRepository.deletePlaylist(playlistId)
         override suspend fun togglePlaylistPin(playlistId: String) =
             container.libraryRepository.togglePlaylistPin(playlistId)
-        override suspend fun toggleArtistSubscribed(browseId: String, name: String, thumbnailUrl: String?) {
+        override suspend fun toggleArtistSubscribed(browseId: String, name: String, thumbnailUrl: String?): Boolean =
             container.libraryRepository.toggleArtistSubscribed(browseId, name, thumbnailUrl)
-        }
         override suspend fun toggleSaveCollection(
             browseId: String,
             type: BrowseType,
             title: String,
             subtitle: String?,
             thumbnailUrl: String?,
-        ) {
-            container.libraryRepository.toggleSaveCollection(browseId, type, title, subtitle, thumbnailUrl)
-        }
-        override suspend fun addSongToPlaylist(playlistId: String, song: Song) =
+        ): Boolean = container.libraryRepository.toggleSaveCollection(browseId, type, title, subtitle, thumbnailUrl)
+        override suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean =
             container.libraryRepository.addSongToPlaylist(playlistId, song)
         override suspend fun syncFromYouTubeMusic() = container.libraryRepository.syncFromYouTubeMusic()
         override suspend fun clearRemoteYtmPlaylists() = container.libraryRepository.clearRemoteYtmPlaylists()
@@ -207,6 +209,8 @@ internal class AppContainerViewModelDeps(
         override fun downloadSongs(songs: List<Song>, collectionId: String?, collectionTitle: String?) =
             container.downloadRepository.downloadSongs(songs, collectionId, collectionTitle)
         override fun retryDownload(song: Song) = container.downloadRepository.retryDownload(song)
+        override fun retryFailedDownloadsOnNetworkRecovered(isWifi: Boolean, wifiOnly: Boolean) =
+            container.downloadRepository.retryFailedOnNetworkRecovered(isWifi, wifiOnly)
         override fun cancelDownload(videoId: String) = container.downloadRepository.cancelDownload(videoId)
         override fun removeDownload(videoId: String) = container.downloadRepository.removeDownload(videoId)
     }
@@ -257,6 +261,22 @@ internal class AppContainerViewModelDeps(
             forceSource: LyricsSourceId?,
             onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
         ): LyricsResult? = container.lyricsRepository.fetchLyrics(
+            query = query,
+            enabledSources = enabledSources,
+            priorityOrder = priorityOrder,
+            preferWordSynced = preferWordSynced,
+            forceSource = forceSource,
+            onProviderStatus = onProviderStatus,
+        )
+
+        override suspend fun fetchLyricsDetailed(
+            query: LyricsQuery,
+            enabledSources: Set<LyricsSourceId>,
+            priorityOrder: List<LyricsSourceId>,
+            preferWordSynced: Boolean,
+            forceSource: LyricsSourceId?,
+            onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
+        ): LyricsFetchOutcome = container.lyricsRepository.fetchLyricsDetailed(
             query = query,
             enabledSources = enabledSources,
             priorityOrder = priorityOrder,
@@ -366,6 +386,7 @@ internal class AppContainerViewModelDeps(
         override suspend fun setAppLanguage(language: AppLanguage) = container.settingsStore.setAppLanguage(language)
 
         override fun streamCacheSizeBytes(): Long = container.audioCacheProvider.streamCacheSizeBytes()
+        override fun downloadCacheSizeBytes(): Long = container.audioCacheProvider.downloadCacheSizeBytes()
         override fun updateStreamCacheLimitMb(mb: Int) = container.audioCacheProvider.updateStreamCacheLimitMb(mb)
         override fun clearStreamDiskCache() = container.audioCacheProvider.clearStreamCache()
         override fun clearImageCache() {

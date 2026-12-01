@@ -209,18 +209,19 @@ class DownloadRepositoryTest {
     }
 
     @Test
-    fun engine_retryInvalidatesStreamClearsCacheAndPreservesCollectionMetadata() = runTest {
+    fun engine_retryInvalidatesStreamPreservesPartialCacheAndClearsFailureReason() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val store = FakeDownloadStore().apply {
             rows["fail_1"] = DownloadEntity(
                 videoId = "fail_1",
                 status = DownloadState.FAILED.name,
-                progressPercent = 0,
+                progressPercent = 47,
                 collectionId = "ALB_FAIL",
                 collectionTitle = "Retry Album",
+                failureReason = DownloadFailureReason.NO_NETWORK,
             )
         }
-        val cache = FakeDownloadCache()
+        val cache = FakeDownloadCache().apply { cachedBytes += "fail_1" }
         val dispatch = FakeDownloadDispatcher()
         val engine = DownloadStateEngine(
             ioScope = CoroutineScope(dispatcher),
@@ -235,10 +236,13 @@ class DownloadRepositoryTest {
         advanceUntilIdle()
 
         assertEquals(listOf("fail_1"), cache.invalidatedStreams)
-        assertTrue(cache.removedDownloads.contains("fail_1"))
+        assertFalse("Retry must preserve partial cached bytes for resume", cache.removedDownloads.contains("fail_1"))
+        assertTrue("Partial cache bytes must still be intact", cache.hasCachedBytes("fail_1"))
         assertEquals(listOf("fail_1"), dispatch.added)
         assertTrue("Retry must not sendRemoveDownload before add", dispatch.removed.isEmpty())
         assertEquals(DownloadState.QUEUED, store.rows["fail_1"]?.downloadState)
+        assertEquals(47, store.rows["fail_1"]?.progressPercent)
+        assertNull(store.rows["fail_1"]?.failureReason)
         assertEquals("ALB_FAIL", store.rows["fail_1"]?.collectionId)
         assertEquals("Retry Album", store.rows["fail_1"]?.collectionTitle)
     }
@@ -272,14 +276,18 @@ class DownloadRepositoryTest {
     }
 
     @Test
-    fun engine_reconcileMarksOrphanedIncompleteRowsFailedAndSyncsCompletedIds() = runTest {
+    fun engine_reconcileMarksOrphanedIncompleteRowsFailedAndPrunesStaleCompletedRows() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val store = FakeDownloadStore().apply {
             rows["active_1"] = DownloadEntity(videoId = "active_1", status = DownloadState.QUEUED.name, progressPercent = 0)
             rows["orphan_2"] = DownloadEntity(videoId = "orphan_2", status = DownloadState.DOWNLOADING.name, progressPercent = 42)
             rows["done_3"] = DownloadEntity(videoId = "done_3", status = DownloadState.COMPLETED.name, progressPercent = 100)
+            rows["stale_4"] = DownloadEntity(videoId = "stale_4", status = DownloadState.COMPLETED.name, progressPercent = 100)
         }
-        val cache = FakeDownloadCache()
+        val cache = FakeDownloadCache().apply {
+            cachedBytes += "done_3"
+            // stale_4 intentionally has no bytes in downloadCache
+        }
         val dispatch = FakeDownloadDispatcher()
         val engine = DownloadStateEngine(
             ioScope = CoroutineScope(dispatcher),
@@ -303,10 +311,139 @@ class DownloadRepositoryTest {
 
         assertEquals(DownloadState.FAILED, store.rows["orphan_2"]?.downloadState)
         assertEquals(0, store.rows["orphan_2"]?.progressPercent)
+        assertEquals(DownloadFailureReason.INTERRUPTED, store.rows["orphan_2"]?.failureReason)
         assertTrue(cache.removedDownloads.contains("orphan_2"))
 
         assertEquals(DownloadState.COMPLETED, store.rows["done_3"]?.downloadState)
+        assertNull("Stale COMPLETED row without disk bytes must be pruned", store.rows["stale_4"])
         assertEquals(setOf("done_3"), cache.completed)
+    }
+
+    @Test
+    fun engine_enqueueFailsWithInsufficientStorageWhenFreeSpaceBelowFloor() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = FakeDownloadStore()
+        val cache = FakeDownloadCache().apply {
+            freeStorageBytes = 32L * 1024L * 1024L // 32 MB < 100 MB floor
+        }
+        val dispatch = FakeDownloadDispatcher()
+        val engine = DownloadStateEngine(
+            ioScope = CoroutineScope(dispatcher),
+            dispatchScope = CoroutineScope(dispatcher),
+            store = store,
+            cache = cache,
+            dispatcher = dispatch,
+            onWarn = {},
+        )
+
+        engine.enqueue(song("low_disk"), collectionId = "ALB_D", collectionTitle = "Big Album", forceRequeue = false)
+        advanceUntilIdle()
+
+        assertTrue("Must not dispatch Media3 download when storage is critically low", dispatch.added.isEmpty())
+        assertEquals(DownloadState.FAILED, store.rows["low_disk"]?.downloadState)
+        assertEquals(DownloadFailureReason.INSUFFICIENT_STORAGE, store.rows["low_disk"]?.failureReason)
+    }
+
+    @Test
+    fun engine_retryRetryableFailuresOnlyRetriesTransientAndSkipsPermanentReasons() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = FakeDownloadStore().apply {
+            songs["net_fail"] = song("net_fail")
+            songs["disk_fail"] = song("disk_fail")
+            songs["geo_fail"] = song("geo_fail")
+            songs["corrupt_fail"] = song("corrupt_fail")
+            rows["net_fail"] = DownloadEntity(
+                videoId = "net_fail",
+                status = DownloadState.FAILED.name,
+                progressPercent = 30,
+                failureReason = DownloadFailureReason.NO_NETWORK,
+            )
+            rows["disk_fail"] = DownloadEntity(
+                videoId = "disk_fail",
+                status = DownloadState.FAILED.name,
+                progressPercent = 0,
+                failureReason = DownloadFailureReason.INSUFFICIENT_STORAGE,
+            )
+            rows["geo_fail"] = DownloadEntity(
+                videoId = "geo_fail",
+                status = DownloadState.FAILED.name,
+                progressPercent = 0,
+                failureReason = DownloadFailureReason.UNAVAILABLE,
+            )
+            rows["corrupt_fail"] = DownloadEntity(
+                videoId = "corrupt_fail",
+                status = DownloadState.FAILED.name,
+                progressPercent = 0,
+                failureReason = DownloadFailureReason.CORRUPT_FILE,
+            )
+        }
+        val cache = FakeDownloadCache()
+        val dispatch = FakeDownloadDispatcher()
+        val engine = DownloadStateEngine(
+            ioScope = CoroutineScope(dispatcher),
+            dispatchScope = CoroutineScope(dispatcher),
+            store = store,
+            cache = cache,
+            dispatcher = dispatch,
+            onWarn = {},
+        )
+
+        engine.retryRetryableFailures()
+        advanceUntilIdle()
+
+        assertEquals(listOf("net_fail"), dispatch.added)
+        assertEquals(DownloadState.QUEUED, store.rows["net_fail"]?.downloadState)
+        assertEquals(30, store.rows["net_fail"]?.progressPercent)
+        assertEquals(DownloadState.FAILED, store.rows["disk_fail"]?.downloadState)
+        assertEquals(DownloadState.FAILED, store.rows["geo_fail"]?.downloadState)
+        assertEquals(DownloadState.FAILED, store.rows["corrupt_fail"]?.downloadState)
+    }
+
+    @Test
+    fun engine_markCorruptEvictsDownloadCacheAndRecordsCorruptReason() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = FakeDownloadStore().apply {
+            rows["bad_1"] = DownloadEntity(videoId = "bad_1", status = DownloadState.COMPLETED.name, progressPercent = 100)
+        }
+        val cache = FakeDownloadCache().apply {
+            completed += "bad_1"
+            cachedBytes += "bad_1"
+        }
+        val dispatch = FakeDownloadDispatcher()
+        val engine = DownloadStateEngine(
+            ioScope = CoroutineScope(dispatcher),
+            dispatchScope = CoroutineScope(dispatcher),
+            store = store,
+            cache = cache,
+            dispatcher = dispatch,
+            onWarn = {},
+        )
+
+        engine.markCorrupt("bad_1")
+        advanceUntilIdle()
+
+        assertFalse(cache.isDownloadCompleted("bad_1"))
+        assertTrue(cache.removedDownloads.contains("bad_1"))
+        assertEquals(DownloadState.FAILED, store.rows["bad_1"]?.downloadState)
+        assertEquals(DownloadFailureReason.CORRUPT_FILE, store.rows["bad_1"]?.failureReason)
+    }
+
+    @Test
+    fun classifyFailureReason_distinguishesStorageNetworkAndPermanentErrors() {
+        assertEquals(
+            DownloadFailureReason.INSUFFICIENT_STORAGE,
+            DownloadStateEngine.classifyFailureReason(java.io.IOException("write failed: ENOSPC (No space left on device)")),
+        )
+        assertEquals(
+            DownloadFailureReason.NO_NETWORK,
+            DownloadStateEngine.classifyFailureReason(java.net.UnknownHostException("music.youtube.com")),
+        )
+        assertEquals(
+            DownloadFailureReason.UNAVAILABLE,
+            DownloadStateEngine.classifyFailureReason(
+                com.music.musica.data.stream.StreamException(com.music.musica.data.stream.StreamError.GeoBlocked("region")),
+            ),
+        )
     }
 }
 
@@ -335,17 +472,27 @@ private class FakeDownloadStore : DownloadStorePort {
         rows.values
             .filter { it.downloadState == DownloadState.QUEUED || it.downloadState == DownloadState.DOWNLOADING }
             .map { it.videoId }
+
+    override suspend fun getFailedDownloads(): List<Pair<Song, DownloadEntity>> =
+        rows.values
+            .filter { it.downloadState == DownloadState.FAILED }
+            .mapNotNull { entity -> songs[entity.videoId]?.let { it to entity } }
 }
 
 private class FakeDownloadCache : DownloadCachePort {
     val completed = linkedSetOf<String>()
+    val cachedBytes = linkedSetOf<String>()
     val removedDownloads = mutableListOf<String>()
     val invalidatedStreams = mutableListOf<String>()
+    var freeStorageBytes: Long = Long.MAX_VALUE
+
+    override fun hasCachedBytes(videoId: String): Boolean = videoId in cachedBytes
 
     override fun isDownloadCompleted(videoId: String): Boolean = videoId in completed
 
     override fun markCompleted(videoId: String) {
         completed += videoId
+        cachedBytes += videoId
     }
 
     override fun unmarkCompleted(videoId: String) {
@@ -354,6 +501,7 @@ private class FakeDownloadCache : DownloadCachePort {
 
     override fun removeDownload(videoId: String) {
         completed -= videoId
+        cachedBytes -= videoId
         removedDownloads += videoId
     }
 
@@ -365,6 +513,8 @@ private class FakeDownloadCache : DownloadCachePort {
     override fun invalidateStream(videoId: String) {
         invalidatedStreams += videoId
     }
+
+    override fun availableStorageBytes(): Long = freeStorageBytes
 }
 
 private class FakeDownloadDispatcher : DownloadDispatcherPort {

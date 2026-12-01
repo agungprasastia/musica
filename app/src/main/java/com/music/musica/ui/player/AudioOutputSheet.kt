@@ -17,7 +17,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Earbuds
@@ -73,16 +72,13 @@ fun AudioOutputSheet(
     devices: List<AudioOutputDevice>,
     activeDeviceId: Int?,
     hasPreferredOverride: Boolean = false,
-    needsBluetoothPermission: Boolean,
     hazeState: HazeState?,
     onSelectDevice: (Int?) -> Unit,
-    onRequestBluetoothPermission: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val accentRed = if (isDark) MusicaAccentRed else MusicaAccentRedLight
     val fg = glassContentColor()
-    val secondaryFg = fg.copy(alpha = 0.66f)
 
     LiquidGlassSheet(
         hazeState = hazeState,
@@ -118,45 +114,6 @@ fun AudioOutputSheet(
                             onDismiss()
                         },
                     )
-                }
-            }
-
-            if (needsBluetoothPermission) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(fg.copy(alpha = 0.08f))
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bluetooth,
-                            contentDescription = null,
-                            tint = accentRed,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.player_audio_output_bt_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = secondaryFg,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = Alignment.CenterEnd,
-                    ) {
-                        GlassDialogButton(
-                            text = stringResource(R.string.player_audio_output_allow_bt),
-                            onClick = onRequestBluetoothPermission,
-                        )
-                    }
                 }
             }
 

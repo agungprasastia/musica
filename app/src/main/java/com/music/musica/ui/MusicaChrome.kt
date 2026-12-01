@@ -45,6 +45,7 @@ import com.music.musica.core.settings.UserSettings
 import com.music.musica.data.backup.BackupImportErrorKind
 import com.music.musica.data.backup.BackupImportMode
 import com.music.musica.data.backup.BackupImportResult
+import com.music.musica.data.backup.BackupTooLargeException
 import com.music.musica.data.backup.FullBackupSerializer
 import com.music.musica.data.backup.ParsedBackup
 import com.music.musica.data.backup.UnsupportedBackupVersionException
@@ -140,6 +141,10 @@ internal fun rememberBackupLauncherActions(
                                 result.foundVersion ?: 0,
                                 result.maxSupportedVersion,
                             )
+                            BackupImportErrorKind.FILE_TOO_LARGE -> appContext.getString(
+                                R.string.backup_import_file_too_large,
+                                (FullBackupSerializer.MAX_BACKUP_FILE_BYTES / (1024 * 1024)).toInt(),
+                            )
                             else -> appContext.getString(R.string.backup_import_failed_detail, result.detail)
                         }
                         onShowSnackbar(msg, null, null)
@@ -156,10 +161,9 @@ internal fun rememberBackupLauncherActions(
         vm.viewModelScope.launch {
             val readAndParsed = withContext(Dispatchers.IO) {
                 runCatching {
-                    val text = appContext.contentResolver.openInputStream(uri)
-                        ?.bufferedReader()
-                        ?.use { it.readText() }
-                        ?: throw IllegalStateException("Could not read selected file")
+                    val text = appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                        FullBackupSerializer.readBoundedUtf8(stream)
+                    } ?: throw IllegalStateException("Could not read selected file")
                     text to FullBackupSerializer.parse(text)
                 }
             }
@@ -174,6 +178,10 @@ internal fun rememberBackupLauncherActions(
                         R.string.backup_import_unsupported_version,
                         err.foundVersion,
                         err.maxSupportedVersion,
+                    )
+                    is BackupTooLargeException -> appContext.getString(
+                        R.string.backup_import_file_too_large,
+                        (err.maxBytes / (1024 * 1024)).toInt(),
                     )
                     else -> appContext.getString(
                         R.string.backup_import_failed_detail,

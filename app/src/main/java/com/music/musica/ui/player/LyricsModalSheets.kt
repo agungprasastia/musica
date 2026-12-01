@@ -1,6 +1,7 @@
 package com.music.musica.ui.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,10 +77,13 @@ internal fun LyricsCircleToggleButton(
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
+                .size(40.dp)
                 .then(
                     if (active) {
-                        Modifier.clip(CircleShape).background(Color.White)
+                        Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.88f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.96f), CircleShape)
                     } else {
                         Modifier.lightweightGlass(CircleShape, onDarkBackdrop = true)
                     },
@@ -88,7 +92,7 @@ internal fun LyricsCircleToggleButton(
         ) {
             if (loading) {
                 CircularProgressIndicator(
-                    color = if (active) Color.Black else Color.White,
+                    color = if (active) Color.Black.copy(alpha = 0.86f) else Color.White,
                     strokeWidth = 2.dp,
                     modifier = Modifier.size(16.dp),
                 )
@@ -96,7 +100,7 @@ internal fun LyricsCircleToggleButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = contentDescription,
-                    tint = if (active) Color.Black else Color.White.copy(alpha = 0.88f),
+                    tint = if (active) Color.Black.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.90f),
                     modifier = Modifier.size(19.dp),
                 )
             }
@@ -152,6 +156,42 @@ internal fun LyricsPickBar(
                 text = stringResource(R.string.menu_share),
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = if (selectedCount > 0) Color.Black else Color.White.copy(alpha = 0.6f),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun LyricsErrorNotice(
+    message: String,
+    onRetry: (() -> Unit)?,
+    onOpenProviders: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = message.ifBlank { stringResource(R.string.lyrics_load_error) },
+            style = MaterialTheme.typography.titleMedium,
+            color = Color.White.copy(alpha = 0.84f),
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onRetry != null) {
+                GlassChip(
+                    label = stringResource(R.string.action_retry),
+                    onClick = onRetry,
+                )
+            }
+            GlassChip(
+                label = stringResource(R.string.lyrics_provider_title),
+                onClick = onOpenProviders,
             )
         }
     }

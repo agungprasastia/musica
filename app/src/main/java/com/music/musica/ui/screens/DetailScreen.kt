@@ -127,6 +127,7 @@ fun DetailScreen(
     subscribedArtistIds: Set<String> = emptySet(),
     savedCollectionIds: Set<String> = emptySet(),
     isLoadingMore: Boolean = false,
+    loadMoreError: String? = null,
     hazeState: HazeState,
     frostedGlassEnabled: Boolean,
     fullBleedCoverArt: Boolean = false,
@@ -180,8 +181,8 @@ fun DetailScreen(
     val hasContinuation = !page?.continuation.isNullOrBlank()
     val currentLoadingMore by rememberUpdatedState(isLoadingMore)
     val currentOnLoadMore by rememberUpdatedState(onLoadMoreTracks)
-    LaunchedEffect(listState, page?.browseId, hasContinuation, isLoadingMore) {
-        if (!hasContinuation || isLoadingMore) return@LaunchedEffect
+    LaunchedEffect(listState, page?.browseId, hasContinuation, isLoadingMore, loadMoreError) {
+        if (!hasContinuation || isLoadingMore || loadMoreError != null) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
             val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -533,20 +534,50 @@ fun DetailScreen(
                         }
                     }
 
-                    // Bottom pagination spinner for playlists with >100 tracks
-                    if (isLoadingMore || !detail.continuation.isNullOrBlank()) {
+                    // Bottom pagination spinner / retry banner for playlists with >100 tracks
+                    if (isLoadingMore || loadMoreError != null || !detail.continuation.isNullOrBlank()) {
                         item(key = "detail_load_more") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 18.dp),
+                                    .padding(vertical = 18.dp, horizontal = 16.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                CircularProgressIndicator(
-                                    color = palette.accent,
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(24.dp),
-                                )
+                                if (loadMoreError != null && !isLoadingMore) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(
+                                            text = loadMoreError.ifBlank {
+                                                stringResource(R.string.pagination_load_more_failed)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.onBackgroundVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .lightweightGlass(RoundedCornerShape(percent = 50))
+                                                .clickable(onClick = onLoadMoreTracks)
+                                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.action_retry),
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = palette.accent,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    CircularProgressIndicator(
+                                        color = palette.accent,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
                             }
                         }
                     }

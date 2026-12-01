@@ -177,6 +177,7 @@
 
     <!-- Lyrics -->
     <string name="lyrics_unavailable">No lyrics available for this track</string>
+    <string name="lyrics_load_error">Couldn\'t load lyrics. Check your connection and try again.</string>
     <string name="lyrics_source_label">Source: %1$s</string>
     <string name="lyrics_offset_title">Lyrics Timing Offset</string>
     <string name="lyrics_offset_reset">Reset</string>
@@ -262,6 +263,12 @@
     <string name="downloads_status_waiting_wifi">Waiting for Wi-Fi…</string>
     <string name="downloads_status_downloading">Downloading %1$d%%</string>
     <string name="downloads_status_failed">Failed</string>
+    <string name="downloads_status_failed_storage">Failed — Not enough storage space</string>
+    <string name="downloads_status_failed_network">Failed — No internet connection</string>
+    <string name="downloads_status_failed_unavailable">Failed — Track unavailable</string>
+    <string name="downloads_status_failed_corrupt">Failed — Corrupted file</string>
+    <string name="downloads_status_failed_interrupted">Failed — Download interrupted</string>
+    <string name="downloads_status_failed_detail">Failed — %1$s</string>
     <string name="downloads_notification_channel">Offline Downloads</string>
     <string name="downloads_notification_progress">Downloading %1$d of %2$d — %3$d%%</string>
     <string name="downloads_notification_waiting_wifi">Paused — waiting for Wi-Fi</string>
@@ -398,7 +405,11 @@
     <string name="backup_import_mode_replace">Replace</string>
     <string name="backup_import_success_detail">Restored %1$d songs, %2$d playlists, and %3$d history entries.</string>
     <string name="backup_import_unsupported_version">Backup v%1$d is newer than supported (max v%2$d). Please update Musica.</string>
+    <string name="backup_import_file_too_large">Backup file is too large (max %1$d MB).</string>
     <string name="backup_import_failed_detail">Import failed: %1$s</string>
+    <string name="library_sync_action_failed">Couldn\'t sync change with YouTube Music. Reverted locally.</string>
+    <string name="library_playlist_created_local_only">Saved locally — couldn\'t sync playlist to YouTube Music.</string>
+    <string name="pagination_load_more_failed">Couldn\'t load more items.</string>
 
     <!-- Extended Player & UI Strings -->
     <string name="player_autoplay_off_hint">Autoplay is turned off</string>
@@ -465,6 +476,7 @@
     <string name="lyrics_share_show_logo">Show Musica logo</string>
     <string name="lyrics_share_card_full">Card is full (250 char limit)</string>
     <string name="lyrics_share_saved">Saved lyric card to Gallery</string>
+    <string name="lyrics_share_storage_required">Storage access is needed to save images</string>
     <string name="lyrics_share_failed">Could not export lyric card</string>
     <string name="settings_translation_language">Translation Language</string>
     <string name="settings_translation_auto">Automatic (App language)</string>
@@ -477,8 +489,6 @@
     <string name="player_this_phone">This phone</string>
     <string name="player_audio_output_active">Playing</string>
     <string name="player_audio_output_auto">System default</string>
-    <string name="player_audio_output_bt_hint">Allow Bluetooth access to see connected headphones and speakers by name.</string>
-    <string name="player_audio_output_allow_bt">Allow Bluetooth</string>
     <string name="player_repeat">Repeat</string>
     <string name="player_quality_high_quality">High Quality</string>
     <string name="player_lyrics_by">Lyrics by %1$s</string>

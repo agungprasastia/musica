@@ -110,6 +110,7 @@ fun SearchScreen(
     results: UiState<List<ShelfItem>>?,
     hasMore: Boolean = false,
     isLoadingMore: Boolean = false,
+    loadMoreError: String? = null,
     activeVideoId: String?,
     isPlaying: Boolean = false,
     downloadedIds: Set<String>,
@@ -164,8 +165,8 @@ fun SearchScreen(
                 }
             }
     }
-    LaunchedEffect(listState, hasMore, isLoadingMore, query, filter) {
-        if (!hasMore || isLoadingMore) return@LaunchedEffect
+    LaunchedEffect(listState, hasMore, isLoadingMore, loadMoreError, query, filter) {
+        if (!hasMore || isLoadingMore || loadMoreError != null) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
             val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -600,19 +601,49 @@ fun SearchScreen(
                                 }
                             }
 
-                            if (hasMore || isLoadingMore) {
+                            if (hasMore || isLoadingMore || loadMoreError != null) {
                                 item(key = "search_load_more") {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 18.dp),
+                                            .padding(vertical = 18.dp, horizontal = 16.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        CircularProgressIndicator(
-                                            color = MaterialTheme.colorScheme.primary,
-                                            strokeWidth = 2.5.dp,
-                                            modifier = Modifier.size(24.dp),
-                                        )
+                                        if (loadMoreError != null && !isLoadingMore) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                Text(
+                                                    text = loadMoreError.ifBlank {
+                                                        stringResource(R.string.pagination_load_more_failed)
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .lightweightGlass(RoundedCornerShape(percent = 50))
+                                                        .clickable(onClick = onLoadMore)
+                                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.action_retry),
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            CircularProgressIndicator(
+                                                color = MaterialTheme.colorScheme.primary,
+                                                strokeWidth = 2.5.dp,
+                                                modifier = Modifier.size(24.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -1,6 +1,7 @@
 package com.music.musica.data.download
 
 import android.content.Context
+import android.os.StatFs
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -16,7 +17,7 @@ import java.io.File
 /**
  * Provides two isolated Media3 SimpleCaches:
  * 1. [downloadCache] (NoOpCacheEvictor): persists completed offline tracks until deleted.
- * 2. [streamCache] (LRU 256 MB): speeds up replays and seek operations during normal streaming.
+ * 2. [streamCache] (LRU 512 MB default): speeds up replays and seek operations during normal streaming.
  */
 @OptIn(UnstableApi::class)
 class AudioCacheProvider(context: Context) {
@@ -87,9 +88,26 @@ class AudioCacheProvider(context: Context) {
         completedDownloadIds = completedDownloadIds - videoId
     }
 
+    fun hasCachedDownloadBytes(videoId: String): Boolean =
+        runCatching {
+            val spans = downloadCache.getCachedSpans(videoId)
+            if (spans.isEmpty()) return@runCatching false
+            var totalBytes = 0L
+            for (span in spans) {
+                if (!span.isCached) continue
+                val file = span.file
+                if (file != null && (!file.exists() || file.length() <= 0L)) {
+                    return@runCatching false
+                }
+                if (span.length > 0L) {
+                    totalBytes += span.length
+                }
+            }
+            totalBytes > 0L
+        }.getOrDefault(false)
+
     fun isDownloadCompleted(videoId: String): Boolean =
-        videoId in completedDownloadIds &&
-            runCatching { downloadCache.getCachedSpans(videoId).isNotEmpty() }.getOrDefault(false)
+        videoId in completedDownloadIds && hasCachedDownloadBytes(videoId)
 
     fun isStreamCached(videoId: String): Boolean =
         runCatching { streamCache.getCachedSpans(videoId).isNotEmpty() }.getOrDefault(false)
@@ -100,6 +118,12 @@ class AudioCacheProvider(context: Context) {
 
     fun streamCacheSizeBytes(): Long =
         runCatching { streamCache.cacheSpace }.getOrDefault(0L)
+
+    fun downloadCacheSizeBytes(): Long =
+        runCatching { downloadCache.cacheSpace }.getOrDefault(0L)
+
+    fun availableDownloadStorageBytes(): Long =
+        runCatching { StatFs(downloadDir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
 
     fun clearStreamCache() {
         runCatching {

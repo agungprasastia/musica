@@ -136,6 +136,7 @@ fun SettingsScreen(
     isSignedIn: Boolean,
     networkType: NetworkType,
     audioCacheBytes: Long,
+    downloadCacheBytes: Long = 0L,
     hazeState: HazeState,
     frostedGlassEnabled: Boolean,
     bottomPadding: Dp,
@@ -701,10 +702,17 @@ fun SettingsScreen(
             if (showStorage) {
                 item(key = "sec_storage") {
                     SettingsGroup(title = stringResource(R.string.settings_section_storage)) {
+                        val downloadsSizeLabel = when {
+                            downloadCacheBytes >= 1024L * 1024L * 1024L ->
+                                "%.2f GB".format(downloadCacheBytes / (1024.0 * 1024.0 * 1024.0))
+                            downloadCacheBytes > 0L ->
+                                "%.1f MB".format(downloadCacheBytes / (1024.0 * 1024.0))
+                            else -> ""
+                        }
                         SettingsValueRow(
                             icon = Icons.Rounded.DownloadDone,
                             title = stringResource(R.string.downloads_title),
-                            value = "",
+                            value = downloadsSizeLabel,
                             showChevron = true,
                             onClick = onOpenDownloads,
                         )

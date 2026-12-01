@@ -22,8 +22,15 @@ import java.util.concurrent.ConcurrentHashMap
 
 class YtMusicRepository(
     private val client: MusicaInnertubeClient,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val detailCacheTtlMs: Long = DEFAULT_DETAIL_CACHE_TTL_MS,
 ) {
-    private val detailCache = ConcurrentHashMap<String, DetailPage>()
+    private data class CachedDetail(
+        val page: DetailPage,
+        val cachedAtMs: Long,
+    )
+
+    private val detailCache = ConcurrentHashMap<String, CachedDetail>()
     private val categoryCoverCache = ConcurrentHashMap<String, String>()
     private val historyMutex = Mutex()
     @Volatile
@@ -154,12 +161,24 @@ class YtMusicRepository(
     suspend fun loadDetail(browseId: String, params: String? = null, forceRefresh: Boolean = false): Result<DetailPage> =
         runCatching {
             val cacheKey = "$browseId:${params.orEmpty()}"
+            val now = clockMs()
             if (!forceRefresh) {
-                detailCache[cacheKey]?.let { return@runCatching it }
+                val entry = detailCache[cacheKey]
+                if (entry != null) {
+                    if (now - entry.cachedAtMs < detailCacheTtlMs) {
+                        return@runCatching entry.page
+                    }
+                    detailCache.remove(cacheKey, entry)
+                }
             }
             client.browseDetail(browseId, params).also { page ->
                 if (page.title.isNotBlank() || page.tracks.isNotEmpty()) {
-                    detailCache[cacheKey] = page
+                    if (detailCache.size >= MAX_DETAIL_CACHE_ENTRIES) {
+                        detailCache.entries.minByOrNull { it.value.cachedAtMs }?.key?.let { oldestKey ->
+                            detailCache.remove(oldestKey)
+                        }
+                    }
+                    detailCache[cacheKey] = CachedDetail(page = page, cachedAtMs = clockMs())
                 }
             }
         }
@@ -262,5 +281,7 @@ class YtMusicRepository(
 
     companion object {
         private const val REMOTE_HISTORY_MEMO_MS = 120_000L
+        internal const val DEFAULT_DETAIL_CACHE_TTL_MS = 5 * 60_000L
+        private const val MAX_DETAIL_CACHE_ENTRIES = 64
     }
 }
