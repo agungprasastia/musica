@@ -524,4 +524,27 @@ class FullBackupSerializerTest {
         assertTrue("valid_1" in db.songs)
         assertTrue("pl_good" in db.playlists)
     }
+
+    @Test
+    fun import_recoversEarliestMemberSinceFromLegacyBackupMissingField() = runTest {
+        val oct2026 = 1_792_000_000_000L
+        val nov2026 = 1_795_600_000_000L
+        val legacyBackup = MusicaBackupV2(
+            exportedAtMs = nov2026,
+            settings = UserSettings(memberSinceMs = 0L),
+            songs = listOf(SongBackup(videoId = "s1", title = "Song 1", isLiked = true, likedAtMs = nov2026)),
+            playHistory = listOf(PlayHistoryBackup(videoId = "s1", playedAtMs = oct2026, listenedDurationMs = 120_000L)),
+        )
+
+        val settings = FakeSettingsGateway(current = UserSettings(memberSinceMs = 1_796_120_000_000L))
+        val result = FullBackupSerializer.importWithGateways(
+            db = FakeDbGateway(),
+            settings = settings,
+            rawJson = FullBackupSerializer.encodeV2(legacyBackup),
+            mode = BackupImportMode.REPLACE,
+        )
+
+        assertTrue(result is BackupImportResult.Success)
+        assertEquals(oct2026, settings.current.memberSinceMs)
+    }
 }

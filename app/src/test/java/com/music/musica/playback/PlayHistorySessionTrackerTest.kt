@@ -11,7 +11,7 @@ class PlayHistorySessionTrackerTest {
     private data class FakeRow(
         val id: Long,
         val videoId: String,
-        val playedAtMs: Long,
+        var playedAtMs: Long,
         var listenedDurationMs: Long,
     )
 
@@ -86,5 +86,96 @@ class PlayHistorySessionTrackerTest {
         tracker.onSessionProgress(sessionToken = 7L, song = track, listenedMs = 18_000L, finalize = false)
         assertEquals(1, rows.size)
         assertEquals(18_000L, rows[0].listenedDurationMs)
+    }
+
+    @Test
+    fun resumingRestoredSession_reusesLatestSameSongRowWithoutDuplicateAndAccumulatesDuration() = runTest {
+        val rows = mutableListOf(
+            FakeRow(id = 42L, videoId = "v1", playedAtMs = 10_000L, listenedDurationMs = 55_000L),
+        )
+        var nextId = 43L
+        val tracker = PlayHistorySessionTracker(
+            onInsertSession = { song, playedAtMs, initialMs ->
+                FakeRow(nextId++, song.videoId, playedAtMs, initialMs).also { rows += it }.id
+            },
+            onUpdateDuration = { rowId, listenedMs ->
+                rows.first { it.id == rowId }.listenedDurationMs = listenedMs
+            },
+            onFindLatestSession = {
+                rows.maxByOrNull { it.playedAtMs }?.let {
+                    LatestHistorySession(it.id, it.videoId, it.playedAtMs, it.listenedDurationMs)
+                }
+            },
+            onRefreshSession = { rowId, playedAtMs, listenedMs ->
+                rows.first { it.id == rowId }.apply {
+                    this.playedAtMs = playedAtMs
+                    this.listenedDurationMs = listenedMs
+                }
+            },
+        )
+
+        // Simulates reopening the app hours later and hitting Play to resume mid-track.
+        val resumedRowId = tracker.onSessionStarted(
+            sessionToken = 1L,
+            song = song("v1"),
+            playedAtMs = 9_000_000L,
+            resumeExisting = true,
+        )
+        assertEquals(42L, resumedRowId)
+        assertEquals(1, rows.size)
+        assertEquals(9_000_000L, rows[0].playedAtMs)
+
+        // Additional 35s listened accumulates onto existing 55s -> 90s on the single row.
+        tracker.onSessionProgress(sessionToken = 1L, song = song("v1"), listenedMs = 35_000L, finalize = true)
+        assertEquals(1, rows.size)
+        assertEquals(90_000L, rows[0].listenedDurationMs)
+    }
+
+    @Test
+    fun rapidRestartOrShortStub_reusesLatestSameSongRowInsteadOfDuplicating() = runTest {
+        val rows = mutableListOf<FakeRow>()
+        var nextId = 1L
+        val tracker = PlayHistorySessionTracker(
+            onInsertSession = { song, playedAtMs, initialMs ->
+                FakeRow(nextId++, song.videoId, playedAtMs, initialMs).also { rows += it }.id
+            },
+            onUpdateDuration = { rowId, listenedMs ->
+                rows.first { it.id == rowId }.listenedDurationMs = listenedMs
+            },
+            onFindLatestSession = {
+                rows.maxByOrNull { it.playedAtMs }?.let {
+                    LatestHistorySession(it.id, it.videoId, it.playedAtMs, it.listenedDurationMs)
+                }
+            },
+            onRefreshSession = { rowId, playedAtMs, listenedMs ->
+                rows.first { it.id == rowId }.apply {
+                    this.playedAtMs = playedAtMs
+                    this.listenedDurationMs = listenedMs
+                }
+            },
+        )
+
+        val track = song("v1")
+        // Initial short 4s attempt (abandoned stub < 15s)
+        tracker.onSessionStarted(sessionToken = 1L, song = track, playedAtMs = 1_000L)
+        tracker.onSessionProgress(sessionToken = 1L, song = track, listenedMs = 4_000L, finalize = true)
+
+        // Restarting same track later reuses the short stub row instead of leaving a duplicate
+        val reusedId = tracker.onSessionStarted(sessionToken = 2L, song = track, playedAtMs = 120_000L)
+        assertEquals(1L, reusedId)
+        assertEquals(1, rows.size)
+        tracker.onSessionProgress(sessionToken = 2L, song = track, listenedMs = 20_000L, finalize = true)
+        assertEquals(24_000L, rows[0].listenedDurationMs)
+
+        // Rapid re-tap within 30s window still reuses the row
+        val rapidId = tracker.onSessionStarted(sessionToken = 3L, song = track, playedAtMs = 140_000L)
+        assertEquals(1L, rapidId)
+        assertEquals(1, rows.size)
+        tracker.onSessionProgress(sessionToken = 3L, song = track, listenedMs = 60_000L, finalize = true)
+
+        // Legitimate replay after >=15s listen and >30s window inserts a distinct row for Replay counts
+        val replayId = tracker.onSessionStarted(sessionToken = 4L, song = track, playedAtMs = 260_000L)
+        assertEquals(2L, replayId)
+        assertEquals(2, rows.size)
     }
 }

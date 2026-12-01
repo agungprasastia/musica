@@ -69,7 +69,6 @@ import com.music.musica.core.model.upsizeArtworkUrl
 import com.music.musica.ui.components.AnimatedSignInBanner
 import com.music.musica.ui.components.ShelfSection
 import com.music.musica.ui.components.ShimmerBox
-import com.music.musica.ui.components.TopFadeBlur
 import com.music.musica.ui.components.rememberBlurredArtwork
 import com.music.musica.ui.components.thumbnailBorder
 import com.music.musica.ui.theme.rememberArtworkPalette
@@ -90,8 +89,8 @@ fun MixesScreen(
     isPlaying: Boolean = false,
     downloadedIds: Set<String>,
     isRefreshing: Boolean,
-    hazeState: HazeState,
-    frostedGlassEnabled: Boolean,
+    @Suppress("UNUSED_PARAMETER") hazeState: HazeState,
+    @Suppress("UNUSED_PARAMETER") frostedGlassEnabled: Boolean,
     reduceAnimation: Boolean,
     bottomPadding: Dp,
     listState: LazyListState = rememberLazyListState(),
@@ -220,12 +219,6 @@ fun MixesScreen(
                     }
                 }
             }
-
-            TopFadeBlur(
-                hazeState = hazeState,
-                frostedGlassEnabled = frostedGlassEnabled,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
         }
     }
 }

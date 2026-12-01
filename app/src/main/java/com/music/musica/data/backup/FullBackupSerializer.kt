@@ -13,6 +13,7 @@ import com.music.musica.core.model.ArtistRef
 import com.music.musica.core.network.HttpClients
 import com.music.musica.core.settings.SettingsStore
 import com.music.musica.core.settings.UserSettings
+import com.music.musica.core.settings.earliestPositiveTimestamp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
@@ -263,6 +264,7 @@ object FullBackupSerializer {
         "equalizerFocused",
         "equalizerBalance",
         "equalizerBands",
+        "memberSinceMs",
     )
 
     const val MAX_BACKUP_FILE_BYTES: Long = 25L * 1024L * 1024L
@@ -448,8 +450,16 @@ object FullBackupSerializer {
                 )
             }
 
+            val exportMemberSince = earliestPositiveTimestamp(
+                settings.memberSinceMs,
+                history.minOfOrNull { it.playedAtMs },
+                songs.mapNotNull { it.likedAtMs.takeIf { ts -> ts > 0L } }.minOrNull(),
+                artists.mapNotNull { it.subscribedAtMs.takeIf { ts -> ts > 0L } }.minOrNull(),
+                collections.mapNotNull { it.savedAtMs.takeIf { ts -> ts > 0L } }.minOrNull(),
+            )
+
             MusicaBackupV2(
-                settings = settings,
+                settings = settings.copy(memberSinceMs = exportMemberSince),
                 songs = songs,
                 playlists = playlists,
                 playHistory = history,
@@ -677,8 +687,16 @@ object FullBackupSerializer {
 
                 // Restore settings INSIDE the Room transaction so a settings failure rolls back
                 // all SQLite changes automatically (preventing DB-yes / settings-no partial restores).
+                val restoredMemberSince = earliestPositiveTimestamp(
+                    data.settings.memberSinceMs,
+                    data.playHistory.minOfOrNull { it.playedAtMs },
+                    data.songs.mapNotNull { it.likedAtMs.takeIf { ts -> ts > 0L } }.minOrNull(),
+                    data.subscribedArtists.mapNotNull { it.subscribedAtMs.takeIf { ts -> ts > 0L } }.minOrNull(),
+                    data.savedCollections.mapNotNull { it.savedAtMs.takeIf { ts -> ts > 0L } }.minOrNull(),
+                    data.exportedAtMs,
+                )
                 try {
-                    settings.restoreFrom(data.settings)
+                    settings.restoreFrom(data.settings.copy(memberSinceMs = restoredMemberSince))
                     settingsApplied = true
                 } catch (ce: CancellationException) {
                     throw ce

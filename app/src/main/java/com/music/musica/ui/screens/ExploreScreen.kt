@@ -58,7 +58,6 @@ import com.music.musica.core.model.UiState
 import com.music.musica.core.model.upsizeArtworkUrl
 import com.music.musica.ui.components.ContinuousCornerShape
 import com.music.musica.ui.components.ShimmerBox
-import com.music.musica.ui.components.TopFadeBlur
 import com.music.musica.ui.components.tactilePressScale
 import dev.chrisbanes.haze.HazeState
 
@@ -72,8 +71,8 @@ private const val SLEEVE_ASPECT = 1.72f
 fun ExploreScreen(
     state: UiState<ExploreFeed>,
     isRefreshing: Boolean,
-    hazeState: HazeState,
-    frostedGlassEnabled: Boolean,
+    @Suppress("UNUSED_PARAMETER") hazeState: HazeState,
+    @Suppress("UNUSED_PARAMETER") frostedGlassEnabled: Boolean,
     reduceAnimation: Boolean,
     bottomPadding: Dp,
     listState: LazyListState = rememberLazyListState(),
@@ -159,11 +158,6 @@ fun ExploreScreen(
                     }
                 }
             }
-            TopFadeBlur(
-                hazeState = hazeState,
-                frostedGlassEnabled = frostedGlassEnabled,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
         }
     }
 }

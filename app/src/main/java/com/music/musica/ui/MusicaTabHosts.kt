@@ -17,6 +17,7 @@ import com.music.musica.core.model.UserPlaylist
 import com.music.musica.core.network.NetworkType
 import com.music.musica.core.settings.UserSettings
 import com.music.musica.data.repository.ReplayPassSection
+import com.music.musica.ui.components.resolveMemberSinceMs
 import com.music.musica.ui.screens.ExploreScreen
 import com.music.musica.ui.screens.HomeScreen
 import com.music.musica.ui.screens.LibraryScreen
@@ -212,11 +213,12 @@ internal fun LibraryTabHost(
     val remoteLibrary by vm.remoteLibrary.collectAsStateWithLifecycle()
     val replaySummary by vm.allTimeReplaySummary.collectAsStateWithLifecycle()
     val libraryRefreshing by vm.libraryRefreshing.collectAsStateWithLifecycle()
-    val memberSinceMs = remember(replaySummary.firstPlayedAtMs, vm.appInstalledAtMs) {
-        listOfNotNull(
-            replaySummary.firstPlayedAtMs?.takeIf { it > 0L },
-            vm.appInstalledAtMs.takeIf { it > 0L },
-        ).minOrNull()
+    val memberSinceMs = remember(settings.memberSinceMs, replaySummary.firstPlayedAtMs, vm.appInstalledAtMs) {
+        resolveMemberSinceMs(
+            persistedMemberSinceMs = settings.memberSinceMs,
+            firstPlayedAtMs = replaySummary.firstPlayedAtMs,
+            packageFirstInstallMs = vm.appInstalledAtMs,
+        )
     }
     LibraryScreen(
         likedSongs = likedSongs,

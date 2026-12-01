@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -38,6 +39,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.music.musica.ui.components.LocalLiquidGlassEnabled
 import com.music.musica.ui.components.frostedGlass
@@ -71,6 +73,135 @@ internal fun resolveGlassRenderTier(
     hasBackdrop && !performanceMode && isOpticalGlassSupported(sdkInt) -> GlassRenderTier.OPTICAL_AGSL
     hasBackdrop && isRenderEffectGlassSupported(sdkInt) -> GlassRenderTier.FROST_RENDER_EFFECT
     else -> GlassRenderTier.HAZE_FALLBACK
+}
+
+/**
+ * Decides whether the root screen scaffold needs a live Haze offscreen capture in addition to
+ * [AppBackdropLayer]. On API 31+ phones, floating chrome and [com.music.musica.ui.components.TopFadeBlur]
+ * sample [AppBackdropLayer] directly, so Haze recording is only needed when a modal overlay,
+ * snackbar, or wide tablet nav rail is visible — eliminating double full-screen offscreen passes
+ * on every scroll frame.
+ */
+internal fun shouldActivateRootHazeSource(
+    appHazeSourceActive: Boolean,
+    renderEffectSupported: Boolean,
+    showWideRail: Boolean,
+    hasModalOverlay: Boolean,
+    hasActiveSnackbar: Boolean,
+): Boolean = appHazeSourceActive && (
+    !renderEffectSupported ||
+        showWideRail ||
+        hasModalOverlay ||
+        hasActiveSnackbar
+    )
+
+/** Per-modifier draw-phase cache avoiding per-frame RenderEffect, Path, and uniform churn. */
+private class OpticalGlassRenderCache {
+    var effectW: Int = -1
+    var effectH: Int = -1
+    var effectBlurPx: Float = Float.NaN
+    var effectTl: Float = Float.NaN
+    var effectTr: Float = Float.NaN
+    var effectBr: Float = Float.NaN
+    var effectBl: Float = Float.NaN
+    var effectRefrHeight: Float = Float.NaN
+    var effectRefrAmount: Float = Float.NaN
+    var cachedEffect: ComposeRenderEffect? = null
+
+    var pathW: Float = Float.NaN
+    var pathH: Float = Float.NaN
+    var pathDir: LayoutDirection? = null
+    val clipPath: Path = Path()
+
+    var hlW: Float = Float.NaN
+    var hlH: Float = Float.NaN
+    var hlTl: Float = Float.NaN
+    var hlTr: Float = Float.NaN
+    var hlBr: Float = Float.NaN
+    var hlBl: Float = Float.NaN
+    var hlColorArgb: Int = 0
+    var hlValid: Boolean = false
+
+    fun matchesEffect(
+        w: Int,
+        h: Int,
+        blurPx: Float,
+        tl: Float,
+        tr: Float,
+        br: Float,
+        bl: Float,
+        refrHeight: Float,
+        refrAmount: Float,
+    ): Boolean = cachedEffect != null &&
+        effectW == w &&
+        effectH == h &&
+        effectBlurPx == blurPx &&
+        effectTl == tl &&
+        effectTr == tr &&
+        effectBr == br &&
+        effectBl == bl &&
+        effectRefrHeight == refrHeight &&
+        effectRefrAmount == refrAmount
+
+    fun recordEffect(
+        w: Int,
+        h: Int,
+        blurPx: Float,
+        tl: Float,
+        tr: Float,
+        br: Float,
+        bl: Float,
+        refrHeight: Float,
+        refrAmount: Float,
+        effect: ComposeRenderEffect,
+    ) {
+        effectW = w
+        effectH = h
+        effectBlurPx = blurPx
+        effectTl = tl
+        effectTr = tr
+        effectBr = br
+        effectBl = bl
+        effectRefrHeight = refrHeight
+        effectRefrAmount = refrAmount
+        cachedEffect = effect
+    }
+
+    fun matchesHighlight(
+        w: Float,
+        h: Float,
+        tl: Float,
+        tr: Float,
+        br: Float,
+        bl: Float,
+        colorArgb: Int,
+    ): Boolean = hlValid &&
+        hlW == w &&
+        hlH == h &&
+        hlTl == tl &&
+        hlTr == tr &&
+        hlBr == br &&
+        hlBl == bl &&
+        hlColorArgb == colorArgb
+
+    fun recordHighlight(
+        w: Float,
+        h: Float,
+        tl: Float,
+        tr: Float,
+        br: Float,
+        bl: Float,
+        colorArgb: Int,
+    ) {
+        hlW = w
+        hlH = h
+        hlTl = tl
+        hlTr = tr
+        hlBr = br
+        hlBl = bl
+        hlColorArgb = colorArgb
+        hlValid = true
+    }
 }
 
 private const val OPTICAL_SCALE = 0.33f
@@ -128,7 +259,6 @@ fun Modifier.opticalLiquidGlass(
 
     val surfaceLayer = rememberGraphicsLayer()
     var selfCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val clipOutlinePath = remember { Path() }
 
     val dispersionShader = remember(tier) {
         if (tier == GlassRenderTier.OPTICAL_AGSL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -156,6 +286,9 @@ fun Modifier.opticalLiquidGlass(
     }
     val vibrancyFilter = remember(vibrancyMatrix) {
         ColorMatrixColorFilter(vibrancyMatrix)
+    }
+    val renderCache = remember(surfaceLayer, tier, shape, dispersionShader, highlightShader, vibrancyFilter) {
+        OpticalGlassRenderCache()
     }
 
     val scale = if (tier == GlassRenderTier.OPTICAL_AGSL) OPTICAL_SCALE else FROST_SCALE
@@ -207,52 +340,91 @@ fun Modifier.opticalLiquidGlass(
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val blurPx = (blurDp.dp.toPx() * scale).coerceAtLeast(0.5f)
-                val baseEffect = Api31Effects.blurWithVibrancy(blurPx, vibrancyFilter)
-                val finalEffect = if (
-                    tier == GlassRenderTier.OPTICAL_AGSL &&
+                val useDispersion = tier == GlassRenderTier.OPTICAL_AGSL &&
                     dispersionShader != null &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                ) {
+                val tl: Float
+                val tr: Float
+                val br: Float
+                val bl: Float
+                val refrHeight: Float
+                val refrAmount: Float
+                if (useDispersion) {
                     val maxR = minOf(scaledSize.width, scaledSize.height) * 0.5f
-                    val tl = shape.topStart.toPx(scaledSize, this).coerceIn(0f, maxR)
-                    val tr = shape.topEnd.toPx(scaledSize, this).coerceIn(0f, maxR)
-                    val br = shape.bottomEnd.toPx(scaledSize, this).coerceIn(0f, maxR)
-                    val bl = shape.bottomStart.toPx(scaledSize, this).coerceIn(0f, maxR)
-                    Api33Shaders.chainDispersion(
-                        shader = dispersionShader,
-                        input = baseEffect,
-                        width = scaledSize.width,
-                        height = scaledSize.height,
-                        radii = floatArrayOf(tl, tr, br, bl),
-                        refractionHeight = (LENS_HEIGHT_DP.dp.toPx() * scale).coerceAtMost(maxR),
-                        refractionAmount = LENS_AMOUNT_DP.dp.toPx() * scale,
-                    )
+                    tl = shape.topStart.toPx(scaledSize, this).coerceIn(0f, maxR)
+                    tr = shape.topEnd.toPx(scaledSize, this).coerceIn(0f, maxR)
+                    br = shape.bottomEnd.toPx(scaledSize, this).coerceIn(0f, maxR)
+                    bl = shape.bottomStart.toPx(scaledSize, this).coerceIn(0f, maxR)
+                    refrHeight = (LENS_HEIGHT_DP.dp.toPx() * scale).coerceAtMost(maxR)
+                    refrAmount = LENS_AMOUNT_DP.dp.toPx() * scale
                 } else {
-                    baseEffect
+                    tl = 0f
+                    tr = 0f
+                    br = 0f
+                    bl = 0f
+                    refrHeight = 0f
+                    refrAmount = 0f
                 }
-                surfaceLayer.renderEffect = finalEffect.asComposeRenderEffect()
+
+                if (!renderCache.matchesEffect(scaledW, scaledH, blurPx, tl, tr, br, bl, refrHeight, refrAmount)) {
+                    val baseEffect = Api31Effects.blurWithVibrancy(blurPx, vibrancyFilter)
+                    val finalEffect = if (useDispersion && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        Api33Shaders.chainDispersion(
+                            shader = dispersionShader,
+                            input = baseEffect,
+                            width = scaledSize.width,
+                            height = scaledSize.height,
+                            tl = tl,
+                            tr = tr,
+                            br = br,
+                            bl = bl,
+                            refractionHeight = refrHeight,
+                            refractionAmount = refrAmount,
+                        )
+                    } else {
+                        baseEffect
+                    }
+                    val composeEffect = finalEffect.asComposeRenderEffect()
+                    renderCache.recordEffect(scaledW, scaledH, blurPx, tl, tr, br, bl, refrHeight, refrAmount, composeEffect)
+                    surfaceLayer.renderEffect = composeEffect
+                }
             }
 
-            val drawGlassPass: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit = {
-                clipOutlinePath.rewind()
-                clipOutlinePath.addOutline(shape.createOutline(size, layoutDirection, this))
-                clipPath(clipOutlinePath) {
-                    scale(scaleX = 1f / scale, scaleY = 1f / scale, pivot = Offset.Zero) {
-                        drawLayer(surfaceLayer)
-                    }
-                    drawRect(color = surfaceTint)
-                    drawRect(brush = sheenBrush)
+            fun ensureClipPath(): Path {
+                if (
+                    renderCache.pathW != size.width ||
+                    renderCache.pathH != size.height ||
+                    renderCache.pathDir != layoutDirection
+                ) {
+                    renderCache.clipPath.rewind()
+                    renderCache.clipPath.addOutline(shape.createOutline(size, layoutDirection, this))
+                    renderCache.pathW = size.width
+                    renderCache.pathH = size.height
+                    renderCache.pathDir = layoutDirection
                 }
+                return renderCache.clipPath
             }
 
             if (exportTo != null) {
+                val clip = ensureClipPath()
                 exportTo.graphicsLayer.record {
-                    drawGlassPass()
+                    clipPath(clip) {
+                        scale(scaleX = 1f / scale, scaleY = 1f / scale, pivot = Offset.Zero) {
+                            drawLayer(surfaceLayer)
+                        }
+                        drawRect(color = surfaceTint)
+                        drawRect(brush = sheenBrush)
+                    }
                 }
                 exportTo.hasRecorded = true
                 drawLayer(exportTo.graphicsLayer)
             } else {
-                drawGlassPass()
+                // Host modifier already applies .clip(shape); avoid redundant stencil path clip.
+                scale(scaleX = 1f / scale, scaleY = 1f / scale, pivot = Offset.Zero) {
+                    drawLayer(surfaceLayer)
+                }
+                drawRect(color = surfaceTint)
+                drawRect(brush = sheenBrush)
             }
 
             // Directional specular rim highlight along curved glass edge
@@ -266,17 +438,22 @@ fun Modifier.opticalLiquidGlass(
                 val tr = shape.topEnd.toPx(size, this).coerceIn(0f, maxR)
                 val br = shape.bottomEnd.toPx(size, this).coerceIn(0f, maxR)
                 val bl = shape.bottomStart.toPx(size, this).coerceIn(0f, maxR)
-                Api33Shaders.updateHighlightUniforms(
-                    shader = highlightShader,
-                    width = size.width,
-                    height = size.height,
-                    radii = floatArrayOf(tl, tr, br, bl),
-                    colorArgb = rimColor.toArgb(),
-                )
-                clipOutlinePath.rewind()
-                clipOutlinePath.addOutline(shape.createOutline(size, layoutDirection, this))
+                val rimColorArgb = rimColor.toArgb()
+                if (!renderCache.matchesHighlight(size.width, size.height, tl, tr, br, bl, rimColorArgb)) {
+                    Api33Shaders.updateHighlightUniforms(
+                        shader = highlightShader,
+                        width = size.width,
+                        height = size.height,
+                        tl = tl,
+                        tr = tr,
+                        br = br,
+                        bl = bl,
+                        colorArgb = rimColorArgb,
+                    )
+                    renderCache.recordHighlight(size.width, size.height, tl, tr, br, bl, rimColorArgb)
+                }
                 drawPath(
-                    path = clipOutlinePath,
+                    path = ensureClipPath(),
                     brush = highlightBrush,
                     style = Stroke(width = 1.25.dp.toPx()),
                 )
@@ -317,7 +494,10 @@ internal object Api33Shaders {
         input: AndroidRenderEffect?,
         width: Float,
         height: Float,
-        radii: FloatArray,
+        tl: Float,
+        tr: Float,
+        br: Float,
+        bl: Float,
         refractionHeight: Float,
         refractionAmount: Float,
         depthEffect: Float = 1f,
@@ -325,7 +505,7 @@ internal object Api33Shaders {
     ): AndroidRenderEffect {
         shader.setFloatUniform("size", width, height)
         shader.setFloatUniform("offset", 0f, 0f)
-        shader.setFloatUniform("cornerRadii", radii[0], radii[1], radii[2], radii[3])
+        shader.setFloatUniform("cornerRadii", tl, tr, br, bl)
         shader.setFloatUniform("refractionHeight", refractionHeight)
         shader.setFloatUniform("refractionAmount", refractionAmount)
         shader.setFloatUniform("depthEffect", depthEffect)
@@ -342,13 +522,16 @@ internal object Api33Shaders {
         shader: RuntimeShader,
         width: Float,
         height: Float,
-        radii: FloatArray,
+        tl: Float,
+        tr: Float,
+        br: Float,
+        bl: Float,
         colorArgb: Int,
         angle: Float = HIGHLIGHT_ANGLE_RAD,
         falloff: Float = 1.6f,
     ) {
         shader.setFloatUniform("size", width, height)
-        shader.setFloatUniform("cornerRadii", radii[0], radii[1], radii[2], radii[3])
+        shader.setFloatUniform("cornerRadii", tl, tr, br, bl)
         shader.setColorUniform("color", colorArgb)
         shader.setFloatUniform("angle", angle)
         shader.setFloatUniform("falloff", falloff)

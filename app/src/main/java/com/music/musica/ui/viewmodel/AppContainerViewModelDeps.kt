@@ -318,9 +318,7 @@ internal class AppContainerViewModelDeps(
         override val networkType: StateFlow<NetworkType> get() = container.networkMonitor.networkType
         override val availableUpdate: StateFlow<UpdateInfo?> get() = container.updateChecker.availableUpdate
         override val updateDownloadState: StateFlow<UpdateDownloadState> get() = container.updateChecker.downloadState
-        override val appInstalledAtMs: Long = runCatching {
-            application.packageManager.getPackageInfo(application.packageName, 0).firstInstallTime
-        }.getOrDefault(System.currentTimeMillis())
+        override val appInstalledAtMs: Long = container.readPackageFirstInstallTimeMs()
         override val isSignedIn: Boolean get() = container.authStore.isSignedIn
 
         override fun saveSession(session: GoogleSession): Boolean = container.authStore.saveSession(session)
