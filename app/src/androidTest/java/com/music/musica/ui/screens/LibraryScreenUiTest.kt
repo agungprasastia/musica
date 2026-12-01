@@ -4,13 +4,11 @@ import android.content.Context
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -98,19 +96,17 @@ class LibraryScreenUiTest {
         val savedHeader = context.getString(R.string.library_saved_collections)
         val artistsHeader = context.getString(R.string.library_subscribed_artists)
 
-        composeRule.onAllNodes(hasScrollAction())[0].performScrollToNode(hasText(savedHeader))
+        composeRule.onAllNodes(hasScrollAction())[0].performScrollToKey("saved_collections_shelf")
         composeRule.onNodeWithText(savedHeader).assertIsDisplayed()
-        composeRule.onAllNodes(hasScrollAction())[0].performScrollToNode(hasText("Hyperdrama"))
         composeRule.onAllNodesWithText("Hyperdrama").assertCountEquals(1)
-        composeRule.onNodeWithText("Hyperdrama").performScrollTo().performClick()
+        composeRule.onNodeWithText("Hyperdrama").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals("MPREb_saved_1", clickedItemId)
 
-        composeRule.onAllNodes(hasScrollAction())[0].performScrollToNode(hasText(artistsHeader))
+        composeRule.onAllNodes(hasScrollAction())[0].performScrollToKey("subscribed_artists_shelf")
         composeRule.onNodeWithText(artistsHeader).assertIsDisplayed()
-        composeRule.onAllNodes(hasScrollAction())[0].performScrollToNode(hasText("Justice"))
         composeRule.onAllNodesWithText("Justice").assertCountEquals(1)
-        composeRule.onNodeWithText("Justice").performScrollTo().performClick()
+        composeRule.onNodeWithText("Justice").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
         assertEquals("UC_justice", clickedItemId)
 
