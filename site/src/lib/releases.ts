@@ -27,7 +27,7 @@ function isTrustedDownloadUrl(raw: unknown): raw is string {
 
 export function formatMegabytes(bytes: unknown): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) {
-    return '~9.5 MB';
+    return '~6.7 MB';
   }
   const mb = bytes / (1024 * 1024);
   return `${mb.toFixed(1)} MB`;
@@ -35,7 +35,7 @@ export function formatMegabytes(bytes: unknown): string {
 
 export function resolveMusicaRelease(
   apiPayload: unknown,
-  fallbackVersion: string = '1.0.0',
+  fallbackVersion: string = '1.1.0',
 ): MusicaRelease {
   const fallbackTag = fallbackVersion.startsWith('v')
     ? fallbackVersion
@@ -48,7 +48,7 @@ export function resolveMusicaRelease(
     releasePageUrl: MUSICA_RELEASES_LATEST,
     apkUrl: MUSICA_RELEASES_LATEST,
     apkName: fallbackApkName,
-    apkSizeLabel: '~9.5 MB',
+    apkSizeLabel: '~6.7 MB',
     checksumsUrl: MUSICA_RELEASES_LATEST,
   };
 

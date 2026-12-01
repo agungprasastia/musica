@@ -4,6 +4,69 @@ All notable changes to **Musica** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [1.1.0] - 2026-12-01
+
+### Added
+- **Motion, Liquid Glass & Adaptive UI:**
+  - Continuous MiniPlayer pull-up gesture and shared-element artwork flight (`PlayerDock`, `PlayerSheetMotion`), mirror-symmetric G2-continuous squircle geometry (`ContinuousCornerShape`), smooth Play/Pause contour morph, rhythmic tactile haptics (`MusicaHaptics`), and Haptic Touch held context menus (`HeldContextMenu`).
+  - Optical AGSL Liquid Glass refraction, progressive `TopFadeBlur`, vibrant Now Playing chrome compositing (`PlayerVibrancy`), scroll-folding `FloatingGlassNavBar`, compact `32.dp` Now Playing top dismiss handle with *Playing From* caption, and boxless floating inline lyric preview strip.
+  - Adaptive `FloatingGlassNavRail` for wide windows (`>=600dp x >=480dp`), `LiquidGlassSnackbarHost` with Undo/Retry actions, dismissible Home sign-in banner, offline Downloads shortcut, and WebView login progress overlay with error/retry state.
+- **Loudness Normalization & Backup Restore Modes:**
+  - Per-track ReplayGain/loudness normalization (`LoudnessNormalizer`) driven by resolved `loudnessDb` with smooth gain ramping.
+  - Explicit `MERGE` and `REPLACE` backup restore mode dialog with typed import results, `schemaVersion <= 2` upper-bound validation, bounded import/export guards, and bidirectional atomic rollback across Room and DataStore (`#44`).
+- **Native OEM Media Island, Live Alerts & Notification Controls (`#63`):**
+  - Declared `android:appCategory="audio"`, Samsung One UI 7+ Now Bar opt-in (`com.samsung.android.support.ongoing_activity`), `singleTask` launch mode, and `APP_MUSIC` / `MUSIC_PLAYER` system music-app intent filters.
+  - Added Musica's monochrome Kinetic Wave notification icon (`ic_notification_musica`) across playback (`DefaultMediaNotificationProvider`) and download (`MusicaDownloadService`) notifications, rounded Media3 transport glyphs, reactive **Favorite** and **Shuffle** `MediaSession` controls with reserved Prev/Next slots, and `PlayerDeepLink` so tapping the media card or island opens Now Playing directly.
+- **Project Website (`site/`):**
+  - Bilingual (English and Bahasa Indonesia) Astro + Tailwind CSS v4 landing page with interactive phone player preview, benchmarks, and release download resolver, backed by Vitest tests and automated Cloudflare Pages deployment (`musica-app.pages.dev`).
+
+### Changed & Refactored
+- **Modular ViewModel & UI Architecture (`#40`):**
+  - Split `MainViewModel` (from 1,748 to 385 lines) into 5 domain controllers (`BrowseFeedController`, `SearchController`, `DetailAndLibraryController`, `LyricsController`, `SettingsAndUpdatesController`) behind constructor-injected `MainViewModelDeps`.
+  - Unified detail and utility navigation onto a single LIFO stack in `AppNavigator`, decoupled high-frequency `PlaybackProgress` from `PlayerUiState` to eliminate unnecessary chrome recompositions, and decomposed `MusicaApp`, `NowPlayingSheet`, and `SyncedLyricsPanel` into focused composables.
+- **Just-In-Time Runtime Permissions:**
+  - Deferred `POST_NOTIFICATIONS` requests strictly to offline download start/retry instead of playback startup.
+  - Gated Audio Output Bluetooth device names behind `BLUETOOTH_CONNECT` with `BluetoothClass.Device` fallback (`BLUETOOTH` capped at `maxSdkVersion=30`), and refined API 26 to 28 gallery save permission handling.
+
+### Improved & Optimized
+- **Async Stream Resolution & HD Artwork (`#39`):**
+  - Removed all `runBlocking` calls on the ExoPlayer loader thread in `MusicaPlaybackService`, replacing them with asynchronous queue pre-resolution, `+3` track prefetch, 12-second bounded timeouts, and 10-minute stale stream cache re-probing.
+  - Invoked `InnerTubeExtractor.extract(...)` directly with full client rotation and `NewPipeFallbackSource` fallback, added YouTube `i.ytimg.com` HD thumbnail upgrading (`maxresdefault -> sddefault -> hqdefault`), and pinned expanded Coil decode size during shared-element artwork flight.
+- **Parallel Lyrics Engine & Visual Polish (`#41`):**
+  - Replaced serial provider fallback with a `select {}` completion race using an 800ms grace window, staggered waves, exponential circuit breaker backoff, and `SharedDocuments.inFlight` eviction.
+  - Improved Genius match scoring, anti-shift translation alignment, per-batch translation retry, and lyrics error recovery UI.
+  - Polished synced lyrics layout with unified `26.dp` horizontal glow room alignment, fixed multi-line `DstIn` karaoke sweep slicing, restored romanization/translation karaoke sweep, symmetric dimming of sung lines, 5-stop cubic top/bottom fades, and floating Liquid Glass controls.
+- **Accessibility, Legibility & Startup (`#47`):**
+  - Honored system Reduce Animation (`ANIMATOR_DURATION_SCALE`), enforced contrast floors and `48dp` minimum touch targets, and added TalkBack semantics (`stateDescription`, `customActions`, `setProgress`, headings) across Explore, Equalizer, MiniPlayer, Navigation Bar/Rail, Now Playing, Queue, and Lyrics.
+  - Deferred non-frame-1 `AppContainer` initialization lazily, virtualized `PlaylistPickerSheet`, bounded `VideoShelfCard` Coil decode sizes, and debounced Equalizer slider writes to DataStore.
+- **Pre-Release APK Size, Backdrop & Memory Optimizations (`#64`):**
+  - Restricted release native ABIs to `arm64-v8a` and `armeabi-v7a` inside `buildTypes.release`, shrinking the Release APK by `1.77 MB` (`8.52 MB -> 6.74 MB`, `-20.8%`) while keeping `debug` unfiltered for `x86_64` CI emulators.
+  - Eliminated double full-screen offscreen capture (`recordAppBackdrop` + `hazeSource`) on API 31+ phones via `shouldActivateRootHazeSource`, promoted `TopFadeBlur` to a proper sibling using a single cached `0.25x` `RenderEffect` pass, and added `OpticalGlassRenderCache` to stop per-frame `RenderEffect`, `Outline`/`Path`, `FloatArray`, and shader uniform churn.
+  - Added a 3-minute idle eviction timer (`DEFAULT_IDLE_TIMEOUT_MS`) and `onTrimMemory(TRIM_MEMORY_BACKGROUND)` hook to `PoTokenWebViewProvider` so the offscreen Chromium BotGuard `WebView` is destroyed when idle and transparently recreated on demand (`WebViews: 1 -> 0`, reclaiming ~30–59 MB PSS in background).
+
+### Fixed
+- **Playback Playability & Crossfade Reliability (`#38`, `#45`):**
+  - Added `playabilityStatus` parsing, typed `StreamError` reasons, age-gate client rotation, and `PlaybackErrorPolicy` so YouTube Music playback failures report actionable causes.
+  - Enforced single-owner `CrossfadeStateMachine.tryClaimSwap()`, required `standbyReady` before fading/swapping, added event-driven standby listening, dynamic crossfade headroom trim to prevent mixer clipping, cancellation on audio-focus loss or becoming noisy, and monotonic `elapsedRealtime` persisted sleep timer tracking.
+  - Replaced deprecated `super.onConnect()` in `MusicaPlaybackService` with `AcceptedResultBuilder()` and `DEFAULT_PLAYER_COMMANDS` so Media3 `1.11.1` restores foreground media notifications, hardware/Bluetooth media keys, and full ColorOS/OEM playback controls (`#63`).
+- **Downloads, Database & Sync Resilience:**
+  - Migrated Room schema to v4 with safety-net tests, added download cache integrity verification, partial retry, free-storage guard, and `EvictDownloadAndRetry` recovery.
+  - Inspected JSON error payloads inside HTTP 200 responses in `MusicaInnertubeClient.postMusic()`, added optimistic mutation rollback, `detailCache` TTL eviction, network/pagination recovery, preserved local playlist additions and newer timestamps during `MERGE` backup restores, and decoupled `focusLine` from manual-scroll lyrics auto-resume.
+- **Listening History Deduplication & Member-Since Persistence (`#64`):**
+  - Prevented duplicate `play_history` rows when resuming from `LastPlayedSnapshot` (`resumeAtMs > 0`), restarting abandoned `<15s` stubs, or re-tapping the same track within 30 seconds in `PlayHistorySessionTracker` and `MusicaPlaybackService`, and deduplicated `HistoryScreen` per date section (`Today` / `Yesterday` / `Earlier`) while preserving raw full plays for accurate Replay counts.
+  - Persisted `memberSinceMs` in `SettingsStore` (seeded from `PackageInfo.firstInstallTime`, guarded against newer reinstall timestamps via `ensureMemberSinceAtMost`) and included it in `MusicaBackupV2` export/import (with earliest-timestamp recovery for legacy v2 backups) so the Replay Pass `MM/YY` badge survives reinstalls and restores.
+
+### Security & Supply Chain
+- **Fail-Closed Auto-Updater & Release Signing (`#42`):** Required verified SHA-256 checksums before downloading and again before `installApk()`, and hardened release CI with fail-fast signing secret checks, `apksigner`, and `sha256sum` verification.
+- **Keystore Session Resilience (`#43`):** Preserved existing sessions on transient Keystore failures, isolated `StrongBoxUnavailableException` behind `@RequiresApi(28)` with TEE fallback, encrypted persisted `visitorData`, and surfaced corrupt session notices once via snackbar.
+- **Dependency & Build Hardening (`#45`):** Added JitPack artifact SHA-256 verification (`:app:verifyJitPackChecksums`), removed unused `rhino-engine`, and narrowed R8 keep rules while keeping required `InnerTubeX` and `NewPipe` runtime classes intact.
+
+### Testing & CI
+- **Automated CI Emulator Instrumentation Suite (`#46`, `#64`):** Added an `Instrumentation Tests (Emulator)` job (API 33 `aosp_atd`, KVM) to `.github/workflows/ci.yml` and `.github/workflows/release.yml` (gating release publication), removed duplicate `v*` tag runs from `ci.yml`, added an ARM-only ABI verification guard in `release.yml`, and hardened `TopPicksCarouselUiTest` with deterministic `performScrollTo()`.
+- **Expanded Test Coverage:** Grew the suite to **278 JVM unit tests** and **54 Android instrumentation tests**, adding `DownloadStateEngine` + `DownloadRepositoryTest`, `MediaNotificationAndDeepLinkTest`, `PoTokenWebViewProviderTest`, `BotGuardCodecTest`, `MainViewModelTest`, `ChromeRecompositionUiTest`, `AccessibilityAndLegibilityUiTest`, `MusicaDatabaseSafetyNetTest`, motion/shape/haptics/history/member-since tests, and viewport-independent scrolling via `performScrollToKey` in `LibraryScreenUiTest`.
+
 ## [1.0.0] - 2026-11-29
 
 Initial stable release of **Musica** — a fast, lightweight, Liquid Glass YouTube Music client for Android (`minSdk 26`, `targetSdk 37`).
@@ -48,4 +111,6 @@ Initial stable release of **Musica** — a fast, lightweight, Liquid Glass YouTu
 - **Zero Kotlin compiler warnings** and **zero actionable Android Lint warnings**.
 - Automated **GitHub Actions CI** (`ci.yml`) and tag-triggered signed **Release APK** workflow (`release.yml`) with SHA-256 `checksums.txt`.
 
+[Unreleased]: https://github.com/agungprasastia/musica/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/agungprasastia/musica/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/agungprasastia/musica/releases/tag/v1.0.0

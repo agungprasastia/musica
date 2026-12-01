@@ -42,7 +42,7 @@ describe('Musica GitHub Releases resolver', () => {
       draft: true,
       assets: [],
     });
-    expect(draft.version).toBe('1.0.0');
+    expect(draft.version).toBe('1.1.0');
 
     const untrusted = resolveMusicaRelease({
       tag_name: 'v1.2.0',
@@ -55,6 +55,6 @@ describe('Musica GitHub Releases resolver', () => {
       ],
     });
     expect(untrusted.apkUrl).toBe('https://github.com/agungprasastia/musica/releases/latest');
-    expect(formatMegabytes(0)).toBe('~9.5 MB');
+    expect(formatMegabytes(0)).toBe('~6.7 MB');
   });
 });

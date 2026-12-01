@@ -257,8 +257,8 @@ export const FAQ_ITEMS: FaqItem[] = [
   {
     qEn: 'Which Android versions and refresh rates are supported?',
     qId: 'Versi Android dan refresh rate apa saja yang didukung?',
-    aEn: 'Musica supports Android 8.0 (API 26) through Android SDK 37. The R8-minified release APK weighs around 9.5 MB with ~475 ms cold start and is tuned for fluid 90 Hz+ scrolling (~2.03% Home jank with Frosted Glass ON).',
-    aId: 'Musica mendukung Android 8.0 (API 26) hingga Android SDK 37. APK rilis minifikasi R8 berukuran sekitar 9,5 MB dengan cold start ~475 ms dan dioptimalkan untuk guliran 90 Hz+ yang halus (~2,03% jank Beranda saat Frosted Glass aktif).',
+    aEn: 'Musica supports Android 8.0 (API 26) through Android SDK 37. The R8-minified release APK weighs around 6.7 MB with ~475 ms cold start and is tuned for fluid 90 Hz+ scrolling (~2.03% Home jank with Frosted Glass ON).',
+    aId: 'Musica mendukung Android 8.0 (API 26) hingga Android SDK 37. APK rilis minifikasi R8 berukuran sekitar 6,7 MB dengan cold start ~475 ms dan dioptimalkan untuk guliran 90 Hz+ yang halus (~2,03% jank Beranda saat Frosted Glass aktif).',
   },
   {
     qEn: 'How does the built-in GitHub Releases Auto-Updater work?',
@@ -353,7 +353,7 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
       'Dual ExoPlayer decks blend tracks smoothly without gaps, paired with skip silence, 0.5x to 2.0x playback speed, drag-to-reorder queue, and fade-out sleep timer.',
     archTile4Title: 'Conditional GPU Liquid Glass at 90 Hz',
     archTile4Desc:
-      'Haze backdrop captures attach only while visible and mesh gradients stay blur-free via smootherstep radial math, shipping in a ~9.5 MB R8-minified APK verified by 195 automated tests.',
+      'Haze backdrop captures attach only while visible and mesh gradients stay blur-free via smootherstep radial math, shipping in a ~6.7 MB R8-minified APK verified by 332 automated tests.',
     archTile5Title: 'Encrypted 2-way YouTube Music sync',
     archTile5Desc:
       'Optional Google sign-in runs inside a FLAG_SECURE WebView with Android Keystore AES-256-GCM credentials, 4-card Listening Pass Replay stats, Saved Albums, and Subscribed Artists.',
@@ -362,7 +362,7 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
       'Foreground MusicaDownloadService enforces Wi-Fi and quality guards with dynamic LRU caching, built-in GitHub Releases SHA-256 Auto-Updater, v2 JSON backup via SAF, and live EN/ID switching.',
     featuresHeading: 'Every screen built for one-handed calm.',
     featuresSub:
-      'Explore real captures from Musica v1.0.0 across Now Playing, Synced Lyrics, DSP Equalizer, Home, Explore, and Library. Click any phone to zoom.',
+      'Explore real captures from Musica v1.1.0 across Now Playing, Synced Lyrics, DSP Equalizer, Home, Explore, and Library. Click any phone to zoom.',
     featuresInspect: 'Inspect full resolution capture',
     featuresClose: 'Close',
     benchHeading: 'Fluid at 90 Hz without the bloat.',
@@ -370,7 +370,7 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
       'Verified on mid-range 90 Hz Android release hardware after gating root Haze captures and replacing full-res mesh blurs with smootherstep math.',
     benchReplay: 'Replay comparison',
     benchFoot:
-      'Measured on signed R8 Full Mode release APK (v1.0.0) with 150 JVM unit tests, 45 Android instrumentation tests, and zero Kotlin or actionable Android Lint warnings.',
+      'Measured on signed R8 Full Mode release APK (v1.1.0) with 278 JVM unit tests, 54 Android instrumentation tests, and zero Kotlin or actionable Android Lint warnings.',
     downloadHeading: 'Get Musica for your Android phone.',
     downloadSub:
       'Signed release APKs published directly on GitHub Releases with SHA-256 verification and built-in in-app Auto-Updater.',
@@ -417,7 +417,7 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
       'Dua dek ExoPlayer menyambung lagu mulus tanpa jeda, lengkap dengan lewati hening, kecepatan 0,5x hingga 2,0x, antrean seret-urut, dan timer tidur fade-out.',
     archTile4Title: 'Liquid Glass GPU bersyarat di 90 Hz',
     archTile4Desc:
-      'Tangkapan latar Haze hanya aktif saat terlihat dan gradien mesh bebas blur memakai matematika smootherstep, dikemas dalam APK R8 ~9,5 MB dengan 195 tes otomatis.',
+      'Tangkapan latar Haze hanya aktif saat terlihat dan gradien mesh bebas blur memakai matematika smootherstep, dikemas dalam APK R8 ~6,7 MB dengan 332 tes otomatis.',
     archTile5Title: 'Sinkronisasi dua arah YouTube Music terenkripsi',
     archTile5Desc:
       'Login Google opsional berjalan di WebView FLAG_SECURE dengan kredensial Android Keystore AES-256-GCM, kartu statistik Listening Pass, Album Tersimpan, dan Artis Diikuti.',
@@ -426,7 +426,7 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
       'MusicaDownloadService menjaga batas Wi-Fi dan kualitas dengan cache LRU dinamis, Auto-Updater SHA-256 GitHub Releases, cadangan JSON v2 via SAF, serta ganti bahasa EN/ID langsung.',
     featuresHeading: 'Setiap layar dirancang nyaman satu tangan.',
     featuresSub:
-      'Lihat tangkapan layar asli dari Musica v1.0.0 mulai dari Sedang Diputar, Lirik Sinkron, Equalizer DSP, Beranda, Jelajah, hingga Pustaka. Klik gambar untuk memperbesar.',
+      'Lihat tangkapan layar asli dari Musica v1.1.0 mulai dari Sedang Diputar, Lirik Sinkron, Equalizer DSP, Beranda, Jelajah, hingga Pustaka. Klik gambar untuk memperbesar.',
     featuresInspect: 'Lihat tangkapan layar penuh',
     featuresClose: 'Tutup',
     benchHeading: 'Halus di 90 Hz tanpa beban berlebih.',
@@ -434,7 +434,7 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
       'Terverifikasi pada perangkat Android 90 Hz kelas menengah setelah membatasi tangkapan Haze dan mengganti blur mesh penuh dengan matematika smootherstep.',
     benchReplay: 'Ulangi perbandingan',
     benchFoot:
-      'Diukur pada APK rilis bertanda tangan R8 Full Mode (v1.0.0) dengan 150 tes unit JVM, 45 tes instrumentasi Android, dan nol peringatan Kotlin maupun Android Lint.',
+      'Diukur pada APK rilis bertanda tangan R8 Full Mode (v1.1.0) dengan 278 tes unit JVM, 54 tes instrumentasi Android, dan nol peringatan Kotlin maupun Android Lint.',
     downloadHeading: 'Pasang Musica di ponsel Android Anda.',
     downloadSub:
       'APK rilis bertanda tangan langsung dari GitHub Releases lengkap dengan verifikasi SHA-256 dan Auto-Updater bawaan di dalam aplikasi.',
