@@ -168,6 +168,11 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Pre-compile debug and instrumentation test APKs
+        run: |
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --console=plain
+          ./gradlew --stop
+
       - name: Enable KVM group permissions
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -176,16 +181,18 @@ jobs:
 
       - name: Run connectedDebugAndroidTest on Android Emulator
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: 60
         with:
           api-level: 34
-          target: google_apis
+          target: default
           arch: x86_64
           profile: pixel_6
-          ram-size: 2048M
+          ram-size: 3072M
           heap-size: 512M
           disable-animations: true
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: ./gradlew :app:connectedDebugAndroidTest --console=plain
+          emulator-options: -no-snapshot-save -no-window -no-audio -no-boot-anim -camera-back none -feature -Vulkan -gpu swiftshader_indirect
+          script: ./gradlew :app:connectedDebugAndroidTest --no-daemon --console=plain
 
       - name: Upload instrumentation test report on failure
         if: failure()
