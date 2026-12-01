@@ -6,7 +6,9 @@ import okhttp3.mockwebserver.MockWebServer
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -130,5 +132,58 @@ class MusicaInnertubeClientTest {
         val rRate = server.takeRequest(2, TimeUnit.SECONDS)!!
         assertTrue(rRate.path!!.startsWith("/youtubei/v1/like/removelike"))
         assertTrue(rRate.body.readUtf8().contains("\"playlistId\":\"PL_456\""))
+    }
+
+    @Test
+    fun mutations_returnFalseWhenHttp200ContainsErrorBodyOrStatusFailed() = runTest {
+        val errorBody = """{"error":{"code":403,"message":"Request had insufficient authentication scopes.","status":"PERMISSION_DENIED"}}"""
+        repeat(8) {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "application/json")
+                    .setBody(errorBody),
+            )
+        }
+        repeat(2) {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "application/json")
+                    .setBody("""{"status":"STATUS_FAILED"}"""),
+            )
+        }
+        val client = MusicaInnertubeClient(
+            baseUrl = server.url("/youtubei/v1").toString(),
+            cookieProvider = { "SAPISID=my_sid; SID=abc" },
+        )
+
+        assertFalse(client.setLikeStatus("vid_1", com.music.musica.core.model.LikeStatus.LIKE))
+        assertFalse(client.addSongToPlaylist("VLPL_123", "vid_1"))
+        assertFalse(client.deletePlaylist("VLPL_123"))
+        assertFalse(client.renamePlaylist("VLPL_123", "New Name"))
+        assertFalse(client.removeSongFromPlaylist("VLPL_123", "vid_1", "set_1"))
+        assertFalse(client.movePlaylistItem("VLPL_123", "set_1", "set_2"))
+        assertFalse(client.setSubscribed("UC_artist", subscribe = true))
+        assertFalse(client.ratePlaylist("VLPL_123", like = true))
+
+        assertFalse(client.addSongToPlaylist("VLPL_123", "vid_2"))
+        assertFalse(client.renamePlaylist("VLPL_123", "Blocked Rename"))
+    }
+
+    @Test
+    fun createPlaylist_returnsNullWhenHttp200ContainsErrorBody() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"error":{"code":400,"message":"Invalid playlist title"},"playlistId":"SHOULD_IGNORE"}"""),
+        )
+        val client = MusicaInnertubeClient(
+            baseUrl = server.url("/youtubei/v1").toString(),
+            cookieProvider = { "SAPISID=my_sid; SID=abc" },
+        )
+
+        assertNull(client.createPlaylist("Bad"))
     }
 }

@@ -592,23 +592,30 @@ private fun TonePad(
     val shadowColor = Color.Black.copy(alpha = if (isDark) 0.28f else 0.16f)
     val steps = EqLayout.TONE_STEPS
 
-    val latestX by rememberUpdatedState(x)
-    val latestY by rememberUpdatedState(y)
+    var draftX by remember { androidx.compose.runtime.mutableIntStateOf(x) }
+    var draftY by remember { androidx.compose.runtime.mutableIntStateOf(y) }
+    var dragging by remember { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(x, y, dragging) {
+        if (!dragging) {
+            draftX = x
+            draftY = y
+        }
+    }
     val currentOnChange by rememberUpdatedState(onChange)
 
     val animatedX by animateFloatAsState(
-        targetValue = x.toFloat(),
+        targetValue = draftX.toFloat(),
         animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessHigh),
         label = "tonePadX",
     )
     val animatedY by animateFloatAsState(
-        targetValue = y.toFloat(),
+        targetValue = draftY.toFloat(),
         animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessHigh),
         label = "tonePadY",
     )
 
     val tonePadDescription = stringResource(R.string.equalizer_tone)
-    val toneStateDescription = "Warmth %+d, Presence %+d".format(x, y)
+    val toneStateDescription = "Warmth %+d, Presence %+d".format(draftX, draftY)
 
     Canvas(
         modifier = Modifier
@@ -671,29 +678,36 @@ private fun TonePad(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
-                    var lastX = latestX
-                    var lastY = latestY
-                    fun report(offset: Offset) {
-                        val (newX, newY) = stepAt(offset, size.toSize(), PUCK_RADIUS.toPx(), steps)
-                        if (newX != lastX || newY != lastY) {
-                            lastX = newX
-                            lastY = newY
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            currentOnChange(newX, newY)
+                    dragging = true
+                    try {
+                        var lastX = draftX
+                        var lastY = draftY
+                        fun report(offset: Offset) {
+                            val (newX, newY) = stepAt(offset, size.toSize(), PUCK_RADIUS.toPx(), steps)
+                            if (newX != lastX || newY != lastY) {
+                                lastX = newX
+                                lastY = newY
+                                draftX = newX
+                                draftY = newY
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                currentOnChange(newX, newY)
+                            }
                         }
-                    }
-                    report(down.position)
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) {
-                            change.consume()
-                            break
+                        report(down.position)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            if (change.positionChanged()) {
+                                change.consume()
+                                report(change.position)
+                            }
                         }
-                        if (change.positionChanged()) {
-                            change.consume()
-                            report(change.position)
-                        }
+                    } finally {
+                        dragging = false
                     }
                 }
             },

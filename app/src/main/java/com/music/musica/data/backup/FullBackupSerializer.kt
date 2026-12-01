@@ -144,6 +144,9 @@ internal class BackupSettingsRestoreException(cause: Throwable) :
 internal interface BackupDatabaseGateway {
     suspend fun <T> runInTransaction(block: suspend () -> T): T
     suspend fun clearAllForReplace()
+    suspend fun getAllSongs(): List<SongEntity>
+    suspend fun getAllPlaylists(): List<PlaylistEntity>
+    suspend fun getAllCrossRefs(): List<PlaylistSongCrossRef>
     suspend fun upsertSong(entity: SongEntity)
     suspend fun upsertPlaylist(entity: PlaylistEntity)
     suspend fun clearSongsInPlaylist(playlistId: String)
@@ -175,6 +178,9 @@ private class RoomBackupDatabaseGateway(
         db.songDao().clearAllPreferenceFlags()
     }
 
+    override suspend fun getAllSongs(): List<SongEntity> = db.songDao().getAllSongs()
+    override suspend fun getAllPlaylists(): List<PlaylistEntity> = db.playlistDao().getAllPlaylists()
+    override suspend fun getAllCrossRefs(): List<PlaylistSongCrossRef> = db.playlistDao().getAllCrossRefs()
     override suspend fun upsertSong(entity: SongEntity) = db.songDao().upsert(entity)
     override suspend fun upsertPlaylist(entity: PlaylistEntity) = db.playlistDao().upsertPlaylist(entity)
     override suspend fun clearSongsInPlaylist(playlistId: String) = db.playlistDao().clearSongsInPlaylist(playlistId)
@@ -436,8 +442,25 @@ object FullBackupSerializer {
                     db.clearAllForReplace()
                 }
 
+                val existingSongsById = if (mode == BackupImportMode.MERGE) {
+                    db.getAllSongs().associateBy { it.videoId }
+                } else {
+                    emptyMap()
+                }
+                val existingPlaylistsById = if (mode == BackupImportMode.MERGE) {
+                    db.getAllPlaylists().associateBy { it.playlistId }
+                } else {
+                    emptyMap()
+                }
+                val existingRefsByPlaylist = if (mode == BackupImportMode.MERGE) {
+                    db.getAllCrossRefs().groupBy { it.playlistId }
+                } else {
+                    emptyMap()
+                }
+
                 data.songs.forEach { s ->
-                    db.upsertSong(
+                    val existing = existingSongsById[s.videoId]
+                    val merged = if (existing == null || mode == BackupImportMode.REPLACE) {
                         SongEntity(
                             videoId = s.videoId,
                             title = s.title,
@@ -450,33 +473,60 @@ object FullBackupSerializer {
                             isLiked = s.isLiked,
                             likedAtMs = s.likedAtMs,
                             isDisliked = s.isDisliked,
-                        ),
-                    )
+                        )
+                    } else {
+                        mergeSongEntity(existing = existing, incoming = s)
+                    }
+                    db.upsertSong(merged)
                 }
 
                 data.playlists.forEach { pl ->
-                    db.upsertPlaylist(
+                    val existing = existingPlaylistsById[pl.playlistId]
+                    val incomingUpdatedAt = pl.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                    val mergedPlaylist = if (existing == null || mode == BackupImportMode.REPLACE) {
                         PlaylistEntity(
                             playlistId = pl.playlistId,
                             title = pl.title,
                             description = pl.description,
                             thumbnailUrl = pl.thumbnailUrl,
                             isRemoteYtm = pl.isRemoteYtm,
-                            updatedAtMs = pl.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                            updatedAtMs = incomingUpdatedAt,
                             isPinned = pl.isPinned,
                             pinnedAtMs = pl.pinnedAtMs,
-                        ),
-                    )
-                    db.clearSongsInPlaylist(pl.playlistId)
-                    pl.trackVideoIds.forEachIndexed { idx, videoId ->
-                        db.addSongToPlaylist(
-                            PlaylistSongCrossRef(
-                                playlistId = pl.playlistId,
-                                videoId = videoId,
-                                position = idx,
-                                setVideoId = pl.trackSetVideoIds[videoId],
-                            ),
                         )
+                    } else {
+                        mergePlaylistEntity(existing = existing, incoming = pl, incomingUpdatedAt = incomingUpdatedAt)
+                    }
+                    db.upsertPlaylist(mergedPlaylist)
+
+                    if (mode == BackupImportMode.REPLACE || existing == null) {
+                        db.clearSongsInPlaylist(pl.playlistId)
+                        pl.trackVideoIds.forEachIndexed { idx, videoId ->
+                            db.addSongToPlaylist(
+                                PlaylistSongCrossRef(
+                                    playlistId = pl.playlistId,
+                                    videoId = videoId,
+                                    position = idx,
+                                    setVideoId = pl.trackSetVideoIds[videoId],
+                                ),
+                            )
+                        }
+                    } else {
+                        val existingRefs = existingRefsByPlaylist[pl.playlistId].orEmpty().sortedBy { it.position }
+                        val seenVideoIds = existingRefs.mapTo(HashSet(existingRefs.size)) { it.videoId }
+                        var nextPosition = (existingRefs.maxOfOrNull { it.position } ?: -1) + 1
+                        pl.trackVideoIds.forEach { videoId ->
+                            if (seenVideoIds.add(videoId)) {
+                                db.addSongToPlaylist(
+                                    PlaylistSongCrossRef(
+                                        playlistId = pl.playlistId,
+                                        videoId = videoId,
+                                        position = nextPosition++,
+                                        setVideoId = pl.trackSetVideoIds[videoId],
+                                    ),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -563,5 +613,47 @@ object FullBackupSerializer {
                 detail = e.message ?: "Database import error",
             )
         }
+    }
+
+    private fun mergeSongEntity(existing: SongEntity, incoming: SongBackup): SongEntity {
+        val backupIsNewer = incoming.likedAtMs > existing.likedAtMs
+        val localHasPreference = existing.isLiked || existing.isDisliked
+        val useIncomingPreference = when {
+            existing.likedAtMs > incoming.likedAtMs -> false
+            backupIsNewer -> true
+            localHasPreference -> false
+            else -> incoming.isLiked || incoming.isDisliked
+        }
+        val incomingArtistsJson = HttpClients.json.encodeToString(incoming.artists)
+        return existing.copy(
+            title = existing.title.ifBlank { incoming.title },
+            artistsJson = if (existing.artistsJson.isBlank() || existing.artistsJson == "[]") incomingArtistsJson else existing.artistsJson,
+            albumName = existing.albumName ?: incoming.albumName,
+            albumBrowseId = existing.albumBrowseId ?: incoming.albumBrowseId,
+            durationMs = if (existing.durationMs > 0L) existing.durationMs else incoming.durationMs,
+            thumbnailUrl = existing.thumbnailUrl ?: incoming.thumbnailUrl,
+            isExplicit = existing.isExplicit || incoming.isExplicit,
+            isLiked = if (useIncomingPreference) incoming.isLiked else existing.isLiked,
+            likedAtMs = if (useIncomingPreference) incoming.likedAtMs else existing.likedAtMs,
+            isDisliked = if (useIncomingPreference) incoming.isDisliked else existing.isDisliked,
+        )
+    }
+
+    private fun mergePlaylistEntity(
+        existing: PlaylistEntity,
+        incoming: PlaylistBackup,
+        incomingUpdatedAt: Long,
+    ): PlaylistEntity {
+        val incomingMetadataNewer = incoming.updatedAtMs > 0L && incoming.updatedAtMs > existing.updatedAtMs
+        val incomingPinNewer = incoming.pinnedAtMs > existing.pinnedAtMs
+        return existing.copy(
+            title = if (incomingMetadataNewer && incoming.title.isNotBlank()) incoming.title else existing.title,
+            description = if (incomingMetadataNewer) incoming.description else existing.description.ifBlank { incoming.description },
+            thumbnailUrl = if (incomingMetadataNewer) (incoming.thumbnailUrl ?: existing.thumbnailUrl) else (existing.thumbnailUrl ?: incoming.thumbnailUrl),
+            isRemoteYtm = existing.isRemoteYtm || incoming.isRemoteYtm,
+            updatedAtMs = maxOf(existing.updatedAtMs, incomingUpdatedAt),
+            isPinned = if (incomingPinNewer) incoming.isPinned else existing.isPinned,
+            pinnedAtMs = if (incomingPinNewer) incoming.pinnedAtMs else existing.pinnedAtMs,
+        )
     }
 }

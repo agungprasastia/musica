@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +36,7 @@ class SettingsAndUpdatesController(
     private val onLanguageChanged: () -> Unit,
     private val getString: (Int, Array<out Any>) -> String,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val eqPersistDebounceMs: Long = DEFAULT_EQ_PERSIST_DEBOUNCE_MS,
 ) {
     val availableUpdate = port.availableUpdate
     val updateDownloadState = port.updateDownloadState
@@ -49,6 +51,9 @@ class SettingsAndUpdatesController(
     val audioCacheBytes: StateFlow<Long> = _audioCacheBytes.asStateFlow()
 
     private var updateDownloadJob: Job? = null
+    private var eqBandsDebounceJob: Job? = null
+    private var eqToneDebounceJob: Job? = null
+    private var eqBalanceDebounceJob: Job? = null
 
     fun checkForUpdateOnLaunch() {
         scope.launch {
@@ -122,12 +127,45 @@ class SettingsAndUpdatesController(
     fun setTranslationLanguage(languageCode: String) = scope.launch { port.setTranslationLanguage(languageCode) }
     fun setShowLyricsCardLogo(show: Boolean) = scope.launch { port.setShowLyricsCardLogo(show) }
     fun setEqualizerEnabled(enabled: Boolean) = scope.launch { port.setEqualizerEnabled(enabled) }
-    fun setEqualizerMode(mode: EqualizerMode) = scope.launch { port.setEqualizerMode(mode) }
-    fun setEqualizerTone(x: Int, y: Int) = scope.launch { port.setEqualizerTone(x, y) }
+
+    fun setEqualizerMode(mode: EqualizerMode) = scope.launch {
+        eqBandsDebounceJob?.cancel()
+        eqToneDebounceJob?.cancel()
+        port.setEqualizerMode(mode)
+    }
+
+    fun setEqualizerTone(x: Int, y: Int) {
+        eqToneDebounceJob?.cancel()
+        eqToneDebounceJob = scope.launch {
+            if (eqPersistDebounceMs > 0L) delay(eqPersistDebounceMs)
+            port.setEqualizerTone(x, y)
+        }
+    }
+
     fun setEqualizerFocused(focused: Boolean) = scope.launch { port.setEqualizerFocused(focused) }
-    fun setEqualizerBalance(balance: Float) = scope.launch { port.setEqualizerBalance(balance) }
-    fun setEqualizerBands(bands: List<Float>) = scope.launch { port.setEqualizerBands(bands) }
-    fun setEqualizerPreset(preset: EqualizerPreset) = scope.launch { port.setEqualizerPreset(preset) }
+
+    fun setEqualizerBalance(balance: Float) {
+        eqBalanceDebounceJob?.cancel()
+        eqBalanceDebounceJob = scope.launch {
+            if (eqPersistDebounceMs > 0L) delay(eqPersistDebounceMs)
+            port.setEqualizerBalance(balance)
+        }
+    }
+
+    fun setEqualizerBands(bands: List<Float>) {
+        val snapshot = bands.toList()
+        eqBandsDebounceJob?.cancel()
+        eqBandsDebounceJob = scope.launch {
+            if (eqPersistDebounceMs > 0L) delay(eqPersistDebounceMs)
+            port.setEqualizerBands(snapshot)
+        }
+    }
+
+    fun setEqualizerPreset(preset: EqualizerPreset) = scope.launch {
+        eqBandsDebounceJob?.cancel()
+        eqToneDebounceJob?.cancel()
+        port.setEqualizerPreset(preset)
+    }
 
     fun toggleLyricsSource(src: LyricsSourceId, enabled: Boolean) = scope.launch {
         port.toggleLyricsSource(src, enabled)
@@ -219,5 +257,9 @@ class SettingsAndUpdatesController(
             InstallLaunchResult.NEEDS_INSTALL_PERMISSION -> onPermissionNeeded()
             InstallLaunchResult.FAILED -> onFailed()
         }
+    }
+
+    companion object {
+        internal const val DEFAULT_EQ_PERSIST_DEBOUNCE_MS = 200L
     }
 }

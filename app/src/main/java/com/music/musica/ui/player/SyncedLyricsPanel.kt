@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +69,12 @@ import com.music.musica.playback.PlaybackProgress
 import com.music.musica.ui.components.LyricsSkeleton
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -77,9 +83,54 @@ private const val SCROLL_LEAD_MIN_MS = 350L
 private const val SCROLL_LEAD_MAX_MS = 500L
 private const val STAGGER_STEPS = 3
 private const val STAGGER_FRACTION = 0.06f
-private const val BROWSING_RESUME_VISIBLE_MS = 600L
-private const val BROWSING_RESUME_AWAY_MS = 5_000L
+internal const val BROWSING_RESUME_VISIBLE_MS = 600L
+internal const val BROWSING_RESUME_AWAY_MS = 5_000L
 private const val PARTICLE_DURATION_MS = 540
+
+/**
+ * Waits to resume automatic lyric following after manual scrolling:
+ * - While the active line is off-screen, holds a fixed [awayDelayMs] deadline that is NOT reset
+ *   when the active lyric line advances.
+ * - Whenever the active line becomes visible in the viewport, schedules a faster [visibleDelayMs]
+ *   snap-back and completes as soon as either timer fires.
+ */
+internal suspend fun awaitLyricAutoResume(
+    focusVisibleFlow: Flow<Boolean>,
+    visibleDelayMs: Long = BROWSING_RESUME_VISIBLE_MS,
+    awayDelayMs: Long = BROWSING_RESUME_AWAY_MS,
+    onResume: () -> Unit,
+) = coroutineScope {
+    val resumed = CompletableDeferred<Unit>()
+    val trigger = {
+        if (resumed.complete(Unit)) {
+            onResume()
+        }
+    }
+    val awayJob = launch {
+        delay(awayDelayMs)
+        trigger()
+    }
+    val visibleJob = launch {
+        var snapJob: Job? = null
+        focusVisibleFlow.distinctUntilChanged().collect { visible ->
+            snapJob?.cancel()
+            snapJob = if (visible) {
+                launch {
+                    delay(visibleDelayMs)
+                    trigger()
+                }
+            } else {
+                null
+            }
+        }
+    }
+    try {
+        resumed.await()
+    } finally {
+        awayJob.cancel()
+        visibleJob.cancel()
+    }
+}
 
 private class HandoverRun(
     var focusIndex: Int = -1,
@@ -277,12 +328,21 @@ fun SyncedLyricsPanel(
                             }
                         }
 
-                        LaunchedEffect(browsingByDrag, listState.isScrollInProgress, isPlaying, focusLine) {
+                        val focusVisible by remember(lines, isSynced) {
+                            derivedStateOf(structuralEqualityPolicy()) {
+                                focusLine >= 0 &&
+                                    listState.layoutInfo.visibleItemsInfo.any { it.index == focusLine }
+                            }
+                        }
+
+                        // Auto-resume follows two deadlines without keying on focusLine, so lyric line
+                        // changes every 2-4s while scrolled away never starve the 5s snap-back timer.
+                        LaunchedEffect(browsingByDrag, listState.isScrollInProgress, isPlaying) {
                             if (!browsingByDrag || listState.isScrollInProgress || !isPlaying) return@LaunchedEffect
-                            val focusVisible = focusLine >= 0 &&
-                                listState.layoutInfo.visibleItemsInfo.any { it.index == focusLine }
-                            delay(if (focusVisible) BROWSING_RESUME_VISIBLE_MS else BROWSING_RESUME_AWAY_MS)
-                            browsingByDrag = false
+                            awaitLyricAutoResume(
+                                focusVisibleFlow = snapshotFlow { focusVisible },
+                                onResume = { browsingByDrag = false },
+                            )
                         }
 
                         val handoverRun = remember(song?.videoId) { HandoverRun() }

@@ -131,4 +131,51 @@ class CrossfadeStateMachineTest {
         assertTrue(sm.tryClaimSwap(4))
         assertFalse(sm.tryClaimSwap(4))
     }
+
+    @Test
+    fun armingPhase_forbidsSwapAndAdvanceUntilStandbyIsMarkedReady() {
+        val sm = CrossfadeStateMachine()
+        sm.beginArming(targetIndex = 2)
+
+        assertEquals(CrossfadePhase.ARMING, sm.status.phase)
+        assertTrue(sm.isActive)
+        assertFalse(sm.canStart(6, true, false, false, 180_000L, 175_000L, 2))
+        assertFalse("Must never swap into an unprepared ARMING standby", sm.tryClaimSwap(2))
+        assertFalse("Must never advance fade gains while still ARMING", sm.advance(0.5f))
+        assertFalse("Wrong target cannot promote ARMING -> FADING", sm.markReadyAndBeginFade(9))
+        assertEquals(CrossfadePhase.ARMING, sm.status.phase)
+
+        assertTrue(sm.markReadyAndBeginFade(2))
+        assertEquals(CrossfadePhase.FADING, sm.status.phase)
+        assertFalse(sm.advance(0.5f))
+        assertTrue(sm.tryClaimSwap(2))
+        assertEquals(CrossfadePhase.SWAPPING, sm.status.phase)
+    }
+
+    @Test
+    fun crossfadeHeadroomTrim_capsMidpointCombinedPeakAndIsUnityAtEndpoints() {
+        val start = CrossfadeCurve.equalPowerGains(0f)
+        assertEquals(1f, start.headroomTrim, 1e-4f)
+        assertEquals(1f, start.effectiveOutgoingGain, 1e-4f)
+        assertEquals(0f, start.effectiveIncomingGain, 1e-4f)
+
+        val mid = CrossfadeCurve.equalPowerGains(0.5f)
+        assertTrue("Midpoint trim must attenuate overlap", mid.headroomTrim < 0.85f && mid.headroomTrim > 0.83f)
+        val combinedMidPeak = mid.effectiveOutgoingGain + mid.effectiveIncomingGain
+        assertTrue("Combined effective peak must stay <= 1.19x (got $combinedMidPeak)", combinedMidPeak <= 1.19f)
+
+        val end = CrossfadeCurve.equalPowerGains(1f)
+        assertEquals(1f, end.headroomTrim, 1e-4f)
+        assertEquals(0f, end.effectiveOutgoingGain, 1e-4f)
+        assertEquals(1f, end.effectiveIncomingGain, 1e-4f)
+
+        val sm = CrossfadeStateMachine()
+        sm.begin(targetIndex = 1)
+        sm.advance(0.5f)
+        assertEquals(mid.headroomTrim, sm.status.headroomTrim, 1e-4f)
+        assertTrue(sm.status.effectiveOutgoingGain + sm.status.effectiveIncomingGain <= 1.19f)
+
+        sm.advance(1.0f)
+        assertEquals(1f, sm.status.headroomTrim, 1e-4f)
+    }
 }
