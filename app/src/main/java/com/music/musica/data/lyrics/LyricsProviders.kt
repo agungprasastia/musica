@@ -42,18 +42,54 @@ import kotlin.coroutines.resume
 import kotlin.math.abs
 
 /**
- * Per-lookup in-flight HTTP document deduplication so providers pointing to the same TTML URL
+ * In-flight HTTP document deduplication so providers pointing to the same TTML URL
  * (e.g. `lrc.red` and `BiniLyrics`) share a single network GET.
+ *
+ * Completed Deferreds are evicted from [inFlight] immediately on completion so the map
+ * never grows unboundedly across a session, while a small bounded LRU cache retains recent
+ * bodies for short-lived follow-up readers.
  */
 class SharedDocuments(
     private val fetcher: suspend (String) -> String?,
+    private val maxCachedDocs: Int = DEFAULT_MAX_CACHED_DOCS,
 ) {
     private val inFlight = ConcurrentHashMap<String, Deferred<String?>>()
+    private val recentDocs: MutableMap<String, String> = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, String>(maxCachedDocs, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+                size > maxCachedDocs
+        },
+    )
 
-    suspend fun get(scope: CoroutineScope, url: String): String? =
-        inFlight.computeIfAbsent(url) {
-            scope.async(Dispatchers.IO) { runCatching { fetcher(url) }.getOrNull() }
-        }.await()
+    suspend fun get(scope: CoroutineScope, url: String): String? {
+        recentDocs[url]?.let { return it }
+        val deferred = inFlight.computeIfAbsent(url) { key ->
+            val created = scope.async(Dispatchers.IO) {
+                val body = runCatching { fetcher(key) }.getOrNull()
+                if (body != null && maxCachedDocs > 0) {
+                    recentDocs[key] = body
+                }
+                body
+            }
+            created.invokeOnCompletion { inFlight.remove(key, created) }
+            created
+        }
+        return try {
+            deferred.await()
+        } finally {
+            if (deferred.isCompleted) {
+                inFlight.remove(url, deferred)
+            }
+        }
+    }
+
+    internal fun inFlightSize(): Int = inFlight.size
+
+    internal fun cachedSize(): Int = recentDocs.size
+
+    companion object {
+        private const val DEFAULT_MAX_CACHED_DOCS = 16
+    }
 }
 
 internal object LyricsHttp {

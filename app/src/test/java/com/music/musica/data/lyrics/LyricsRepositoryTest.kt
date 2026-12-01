@@ -1,12 +1,17 @@
 package com.music.musica.data.lyrics
 
 import com.music.musica.core.model.LyricsSourceId
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class LyricsRepositoryTest {
 
@@ -14,11 +19,13 @@ class LyricsRepositoryTest {
         override val sourceId: LyricsSourceId,
         private val delayMs: Long = 0L,
         private val result: LyricsResult?,
+        private val throwOnFetch: Throwable? = null,
     ) : LyricsProvider {
         var calls = 0
         override suspend fun fetch(query: LyricsQuery): LyricsResult? {
             calls++
             if (delayMs > 0L) delay(delayMs)
+            throwOnFetch?.let { throw it }
             return result
         }
     }
@@ -123,5 +130,157 @@ class LyricsRepositoryTest {
             merged.indexOf(LyricsSourceId.BETTER_LYRICS) + 1,
             merged.indexOf(LyricsSourceId.BETTER_LYRICS_PORTATO),
         )
+    }
+
+    @Test
+    fun fetchLyrics_fastWordSyncedWinsAfterGraceWindowWithoutWaitingForStalledHighPriority() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val slowPlain = LyricsResult(
+            source = LyricsSourceId.LRC_RED,
+            lines = listOf(LyricLine(0L, 0L, "Slow plain")),
+            isSynced = false,
+            isWordSynced = false,
+        )
+        val fastWordSynced = LyricsResult(
+            source = LyricsSourceId.BETTER_LYRICS,
+            lines = listOf(LyricLine(1000L, 2000L, "Fast word", words = listOf(LyricWord(1000L, 2000L, "Fast")))),
+            isSynced = true,
+            isWordSynced = true,
+        )
+        val slowP1 = FakeLyricsProvider(LyricsSourceId.LRC_RED, delayMs = 9_500L, result = slowPlain)
+        val fastP2 = FakeLyricsProvider(LyricsSourceId.BETTER_LYRICS, delayMs = 150L, result = fastWordSynced)
+
+        val repo = LyricsRepository(
+            providers = listOf(slowP1, fastP2),
+            ioDispatcher = dispatcher,
+            clockMs = { testScheduler.currentTime },
+            priorityGraceWindowMs = 800L,
+            staggerStepMs = 0L,
+        )
+
+        val startMs = currentTime
+        val res = repo.fetchLyrics(
+            query = LyricsQuery("vidRace1", "Song", "Artist"),
+            enabledSources = setOf(LyricsSourceId.LRC_RED, LyricsSourceId.BETTER_LYRICS),
+            priorityOrder = listOf(LyricsSourceId.LRC_RED, LyricsSourceId.BETTER_LYRICS),
+            preferWordSynced = true,
+        )
+        val elapsedMs = currentTime - startMs
+
+        assertEquals(LyricsSourceId.BETTER_LYRICS, res?.source)
+        assertTrue("Expected grace-window return (~950ms), got ${elapsedMs}ms", elapsedMs < 1_500L)
+    }
+
+    @Test
+    fun fetchLyrics_higherPriorityWordSyncedWithinGraceWindowUpgradesWinner() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val p1Word = LyricsResult(
+            source = LyricsSourceId.LRC_RED,
+            lines = listOf(LyricLine(1000L, 2000L, "P1", words = listOf(LyricWord(1000L, 2000L, "P1")))),
+            isSynced = true,
+            isWordSynced = true,
+        )
+        val p2Word = LyricsResult(
+            source = LyricsSourceId.BETTER_LYRICS,
+            lines = listOf(LyricLine(1000L, 2000L, "P2", words = listOf(LyricWord(1000L, 2000L, "P2")))),
+            isSynced = true,
+            isWordSynced = true,
+        )
+        val p1 = FakeLyricsProvider(LyricsSourceId.LRC_RED, delayMs = 300L, result = p1Word)
+        val p2 = FakeLyricsProvider(LyricsSourceId.BETTER_LYRICS, delayMs = 50L, result = p2Word)
+
+        val repo = LyricsRepository(
+            providers = listOf(p1, p2),
+            ioDispatcher = dispatcher,
+            clockMs = { testScheduler.currentTime },
+            priorityGraceWindowMs = 800L,
+            staggerStepMs = 0L,
+        )
+
+        val res = repo.fetchLyrics(
+            query = LyricsQuery("vidRace2", "Song", "Artist"),
+            enabledSources = setOf(LyricsSourceId.LRC_RED, LyricsSourceId.BETTER_LYRICS),
+            priorityOrder = listOf(LyricsSourceId.LRC_RED, LyricsSourceId.BETTER_LYRICS),
+            preferWordSynced = true,
+        )
+        assertEquals(LyricsSourceId.LRC_RED, res?.source)
+    }
+
+    @Test
+    fun fetchLyrics_circuitBreakerBacksOffRepeatedlyFailingProvider() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var now = 1_000L
+        val broken = FakeLyricsProvider(
+            sourceId = LyricsSourceId.LRC_RED,
+            result = null,
+            throwOnFetch = IOException("502 Bad Gateway"),
+        )
+        val healthy = FakeLyricsProvider(
+            sourceId = LyricsSourceId.LRCLIB,
+            result = LyricsResult(
+                source = LyricsSourceId.LRCLIB,
+                lines = listOf(LyricLine(0L, 1000L, "OK")),
+                isSynced = true,
+                isWordSynced = false,
+            ),
+        )
+        val repo = LyricsRepository(
+            providers = listOf(broken, healthy),
+            ioDispatcher = dispatcher,
+            clockMs = { now },
+            priorityGraceWindowMs = 50L,
+            staggerStepMs = 0L,
+        )
+
+        repeat(LyricsRepository.CIRCUIT_FAILURE_THRESHOLD) { i ->
+            repo.fetchLyrics(
+                query = LyricsQuery("vidCb$i", "Song", "Artist"),
+                enabledSources = setOf(LyricsSourceId.LRC_RED, LyricsSourceId.LRCLIB),
+                priorityOrder = listOf(LyricsSourceId.LRC_RED, LyricsSourceId.LRCLIB),
+            )
+        }
+        assertTrue(repo.isCircuitOpen(LyricsSourceId.LRC_RED, now))
+        val callsBefore = broken.calls
+
+        // Next lookup while circuit is open skips the broken provider completely
+        val res = repo.fetchLyrics(
+            query = LyricsQuery("vidCbNext", "Song", "Artist"),
+            enabledSources = setOf(LyricsSourceId.LRC_RED, LyricsSourceId.LRCLIB),
+            priorityOrder = listOf(LyricsSourceId.LRC_RED, LyricsSourceId.LRCLIB),
+        )
+        assertEquals(LyricsSourceId.LRCLIB, res?.source)
+        assertEquals(callsBefore, broken.calls)
+
+        // After backoff expires, circuit closes and retries again
+        now += LyricsRepository.CIRCUIT_BASE_BACKOFF_MS + 1L
+        assertFalse(repo.isCircuitOpen(LyricsSourceId.LRC_RED, now))
+    }
+
+    @Test
+    fun sharedDocuments_evictsInFlightOnCompletionAndBoundsCache() = runTest {
+        var fetches = 0
+        val shared = SharedDocuments(
+            fetcher = { url ->
+                fetches++
+                delay(10L)
+                "body:$url"
+            },
+            maxCachedDocs = 8,
+        )
+
+        // Concurrent requests for the same URL share a single fetch
+        val a = async { shared.get(this, "https://example.com/same.ttml") }
+        val b = async { shared.get(this, "https://example.com/same.ttml") }
+        assertEquals("body:https://example.com/same.ttml", a.await())
+        assertEquals("body:https://example.com/same.ttml", b.await())
+        assertEquals(1, fetches)
+        assertEquals(0, shared.inFlightSize())
+
+        // Long session of 50 unique URLs never grows inFlight and bounds recentDocs
+        repeat(50) { i ->
+            assertEquals("body:https://example.com/$i.ttml", shared.get(this, "https://example.com/$i.ttml"))
+        }
+        assertEquals(0, shared.inFlightSize())
+        assertTrue(shared.cachedSize() <= 8)
     }
 }
