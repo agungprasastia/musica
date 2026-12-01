@@ -7,6 +7,9 @@ sealed interface PlaybackErrorDecision {
     /** Re-resolve stream URL and retry playback (consumes 1 retry slot). */
     data object Retry : PlaybackErrorDecision
 
+    /** Evict a corrupt/incomplete offline download and fall back to fresh stream resolution (consumes 1 retry slot). */
+    data object EvictDownloadAndRetry : PlaybackErrorDecision
+
     /** Skip to the next track in the queue (consumes 1 auto-skip slot). */
     data class AutoSkip(val streamError: StreamError?) : PlaybackErrorDecision
 
@@ -35,8 +38,12 @@ object PlaybackErrorPolicy {
                 isPermanent = true,
             )
         }
-        if (!isDownloaded && retryCountForTrack < maxRetriesPerTrack) {
-            return PlaybackErrorDecision.Retry
+        if (retryCountForTrack < maxRetriesPerTrack) {
+            return if (isDownloaded) {
+                PlaybackErrorDecision.EvictDownloadAndRetry
+            } else {
+                PlaybackErrorDecision.Retry
+            }
         }
         if (hasDifferentNext && consecutiveAutoSkips < maxConsecutiveAutoSkips) {
             return PlaybackErrorDecision.AutoSkip(streamError = streamError)

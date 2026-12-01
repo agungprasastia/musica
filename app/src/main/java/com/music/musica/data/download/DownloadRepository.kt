@@ -34,6 +34,7 @@ data class DownloadedTrackItem(
     val fileSizeBytes: Long,
     val collectionId: String? = null,
     val collectionTitle: String? = null,
+    val failureReason: String? = null,
 )
 
 /**
@@ -70,14 +71,21 @@ class DownloadRepository(
             override suspend fun delete(videoId: String) = db.downloadDao().delete(videoId)
             override suspend fun getCompletedIds(): List<String> = db.downloadDao().getCompletedIds()
             override suspend fun getIncompleteIds(): List<String> = db.downloadDao().getIncompleteIds()
+            override suspend fun getFailedDownloads(): List<Pair<Song, DownloadEntity>> =
+                db.downloadDao().getFailedDownloads().mapNotNull { row ->
+                    val song = row.song?.toSong() ?: return@mapNotNull null
+                    song to row.download
+                }
         },
         cache = object : DownloadCachePort {
+            override fun hasCachedBytes(videoId: String): Boolean = cacheProvider.hasCachedDownloadBytes(videoId)
             override fun isDownloadCompleted(videoId: String): Boolean = cacheProvider.isDownloadCompleted(videoId)
             override fun markCompleted(videoId: String) = cacheProvider.markCompleted(videoId)
             override fun unmarkCompleted(videoId: String) = cacheProvider.unmarkCompleted(videoId)
             override fun removeDownload(videoId: String) = cacheProvider.removeDownload(videoId)
             override fun syncCompletedIds(ids: Collection<String>) = cacheProvider.syncCompletedIds(ids)
             override fun invalidateStream(videoId: String) = streamResolver.invalidate(videoId)
+            override fun availableStorageBytes(): Long = cacheProvider.availableDownloadStorageBytes()
         },
         dispatcher = object : DownloadDispatcherPort {
             override fun sendAddDownload(videoId: String) {
@@ -130,13 +138,15 @@ class DownloadRepository(
                 fileSizeBytes = row.download.fileSizeBytes,
                 collectionId = row.download.collectionId,
                 collectionTitle = row.download.collectionTitle,
+                failureReason = row.download.failureReason,
             )
         }
     }
 
     val downloadedIds: Flow<Set<String>> = db.downloadDao().observeCompletedIds().map { ids ->
-        cacheProvider.syncCompletedIds(ids)
-        ids.toSet()
+        val verified = ids.filter { cacheProvider.hasCachedDownloadBytes(it) }
+        cacheProvider.syncCompletedIds(verified)
+        verified.toSet()
     }
 
     private val downloadListener = object : DownloadManager.Listener {
@@ -153,7 +163,8 @@ class DownloadRepository(
             if (finalException != null) {
                 Log.w(TAG, "Download error for ${download.request.id}: ${finalException.message}")
             }
-            engine.mirrorDownloadState(download.toSnapshot())
+            val reason = DownloadStateEngine.classifyFailureReason(finalException)
+            engine.mirrorDownloadState(download.toSnapshot(reason))
             ensureProgressTicker(downloadManager)
         }
 
@@ -204,6 +215,13 @@ class DownloadRepository(
 
     fun retryDownload(song: Song) = engine.retry(song)
 
+    fun markCorruptDownload(videoId: String) = engine.markCorrupt(videoId)
+
+    fun retryFailedOnNetworkRecovered(isWifi: Boolean, wifiOnly: Boolean) {
+        if (wifiOnly && !isWifi) return
+        engine.retryRetryableFailures()
+    }
+
     fun cancelDownload(videoId: String) = removeDownload(videoId)
 
     fun removeDownload(videoId: String) = engine.remove(videoId)
@@ -253,12 +271,13 @@ class DownloadRepository(
         }
     }
 
-    private fun Download.toSnapshot(): DownloadSnapshot = DownloadSnapshot(
+    private fun Download.toSnapshot(failureReason: String? = null): DownloadSnapshot = DownloadSnapshot(
         videoId = request.id,
         media3State = state,
         percentDownloaded = percentDownloaded,
         contentLength = contentLength,
         bytesDownloaded = bytesDownloaded,
+        failureReason = failureReason,
     )
 
     companion object {

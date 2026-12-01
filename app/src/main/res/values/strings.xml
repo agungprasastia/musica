@@ -262,6 +262,12 @@
     <string name="downloads_status_waiting_wifi">Waiting for Wi-Fi…</string>
     <string name="downloads_status_downloading">Downloading %1$d%%</string>
     <string name="downloads_status_failed">Failed</string>
+    <string name="downloads_status_failed_storage">Failed — Not enough storage space</string>
+    <string name="downloads_status_failed_network">Failed — No internet connection</string>
+    <string name="downloads_status_failed_unavailable">Failed — Track unavailable</string>
+    <string name="downloads_status_failed_corrupt">Failed — Corrupted file</string>
+    <string name="downloads_status_failed_interrupted">Failed — Download interrupted</string>
+    <string name="downloads_status_failed_detail">Failed — %1$s</string>
     <string name="downloads_notification_channel">Offline Downloads</string>
     <string name="downloads_notification_progress">Downloading %1$d of %2$d — %3$d%%</string>
     <string name="downloads_notification_waiting_wifi">Paused — waiting for Wi-Fi</string>

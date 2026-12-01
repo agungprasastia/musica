@@ -496,6 +496,8 @@ class DetailAndLibraryController(
         library.downloadSongs(songs, collectionId, collectionTitle)
 
     fun retryDownload(song: Song) = library.retryDownload(song)
+    fun onNetworkRecovered(isWifi: Boolean, wifiOnlyDownloads: Boolean) =
+        library.retryFailedDownloadsOnNetworkRecovered(isWifi, wifiOnlyDownloads)
     fun cancelDownload(videoId: String) = library.cancelDownload(videoId)
     fun removeDownload(videoId: String) = library.removeDownload(videoId)
 

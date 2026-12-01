@@ -54,6 +54,7 @@ import com.music.musica.R
 import com.music.musica.core.model.DownloadState
 import com.music.musica.core.model.Song
 import com.music.musica.core.network.NetworkType
+import com.music.musica.data.download.DownloadFailureReason
 import com.music.musica.data.download.DownloadQueueCoordinator
 import com.music.musica.data.download.DownloadedTrackItem
 import com.music.musica.ui.components.ArtworkImage
@@ -228,7 +229,7 @@ fun DownloadsScreen(
                                                 item.progressPercent,
                                             )
                                             DownloadState.COMPLETED -> "${item.song.artistText} • ${formatMegabytes(item.fileSizeBytes, offlineBadge)}"
-                                            DownloadState.FAILED -> stringResource(R.string.downloads_status_failed)
+                                            DownloadState.FAILED -> formatDownloadFailureReason(item.failureReason)
                                             DownloadState.NOT_DOWNLOADED -> ""
                                         },
                                         style = MaterialTheme.typography.bodySmall,
@@ -369,6 +370,17 @@ fun DownloadsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun formatDownloadFailureReason(reason: String?): String = when (reason) {
+    null, "" -> stringResource(R.string.downloads_status_failed)
+    DownloadFailureReason.INSUFFICIENT_STORAGE -> stringResource(R.string.downloads_status_failed_storage)
+    DownloadFailureReason.NO_NETWORK -> stringResource(R.string.downloads_status_failed_network)
+    DownloadFailureReason.UNAVAILABLE -> stringResource(R.string.downloads_status_failed_unavailable)
+    DownloadFailureReason.CORRUPT_FILE -> stringResource(R.string.downloads_status_failed_corrupt)
+    DownloadFailureReason.INTERRUPTED -> stringResource(R.string.downloads_status_failed_interrupted)
+    else -> stringResource(R.string.downloads_status_failed_detail, reason)
 }
 
 private fun formatMegabytes(bytes: Long, offlineLabel: String): String {

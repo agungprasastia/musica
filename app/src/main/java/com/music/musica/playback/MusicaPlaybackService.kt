@@ -1125,12 +1125,19 @@ class MusicaPlaybackService : MediaSessionService() {
             )
 
             when (decision) {
-                PlaybackErrorDecision.Retry -> {
+                PlaybackErrorDecision.Retry,
+                PlaybackErrorDecision.EvictDownloadAndRetry,
+                -> {
                     val isSameTrack = lastRetriedVideoId == song.videoId
                     lastRetriedVideoId = song.videoId
                     retryCountForCurrent = if (isSameTrack) retryCountForCurrent + 1 else 1
+                    val evictCorruptDownload = decision == PlaybackErrorDecision.EvictDownloadAndRetry
                     retryJob?.cancel()
                     retryJob = serviceScope.launch {
+                        if (evictCorruptDownload) {
+                            Log.w(TAG, "Evicting corrupt offline download for ${song.videoId} and falling back to stream")
+                            container.downloadRepository.markCorruptDownload(song.videoId)
+                        }
                         container.streamResolver.invalidate(song.videoId)
                         container.audioCacheProvider.evictStreamTrack(song.videoId)
                         val refreshed = container.streamResolver.resolve(song.videoId, forceRefresh = true)
@@ -1192,6 +1199,7 @@ class MusicaPlaybackService : MediaSessionService() {
             }
             is PlaybackErrorDecision.StopWithError,
             PlaybackErrorDecision.Retry,
+            PlaybackErrorDecision.EvictDownloadAndRetry,
             -> {
                 val streamErr = (decision as? PlaybackErrorDecision.StopWithError)?.streamError
                 val reasonText = streamErr?.toUserMessage(this) ?: error.toFriendlyMessage(this)
@@ -1309,12 +1317,18 @@ class MusicaPlaybackService : MediaSessionService() {
             hasDifferentNext = hasDifferentNext,
         )
         when (decision) {
-            PlaybackErrorDecision.Retry -> {
+            PlaybackErrorDecision.Retry,
+            PlaybackErrorDecision.EvictDownloadAndRetry,
+            -> {
                 val isSameTrack = lastRetriedVideoId == song.videoId
                 lastRetriedVideoId = song.videoId
                 retryCountForCurrent = if (isSameTrack) retryCountForCurrent + 1 else 1
+                val evictCorruptDownload = decision == PlaybackErrorDecision.EvictDownloadAndRetry
                 retryJob?.cancel()
                 retryJob = serviceScope.launch {
+                    if (evictCorruptDownload) {
+                        container.downloadRepository.markCorruptDownload(song.videoId)
+                    }
                     container.streamResolver.invalidate(song.videoId)
                     container.audioCacheProvider.evictStreamTrack(song.videoId)
                     val refreshed = withContext(Dispatchers.IO) {

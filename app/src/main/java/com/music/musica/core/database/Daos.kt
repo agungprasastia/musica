@@ -225,6 +225,10 @@ interface DownloadDao {
     @Query("SELECT videoId FROM downloads WHERE status IN ('QUEUED', 'DOWNLOADING')")
     suspend fun getIncompleteIds(): List<String>
 
+    @Transaction
+    @Query("SELECT * FROM downloads WHERE status = 'FAILED' ORDER BY updatedAtMs DESC")
+    suspend fun getFailedDownloads(): List<DownloadWithSong>
+
     @Query("UPDATE downloads SET status = 'FAILED', progressPercent = 0 WHERE status IN ('QUEUED', 'DOWNLOADING')")
     suspend fun markIncompleteAsFailed()
 }

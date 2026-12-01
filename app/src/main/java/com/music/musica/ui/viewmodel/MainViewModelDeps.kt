@@ -132,6 +132,7 @@ interface LibraryPort {
     fun downloadSong(song: Song, collectionId: String? = null, collectionTitle: String? = null)
     fun downloadSongs(songs: List<Song>, collectionId: String? = null, collectionTitle: String? = null)
     fun retryDownload(song: Song)
+    fun retryFailedDownloadsOnNetworkRecovered(isWifi: Boolean, wifiOnly: Boolean) = Unit
     fun cancelDownload(videoId: String)
     fun removeDownload(videoId: String)
 }
@@ -254,6 +255,7 @@ interface SettingsAndUpdatesPort {
     suspend fun setAppLanguage(language: AppLanguage)
 
     fun streamCacheSizeBytes(): Long
+    fun downloadCacheSizeBytes(): Long = 0L
     fun updateStreamCacheLimitMb(mb: Int)
     fun clearStreamDiskCache()
     fun clearImageCache()

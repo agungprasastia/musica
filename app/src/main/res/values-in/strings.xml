@@ -256,6 +256,12 @@
     <string name="downloads_status_waiting_wifi">Menunggu Wi-Fi…</string>
     <string name="downloads_status_downloading">Mengunduh %1$d%%</string>
     <string name="downloads_status_failed">Gagal</string>
+    <string name="downloads_status_failed_storage">Gagal — Ruang penyimpanan tidak cukup</string>
+    <string name="downloads_status_failed_network">Gagal — Tidak ada koneksi internet</string>
+    <string name="downloads_status_failed_unavailable">Gagal — Lagu tidak tersedia</string>
+    <string name="downloads_status_failed_corrupt">Gagal — File rusak</string>
+    <string name="downloads_status_failed_interrupted">Gagal — Unduhan terputus</string>
+    <string name="downloads_status_failed_detail">Gagal — %1$s</string>
     <string name="downloads_notification_channel">Unduhan Offline</string>
     <string name="downloads_notification_progress">Mengunduh %1$d dari %2$d — %3$d%%</string>
     <string name="downloads_notification_waiting_wifi">Dijeda — menunggu Wi-Fi</string>

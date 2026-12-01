@@ -360,6 +360,26 @@ class MainViewModelTest {
         assertEquals(1, deps.settingsPort.eqBandsWriteCount)
         assertEquals(EqualizerPreset.VOCAL, deps.settingsPort.lastEqPreset)
     }
+
+    @Test
+    fun networkRecovery_triggersFailedDownloadAutoRetryAndRefreshReportsDownloadSize() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.networkTypeFlow.value = NetworkType.OFFLINE
+            settingsPort.fakeStreamCacheBytes = 12_000_000L
+            settingsPort.fakeDownloadCacheBytes = 48_000_000L
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.refreshAudioCacheSize()
+        advanceUntilIdle()
+        assertEquals(12_000_000L, vm.audioCacheBytes.value)
+        assertEquals(48_000_000L, vm.downloadCacheBytes.value)
+
+        deps.settingsPort.networkTypeFlow.value = NetworkType.WIFI
+        advanceUntilIdle()
+        assertEquals(listOf(true to false), deps.library.downloadRecoveryCalls)
+    }
 }
 
 private class FakeMainViewModelDeps : MainViewModelDeps {
@@ -485,9 +505,14 @@ private class FakeLibraryPort : LibraryPort {
     override suspend fun clearHistory() = Unit
     override suspend fun clearActiveHistorySessions() = Unit
     override fun observeReplay(period: ReplayPeriod): Flow<ReplaySummary> = flowOf(ReplaySummary())
+    val downloadRecoveryCalls = mutableListOf<Pair<Boolean, Boolean>>()
+
     override fun downloadSong(song: Song, collectionId: String?, collectionTitle: String?) = Unit
     override fun downloadSongs(songs: List<Song>, collectionId: String?, collectionTitle: String?) = Unit
     override fun retryDownload(song: Song) = Unit
+    override fun retryFailedDownloadsOnNetworkRecovered(isWifi: Boolean, wifiOnly: Boolean) {
+        downloadRecoveryCalls += isWifi to wifiOnly
+    }
     override fun cancelDownload(videoId: String) = Unit
     override fun removeDownload(videoId: String) = Unit
 }
@@ -664,7 +689,11 @@ private class FakeSettingsAndUpdatesPort : SettingsAndUpdatesPort {
     override suspend fun setLyricsSourceOrder(order: List<LyricsSourceId>) = Unit
     override suspend fun setAppLanguage(language: AppLanguage) = Unit
 
-    override fun streamCacheSizeBytes(): Long = 0L
+    var fakeStreamCacheBytes = 0L
+    var fakeDownloadCacheBytes = 0L
+
+    override fun streamCacheSizeBytes(): Long = fakeStreamCacheBytes
+    override fun downloadCacheSizeBytes(): Long = fakeDownloadCacheBytes
     override fun updateStreamCacheLimitMb(mb: Int) = Unit
     override fun clearStreamDiskCache() = Unit
     override fun clearImageCache() = Unit

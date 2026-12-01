@@ -207,6 +207,8 @@ internal class AppContainerViewModelDeps(
         override fun downloadSongs(songs: List<Song>, collectionId: String?, collectionTitle: String?) =
             container.downloadRepository.downloadSongs(songs, collectionId, collectionTitle)
         override fun retryDownload(song: Song) = container.downloadRepository.retryDownload(song)
+        override fun retryFailedDownloadsOnNetworkRecovered(isWifi: Boolean, wifiOnly: Boolean) =
+            container.downloadRepository.retryFailedOnNetworkRecovered(isWifi, wifiOnly)
         override fun cancelDownload(videoId: String) = container.downloadRepository.cancelDownload(videoId)
         override fun removeDownload(videoId: String) = container.downloadRepository.removeDownload(videoId)
     }
@@ -366,6 +368,7 @@ internal class AppContainerViewModelDeps(
         override suspend fun setAppLanguage(language: AppLanguage) = container.settingsStore.setAppLanguage(language)
 
         override fun streamCacheSizeBytes(): Long = container.audioCacheProvider.streamCacheSizeBytes()
+        override fun downloadCacheSizeBytes(): Long = container.audioCacheProvider.downloadCacheSizeBytes()
         override fun updateStreamCacheLimitMb(mb: Int) = container.audioCacheProvider.updateStreamCacheLimitMb(mb)
         override fun clearStreamDiskCache() = container.audioCacheProvider.clearStreamCache()
         override fun clearImageCache() {

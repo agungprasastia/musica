@@ -132,6 +132,7 @@ class MainViewModel internal constructor(
     val checkingUpdate get() = settingsAndUpdates.checkingUpdate
     val showUpdateDialog get() = settingsAndUpdates.showUpdateDialog
     val audioCacheBytes get() = settingsAndUpdates.audioCacheBytes
+    val downloadCacheBytes get() = settingsAndUpdates.downloadCacheBytes
 
     val likedSongs get() = detailAndLibrary.likedSongs
     val likedIds get() = detailAndLibrary.likedIds
@@ -192,13 +193,24 @@ class MainViewModel internal constructor(
 
     private fun observeNetworkRecovery() {
         viewModelScope.launch {
-            var wasOffline = networkType.value == NetworkType.OFFLINE
+            var prevType = networkType.value
             networkType.collect { type ->
+                val wasOffline = prevType == NetworkType.OFFLINE
                 val isOffline = type == NetworkType.OFFLINE
+                val wifiOnly = settings.value.wifiOnlyDownloads
                 if (wasOffline && !isOffline) {
                     browseFeed.onNetworkRecovered()
+                    detailAndLibrary.onNetworkRecovered(
+                        isWifi = type == NetworkType.WIFI,
+                        wifiOnlyDownloads = wifiOnly,
+                    )
+                } else if (prevType != NetworkType.WIFI && type == NetworkType.WIFI && wifiOnly) {
+                    detailAndLibrary.onNetworkRecovered(
+                        isWifi = true,
+                        wifiOnlyDownloads = true,
+                    )
                 }
-                wasOffline = isOffline
+                prevType = type
             }
         }
     }

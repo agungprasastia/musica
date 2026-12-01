@@ -55,6 +55,7 @@ internal fun SettingsOverlayHost(
     val resources = LocalResources.current
     val networkType by vm.networkType.collectAsStateWithLifecycle()
     val audioCacheBytes by vm.audioCacheBytes.collectAsStateWithLifecycle()
+    val downloadCacheBytes by vm.downloadCacheBytes.collectAsStateWithLifecycle()
     val availableUpdate by vm.availableUpdate.collectAsStateWithLifecycle()
     val checkingUpdate by vm.checkingUpdate.collectAsStateWithLifecycle()
     SettingsScreen(
@@ -63,6 +64,7 @@ internal fun SettingsOverlayHost(
         isSignedIn = authSession?.isSignedIn == true,
         networkType = networkType,
         audioCacheBytes = audioCacheBytes,
+        downloadCacheBytes = downloadCacheBytes,
         hazeState = hazeState,
         frostedGlassEnabled = settings.frostedGlassEnabled,
         bottomPadding = bottomPadding,

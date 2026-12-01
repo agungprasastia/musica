@@ -229,4 +229,30 @@ class StreamErrorAndPlayabilityTest {
         assertTrue(exhausted is PlaybackErrorDecision.StopWithError)
         assertFalse((exhausted as PlaybackErrorDecision.StopWithError).isPermanent)
     }
+
+    @Test
+    fun playbackErrorPolicy_evictsCorruptDownloadAndRetriesBeforeAutoSkipping() {
+        val corruptErr = IOException("Corrupt offline cache span")
+        val firstDecision = PlaybackErrorPolicy.evaluate(
+            error = corruptErr,
+            isDownloaded = true,
+            retryCountForTrack = 0,
+            maxRetriesPerTrack = 1,
+            consecutiveAutoSkips = 0,
+            maxConsecutiveAutoSkips = 3,
+            hasDifferentNext = true,
+        )
+        assertEquals(PlaybackErrorDecision.EvictDownloadAndRetry, firstDecision)
+
+        val secondDecision = PlaybackErrorPolicy.evaluate(
+            error = corruptErr,
+            isDownloaded = true,
+            retryCountForTrack = 1,
+            maxRetriesPerTrack = 1,
+            consecutiveAutoSkips = 0,
+            maxConsecutiveAutoSkips = 3,
+            hasDifferentNext = true,
+        )
+        assertTrue(secondDecision is PlaybackErrorDecision.AutoSkip)
+    }
 }

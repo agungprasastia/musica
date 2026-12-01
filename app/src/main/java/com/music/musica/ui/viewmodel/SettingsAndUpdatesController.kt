@@ -50,6 +50,9 @@ class SettingsAndUpdatesController(
     private val _audioCacheBytes = MutableStateFlow(0L)
     val audioCacheBytes: StateFlow<Long> = _audioCacheBytes.asStateFlow()
 
+    private val _downloadCacheBytes = MutableStateFlow(0L)
+    val downloadCacheBytes: StateFlow<Long> = _downloadCacheBytes.asStateFlow()
+
     private var updateDownloadJob: Job? = null
     private var eqBandsDebounceJob: Job? = null
     private var eqToneDebounceJob: Job? = null
@@ -65,6 +68,7 @@ class SettingsAndUpdatesController(
     fun refreshAudioCacheSize() {
         scope.launch(ioDispatcher) {
             _audioCacheBytes.value = port.streamCacheSizeBytes()
+            _downloadCacheBytes.value = port.downloadCacheSizeBytes()
         }
     }
 

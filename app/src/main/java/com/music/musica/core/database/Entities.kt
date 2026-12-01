@@ -254,6 +254,7 @@ data class DownloadEntity(
     val updatedAtMs: Long = System.currentTimeMillis(),
     val collectionId: String? = null,
     val collectionTitle: String? = null,
+    val failureReason: String? = null,
 ) {
     val downloadState: DownloadState
         get() = runCatching { DownloadState.valueOf(status) }.getOrDefault(DownloadState.QUEUED)

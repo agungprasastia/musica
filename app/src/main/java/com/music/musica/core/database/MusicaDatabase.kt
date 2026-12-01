@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SubscribedArtistEntity::class,
         SavedCollectionEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class MusicaDatabase : RoomDatabase() {
@@ -104,12 +104,18 @@ abstract class MusicaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN failureReason TEXT")
+            }
+        }
+
         fun build(context: Context): MusicaDatabase = Room.databaseBuilder(
             context.applicationContext,
             MusicaDatabase::class.java,
             "musica.db",
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .build()
     }
 }
