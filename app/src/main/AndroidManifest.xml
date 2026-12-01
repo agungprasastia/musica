@@ -3,15 +3,39 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Distinguishes Wi-Fi from mobile data for streaming & download quality policies. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Keeps offline downloads alive while the app is backgrounded. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Asked at runtime (API 33+) only when starting or retrying an offline download. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Touch feedback; honours the system haptics setting. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!--
+      Asked only when the audio output picker is opened on API 31+. Without it Android hides
+      paired Bluetooth device names behind generic "Bluetooth" labels; everything else works without it.
+    -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!--
+      BLUETOOTH_CONNECT's install-time predecessor below API 31, letting AudioOutputRouter read
+      paired Bluetooth device class (buds / headphones / speaker / car).
+    -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+
+    <!-- In-app updates: hands a verified APK to the system installer after user consent. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!--
+      Only for API 26–28 when exporting a lyric share card to Gallery. API 29+ writes via
+      MediaStore without any storage permission.
+    -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />

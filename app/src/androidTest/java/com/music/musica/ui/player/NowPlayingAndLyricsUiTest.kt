@@ -304,10 +304,8 @@ class NowPlayingAndLyricsUiTest {
                 AudioOutputSheet(
                     devices = devices,
                     activeDeviceId = 12,
-                    needsBluetoothPermission = false,
                     hazeState = null,
                     onSelectDevice = { selectedId = it },
-                    onRequestBluetoothPermission = {},
                     onDismiss = {},
                 )
             }

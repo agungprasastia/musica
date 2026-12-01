@@ -470,6 +470,7 @@
     <string name="lyrics_share_show_logo">Tampilkan logo Musica</string>
     <string name="lyrics_share_card_full">Kartu penuh (batas 250 karakter)</string>
     <string name="lyrics_share_saved">Kartu lirik disimpan ke Galeri</string>
+    <string name="lyrics_share_storage_required">Akses penyimpanan diperlukan untuk menyimpan gambar</string>
     <string name="lyrics_share_failed">Gagal mengekspor kartu lirik</string>
     <string name="settings_translation_language">Bahasa Terjemahan</string>
     <string name="settings_translation_auto">Otomatis (Bahasa aplikasi)</string>
@@ -482,8 +483,6 @@
     <string name="player_this_phone">Perangkat ini</string>
     <string name="player_audio_output_active">Aktif</string>
     <string name="player_audio_output_auto">Bawaan sistem</string>
-    <string name="player_audio_output_bt_hint">Izinkan akses Bluetooth untuk melihat nama headphone dan speaker yang terhubung.</string>
-    <string name="player_audio_output_allow_bt">Izinkan Bluetooth</string>
     <string name="player_repeat">Ulangi</string>
     <string name="player_quality_high_quality">Kualitas Tinggi</string>
     <string name="player_lyrics_by">Lirik oleh %1$s</string>

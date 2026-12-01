@@ -1,6 +1,9 @@
 package com.music.musica.playback
 
+import android.bluetooth.BluetoothClass
+import android.os.Build
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -86,5 +89,38 @@ class AudioOutputRouterTest {
         val result = AudioOutputRouter.classifyAndDeduplicate(raw, phoneLabel = "This phone")
         assertEquals(AudioOutputKind.BUDS, result.first { it.id == 21 }.kind)
         assertEquals(AudioOutputKind.CAR, result.first { it.id == 22 }.kind)
+    }
+
+    @Test
+    fun bluetoothConnectPermissionRequiredOnlyOnApi31Plus() {
+        assertFalse(AudioOutputRouter.requiresBluetoothConnectPermission(Build.VERSION_CODES.O))
+        assertFalse(AudioOutputRouter.requiresBluetoothConnectPermission(Build.VERSION_CODES.R))
+        assertTrue(AudioOutputRouter.requiresBluetoothConnectPermission(Build.VERSION_CODES.S))
+        assertTrue(AudioOutputRouter.requiresBluetoothConnectPermission(Build.VERSION_CODES.UPSIDE_DOWN_CAKE))
+    }
+
+    @Test
+    fun bluetoothClassFallbackMapsDeviceFormsAccurately() {
+        assertEquals(
+            AudioOutputKind.BUDS,
+            AudioOutputRouter.bluetoothKindFromDeviceClass(BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET),
+        )
+        assertEquals(
+            AudioOutputKind.BUDS,
+            AudioOutputRouter.bluetoothKindFromDeviceClass(BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE),
+        )
+        assertEquals(
+            AudioOutputKind.HEADPHONES,
+            AudioOutputRouter.bluetoothKindFromDeviceClass(BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES),
+        )
+        assertEquals(
+            AudioOutputKind.SPEAKER,
+            AudioOutputRouter.bluetoothKindFromDeviceClass(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER),
+        )
+        assertEquals(
+            AudioOutputKind.CAR,
+            AudioOutputRouter.bluetoothKindFromDeviceClass(BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO),
+        )
+        assertNull(AudioOutputRouter.bluetoothKindFromDeviceClass(BluetoothClass.Device.AUDIO_VIDEO_UNCATEGORIZED))
     }
 }

@@ -194,6 +194,7 @@ internal fun DownloadsOverlayHost(
     hazeState: HazeState,
     frostedGlassEnabled: Boolean,
     bottomPadding: Dp,
+    onRequestNotifications: () -> Unit,
     onBack: () -> Unit,
 ) {
     val downloads by vm.downloads.collectAsStateWithLifecycle()
@@ -210,7 +211,10 @@ internal fun DownloadsOverlayHost(
         onPlayTracks = { songs, idx ->
             vm.playTracks(songs, idx, shuffled = false, sourceLabel = downloadsLabel)
         },
-        onRetryDownload = vm::retryDownload,
+        onRetryDownload = { song ->
+            onRequestNotifications()
+            vm.retryDownload(song)
+        },
         onCancelDownload = vm::cancelDownload,
         onRemoveDownload = vm::removeDownload,
     )

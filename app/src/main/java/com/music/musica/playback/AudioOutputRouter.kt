@@ -1,6 +1,9 @@
 package com.music.musica.playback
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -12,6 +15,8 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -21,6 +26,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 enum class AudioOutputKind {
     PHONE,
@@ -52,6 +60,7 @@ internal data class RawOutputDescriptor(
     val id: Int,
     val productName: String,
     val deviceType: Int,
+    val address: String? = null,
 )
 
 object AudioOutputRouter {
@@ -92,13 +101,18 @@ object AudioOutputRouter {
         "megaboom", "wonderboom", "srs-", "pill", "harman", "soundcore motion",
     )
 
-    fun needsBluetoothConnectPermission(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+    internal fun requiresBluetoothConnectPermission(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+        sdkInt >= Build.VERSION_CODES.S
+
+    fun isBluetoothConnectGranted(context: Context): Boolean {
+        if (!requiresBluetoothConnectPermission()) return true
         return ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.BLUETOOTH_CONNECT,
-        ) != PackageManager.PERMISSION_GRANTED
+        ) == PackageManager.PERMISSION_GRANTED
     }
+
+    fun needsBluetoothConnectPermission(context: Context): Boolean = !isBluetoothConnectGranted(context)
 
     fun queryOutputs(context: Context, phoneLabel: String): List<AudioOutputDevice> {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return emptyList()
@@ -108,6 +122,7 @@ object AudioOutputRouter {
                     id = info.id,
                     productName = info.productName?.toString().orEmpty(),
                     deviceType = info.type,
+                    address = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.address else null,
                 )
             }
         }.getOrDefault(emptyList())
@@ -221,7 +236,10 @@ object AudioOutputRouter {
             -> {
                 val inferred = when (entry.deviceType) {
                     TYPE_BLE_SPEAKER -> AudioOutputKind.SPEAKER
-                    else -> inferBluetoothKind(cleanName)
+                    TYPE_HEARING_AID -> AudioOutputKind.BUDS
+                    else -> inferBluetoothKindFromName(cleanName)
+                        ?: inferBluetoothKindFromClass(entry.address)
+                        ?: AudioOutputKind.HEADPHONES
                 }
                 AudioOutputDevice(
                     id = entry.id,
@@ -249,16 +267,41 @@ object AudioOutputRouter {
         }
     }
 
-    private fun inferBluetoothKind(name: String): AudioOutputKind {
+    private fun inferBluetoothKindFromName(name: String): AudioOutputKind? {
         val lower = name.lowercase()
-        if (lower.isBlank()) return AudioOutputKind.HEADPHONES
+        if (lower.isBlank()) return null
         if (BUDS_TOKENS.any { lower.contains(it) }) return AudioOutputKind.BUDS
         val words = lower.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
         if (CAR_SUBSTRING_TOKENS.any { lower.contains(it) } || words.any { it in CAR_WORD_TOKENS }) {
             return AudioOutputKind.CAR
         }
         if (SPEAKER_TOKENS.any { lower.contains(it) }) return AudioOutputKind.SPEAKER
-        return AudioOutputKind.HEADPHONES
+        return null
+    }
+
+    @Suppress("DEPRECATION", "MissingPermission")
+    private fun inferBluetoothKindFromClass(address: String?): AudioOutputKind? {
+        // From Android 14 an app without BLUETOOTH_CONNECT receives an anonymised address,
+        // which checkBluetoothAddress safely turns away without throwing.
+        val validAddress = address?.takeIf { BluetoothAdapter.checkBluetoothAddress(it) } ?: return null
+        val deviceClass = runCatching {
+            BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(validAddress)?.bluetoothClass?.deviceClass
+        }.getOrNull() ?: return null
+        return bluetoothKindFromDeviceClass(deviceClass)
+    }
+
+    internal fun bluetoothKindFromDeviceClass(deviceClass: Int): AudioOutputKind? = when (deviceClass) {
+        BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET,
+        BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE,
+        -> AudioOutputKind.BUDS
+        BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES -> AudioOutputKind.HEADPHONES
+        BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER,
+        BluetoothClass.Device.AUDIO_VIDEO_PORTABLE_AUDIO,
+        BluetoothClass.Device.AUDIO_VIDEO_HIFI_AUDIO,
+        BluetoothClass.Device.AUDIO_VIDEO_VIDEO_DISPLAY_AND_LOUDSPEAKER,
+        -> AudioOutputKind.SPEAKER
+        BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO -> AudioOutputKind.CAR
+        else -> null
     }
 
     private fun isGenericModelName(name: String): Boolean {
@@ -280,6 +323,40 @@ object AudioOutputRouter {
     }
 }
 
+private val OUTPUT_SETTLE_MS = longArrayOf(350L, 1_200L, 2_500L)
+
+/**
+ * Opens the audio output picker, gating on `BLUETOOTH_CONNECT` on API 31+ (just like BitChord).
+ *
+ * Asked only on tap rather than at startup so the user sees the request in context; without it
+ * Android masks paired Bluetooth names behind generic "Bluetooth" labels, so a refusal keeps
+ * the picker closed instead of showing an unhelpful list.
+ */
+@Composable
+fun rememberAudioOutputPicker(
+    onGranted: () -> Unit = {},
+    onOpen: () -> Unit,
+): () -> Unit {
+    val context = LocalContext.current
+    val ask = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            onGranted()
+            onOpen()
+        }
+    }
+    return {
+        if (AudioOutputRouter.isBluetoothConnectGranted(context)) {
+            onOpen()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ask.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            onOpen()
+        }
+    }
+}
+
 @Composable
 fun rememberAudioOutputSnapshot(
     preferredDeviceId: Int?,
@@ -287,39 +364,53 @@ fun rememberAudioOutputSnapshot(
     refreshKey: Int = 0,
 ): AudioOutputSnapshot {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var devices by remember(context, phoneLabel, refreshKey) {
         mutableStateOf(AudioOutputRouter.queryOutputs(context, phoneLabel))
     }
 
-    DisposableEffect(context, phoneLabel, refreshKey) {
+    DisposableEffect(context, phoneLabel, refreshKey, lifecycle) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val mainHandler = Handler(Looper.getMainLooper())
         fun refresh() {
             devices = AudioOutputRouter.queryOutputs(context, phoneLabel)
         }
+        fun refreshSoon() {
+            refresh()
+            OUTPUT_SETTLE_MS.forEach { delayMs -> mainHandler.postDelayed(::refresh, delayMs) }
+        }
         refresh()
 
-        val callback = object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = refresh()
-            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = refresh()
+        val resumeObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refresh()
         }
-        val mainHandler = Handler(Looper.getMainLooper())
+        lifecycle.addObserver(resumeObserver)
+
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = refreshSoon()
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = refreshSoon()
+        }
         runCatching { am?.registerAudioDeviceCallback(callback, mainHandler) }
 
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) = refresh()
+            override fun onReceive(ctx: Context?, intent: Intent?) = refreshSoon()
         }
         val filter = IntentFilter().apply {
             addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
             addAction(AudioManager.ACTION_HEADSET_PLUG)
             addAction(AudioManager.ACTION_HDMI_AUDIO_PLUG)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
         }
         runCatching {
             ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
 
         onDispose {
+            lifecycle.removeObserver(resumeObserver)
             runCatching { am?.unregisterAudioDeviceCallback(callback) }
             runCatching { context.unregisterReceiver(receiver) }
+            mainHandler.removeCallbacksAndMessages(null)
         }
     }
 

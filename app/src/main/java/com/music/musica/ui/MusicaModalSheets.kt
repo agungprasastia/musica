@@ -1,11 +1,6 @@
 package com.music.musica.ui
 
-import android.Manifest
-import android.app.Activity
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -28,7 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.core.app.ActivityCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.musica.R
@@ -41,7 +35,6 @@ import com.music.musica.data.backup.BackupImportMode
 import com.music.musica.data.lyrics.LyricsProviderStatus
 import com.music.musica.data.update.UpdateDownloadState
 import com.music.musica.data.update.UpdateInfo
-import com.music.musica.playback.AudioOutputRouter
 import com.music.musica.playback.AudioOutputSnapshot
 import com.music.musica.playback.PlayerUiState
 import com.music.musica.ui.components.BrowseActionsSheet
@@ -91,11 +84,9 @@ internal fun MusicaModalSheetsHost(
     updateDownloadState: UpdateDownloadState,
     showUpdateDialog: Boolean,
     audioOutputSnapshot: AudioOutputSnapshot,
-    btPermissionRequestedOnce: Boolean,
     activeOverlayHazeState: HazeState,
     onCollapseNowPlaying: () -> Unit,
     onRequestNotificationsOnce: () -> Unit,
-    onRequestBtPermission: () -> Unit,
     onPlayNextWithToast: (Song) -> Unit,
     onAddToQueueWithToast: (Song) -> Unit,
     onShareSong: (Song) -> Unit,
@@ -384,29 +375,8 @@ internal fun MusicaModalSheetsHost(
             devices = audioOutputSnapshot.devices,
             activeDeviceId = audioOutputSnapshot.activeDevice?.id,
             hasPreferredOverride = playerState.preferredAudioDeviceId != null,
-            needsBluetoothPermission = AudioOutputRouter.needsBluetoothConnectPermission(context),
             hazeState = activeOverlayHazeState,
             onSelectDevice = vm::setPreferredAudioDevice,
-            onRequestBluetoothPermission = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val activity = context as? Activity
-                    val permanentlyDenied = btPermissionRequestedOnce &&
-                        activity != null &&
-                        !ActivityCompat.shouldShowRequestPermissionRationale(
-                            activity,
-                            Manifest.permission.BLUETOOTH_CONNECT,
-                        )
-                    if (permanentlyDenied) {
-                        val settingsIntent = Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.fromParts("package", context.packageName, null),
-                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        runCatching { context.startActivity(settingsIntent) }
-                    } else {
-                        onRequestBtPermission()
-                    }
-                }
-            },
             onDismiss = { overlay.showAudioOutputSheet = false },
         )
     }

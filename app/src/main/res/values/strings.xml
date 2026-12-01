@@ -476,6 +476,7 @@
     <string name="lyrics_share_show_logo">Show Musica logo</string>
     <string name="lyrics_share_card_full">Card is full (250 char limit)</string>
     <string name="lyrics_share_saved">Saved lyric card to Gallery</string>
+    <string name="lyrics_share_storage_required">Storage access is needed to save images</string>
     <string name="lyrics_share_failed">Could not export lyric card</string>
     <string name="settings_translation_language">Translation Language</string>
     <string name="settings_translation_auto">Automatic (App language)</string>
@@ -488,8 +489,6 @@
     <string name="player_this_phone">This phone</string>
     <string name="player_audio_output_active">Playing</string>
     <string name="player_audio_output_auto">System default</string>
-    <string name="player_audio_output_bt_hint">Allow Bluetooth access to see connected headphones and speakers by name.</string>
-    <string name="player_audio_output_allow_bt">Allow Bluetooth</string>
     <string name="player_repeat">Repeat</string>
     <string name="player_quality_high_quality">High Quality</string>
     <string name="player_lyrics_by">Lyrics by %1$s</string>
