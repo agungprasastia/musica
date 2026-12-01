@@ -9,6 +9,7 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import android.util.Base64
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.content.edit
 import com.music.musica.core.model.AccountProfile
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,6 +68,22 @@ private class SharedPrefsAuthStore(
     }
 }
 
+@RequiresApi(Build.VERSION_CODES.P)
+private object StrongBoxKeyGenerator {
+    fun tryGenerate(
+        generator: KeyGenerator,
+        builder: KeyGenParameterSpec.Builder,
+        logTag: String,
+    ): SecretKey? = try {
+        builder.setIsStrongBoxBacked(true)
+        generator.init(builder.build())
+        generator.generateKey()
+    } catch (_: StrongBoxUnavailableException) {
+        Log.i(logTag, "StrongBox unavailable; falling back to TEE Keystore")
+        null
+    }
+}
+
 private class AndroidKeystoreCryptoEngine(
     private val preferStrongBox: Boolean = true,
 ) : AuthCryptoEngine {
@@ -75,32 +92,30 @@ private class AndroidKeystoreCryptoEngine(
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
         if (existing != null) return existing
-        return generateKey(useStrongBox = preferStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+        if (preferStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val strongBoxKey = StrongBoxKeyGenerator.tryGenerate(
+                generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE),
+                builder = newKeySpecBuilder(),
+                logTag = TAG,
+            )
+            if (strongBoxKey != null) return strongBoxKey
+        }
+        return generateTeeKey()
     }
 
-    private fun generateKey(useStrongBox: Boolean): SecretKey {
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val builder = KeyGenParameterSpec.Builder(
+    private fun newKeySpecBuilder(): KeyGenParameterSpec.Builder =
+        KeyGenParameterSpec.Builder(
             KEY_ALIAS,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
-        if (useStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            builder.setIsStrongBoxBacked(true)
-        }
-        return try {
-            generator.init(builder.build())
-            generator.generateKey()
-        } catch (e: StrongBoxUnavailableException) {
-            if (useStrongBox) {
-                Log.i(TAG, "StrongBox unavailable; falling back to TEE Keystore")
-                generateKey(useStrongBox = false)
-            } else {
-                throw e
-            }
-        }
+
+    private fun generateTeeKey(): SecretKey {
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        generator.init(newKeySpecBuilder().build())
+        return generator.generateKey()
     }
 
     override fun encrypt(plainText: String): String {
