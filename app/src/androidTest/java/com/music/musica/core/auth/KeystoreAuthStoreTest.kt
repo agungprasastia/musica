@@ -108,6 +108,12 @@ class KeystoreAuthStoreTest {
     fun saveVisitorData_usedAsFallbackWhenSessionHasNoVisitorDataAndClearedOnSignOut() {
         authStore.saveVisitorData("guest_visitor_123")
         assertEquals("guest_visitor_123", authStore.getVisitorData())
+        // Verify visitorData is encrypted at rest and not stored in plaintext
+        val rawPrefs = baseContext.getSharedPreferences(testPrefsName, Context.MODE_PRIVATE)
+        assertNull(rawPrefs.getString("guest_visitor_data", null))
+        val rawVisitorEnc = rawPrefs.getString("encrypted_visitor_data", null)
+        assertNotNull(rawVisitorEnc)
+        assertFalse(rawVisitorEnc!!.contains("guest_visitor_123"))
 
         authStore.saveSession(
             GoogleSession(
