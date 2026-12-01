@@ -9,64 +9,62 @@ import org.junit.Test
 class AppNavigatorTest {
 
     @Test
-    fun interleavedRoutesAndDetails_popInExactLifoOrder() {
-        val details = mutableListOf<String>()
+    fun unifiedStack_interleavesUtilityRoutesAndDetailsInStrictLifoOrder() {
+        val poppedDetails = mutableListOf<Long>()
         val nav = AppNavigator(
-            detailDepth = { details.size },
-            popDetail = {
-                if (details.isNotEmpty()) {
-                    details.removeAt(details.lastIndex)
-                    true
-                } else false
-            },
-            clearDetails = { details.clear() },
+            onDetailPopped = { poppedDetails += it.entryId },
         )
 
-        details += "album_1"
+        val album = AppRoute.Detail(entryId = 1L, browseId = "album_1")
+        val artist = AppRoute.Detail(entryId = 2L, browseId = "artist_2")
+
+        nav.push(album)
+        assertEquals(album, nav.currentRoute())
+
         nav.push(AppRoute.Settings)
-        assertEquals(AppRoute.Settings, nav.visibleRoute())
+        assertEquals(AppRoute.Settings, nav.currentRoute())
 
-        details += "artist_2" // opened above Settings
-        assertNull(nav.visibleRoute()) // detail sits on top of Settings
+        nav.push(artist)
+        assertEquals(artist, nav.currentRoute())
 
-        assertTrue(nav.pop()) // closes artist_2
-        assertEquals(1, details.size)
-        assertEquals(AppRoute.Settings, nav.visibleRoute())
+        assertTrue(nav.pop()) // pops artist
+        assertEquals(listOf(2L), poppedDetails)
+        assertEquals(AppRoute.Settings, nav.currentRoute())
 
-        assertTrue(nav.pop()) // closes Settings
-        assertNull(nav.visibleRoute())
-        assertEquals(1, details.size)
+        assertTrue(nav.pop()) // pops Settings
+        assertEquals(album, nav.currentRoute())
 
-        assertTrue(nav.pop()) // closes album_1
-        assertEquals(0, details.size)
-        assertFalse(nav.pop()) // stack empty
+        assertTrue(nav.pop()) // pops album
+        assertEquals(listOf(2L, 1L), poppedDetails)
+        assertNull(nav.currentRoute())
+        assertFalse(nav.pop())
     }
 
     @Test
-    fun pushDeduplicatesConsecutiveSameRouteAndShrunkDetailClampsDepths() {
-        val details = mutableListOf("a1", "a2")
+    fun pushDeduplicatesConsecutiveSameRouteAndRemoveDetailsMatchingCleansDeletedPlaylists() {
+        var cleared = false
+        val popped = mutableListOf<String>()
         val nav = AppNavigator(
-            detailDepth = { details.size },
-            popDetail = {
-                if (details.isNotEmpty()) {
-                    details.removeAt(details.lastIndex)
-                    true
-                } else false
-            },
-            clearDetails = { details.clear() },
+            onDetailPopped = { popped += it.browseId },
+            onCleared = { cleared = true },
         )
 
-        nav.push(AppRoute.Settings)
-        nav.push(AppRoute.Settings) // consecutive duplicate at same depth is ignored
-        assertEquals(AppRoute.Settings, nav.visibleRoute())
+        nav.push(AppRoute.Detail(entryId = 1L, browseId = "local_pl_1", isLocalPlaylist = true))
+        nav.push(AppRoute.Detail(entryId = 2L, browseId = "local_pl_1", isLocalPlaylist = true))
+        assertEquals(1, nav.entries.size)
 
-        // Shrinking detail stack externally clamps stored depth so Settings stays visible
-        details.removeAt(details.lastIndex)
-        nav.onDetailStackShrunk(details.size)
-        assertEquals(AppRoute.Settings, nav.visibleRoute())
+        nav.push(AppRoute.Settings)
+        nav.push(AppRoute.Settings)
+        assertEquals(2, nav.entries.size)
+
+        val removed = nav.removeDetailsMatching { it.browseId == "local_pl_1" }
+        assertEquals(1, removed.size)
+        assertEquals(listOf("local_pl_1"), popped)
+        assertEquals(AppRoute.Settings, nav.currentRoute())
 
         nav.clear()
-        assertNull(nav.visibleRoute())
-        assertTrue(details.isEmpty())
+        assertTrue(cleared)
+        assertTrue(nav.isEmpty)
+        assertNull(nav.currentRoute())
     }
 }

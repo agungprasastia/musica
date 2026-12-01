@@ -73,41 +73,6 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 
-@Immutable
-data class PlaybackProgress(
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
-    val bufferedMs: Long = 0L,
-    val sampledAtNanos: Long = System.nanoTime(),
-    val seekGeneration: Int = 0,
-)
-
-@Immutable
-data class PlayerUiState(
-    val currentSong: Song? = null,
-    val queue: List<Song> = emptyList(),
-    val currentIndex: Int = -1,
-    val isPlaying: Boolean = false,
-    val isBuffering: Boolean = false,
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
-    val bufferedMs: Long = 0L,
-    val shuffleEnabled: Boolean = false,
-    val repeatMode: RepeatMode = RepeatMode.OFF,
-    val playbackSpeed: Float = 1.0f,
-    val skipSilence: Boolean = false,
-    val autoplayEnabled: Boolean = true,
-    val crossfadeSeconds: Int = 0,
-    val sleepTimerRemainingMs: Long? = null,
-    val sleepAfterTrack: Boolean = false,
-    val audioSessionId: Int = 0,
-    val nerdStats: NerdStats = NerdStats(),
-    val errorMessage: String? = null,
-    val playbackSourceLabel: String? = null,
-    val playbackSourceBrowseId: String? = null,
-    val preferredAudioDeviceId: Int? = null,
-)
-
 /**
  * Foreground Media3 MediaSessionService featuring:
  * - Multi-item gapless ExoPlayer Timeline with proactive next-track stream pre-resolution
