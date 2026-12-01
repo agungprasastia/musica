@@ -52,7 +52,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         setContent {
-            val vm: MainViewModel = viewModel()
+            val vm: MainViewModel = viewModel(factory = MainViewModel.factory(application))
             val loadedSettings by vm.loadedSettings.collectAsStateWithLifecycle()
 
             MusicaTheme(themeMode = loadedSettings?.themeMode ?: ThemeMode.SYSTEM) {

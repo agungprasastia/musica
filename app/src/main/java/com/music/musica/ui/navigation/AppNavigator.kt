@@ -11,57 +11,82 @@ sealed interface AppRoute {
     data object Replay : AppRoute
     data object Downloads : AppRoute
     data object YtLogin : AppRoute
+
+    /**
+     * Unified release, artist, playlist, or mood detail route living directly on [AppNavigator]'s
+     * single back stack alongside utility/modal screens.
+     */
+    data class Detail(
+        val entryId: Long,
+        val browseId: String,
+        val params: String? = null,
+        val isLocalPlaylist: Boolean = false,
+    ) : AppRoute
 }
 
 data class RouteEntry(
     val id: Long,
     val route: AppRoute,
-    val detailDepth: Int,
 )
 
 /**
- * Unified back stack interleaving modal/utility routes ([AppRoute]) and release/artist detail pages
- * in strict LIFO order via a single unified navigation stack.
+ * Single unified LIFO back stack for all full-screen destinations: utility screens ([AppRoute.Settings],
+ * [AppRoute.Equalizer], [AppRoute.History], [AppRoute.Replay], [AppRoute.Downloads], [AppRoute.YtLogin])
+ * and release/artist/playlist detail pages ([AppRoute.Detail]).
  */
 @Stable
 class AppNavigator(
-    private val detailDepth: () -> Int,
-    private val popDetail: () -> Boolean,
-    private val clearDetails: () -> Unit,
+    private val onDetailPopped: (AppRoute.Detail) -> Unit = {},
+    private val onCleared: () -> Unit = {},
 ) {
     private val stack = mutableStateListOf<RouteEntry>()
     private var nextId = 1L
 
-    fun visibleRoute(depth: Int = detailDepth()): AppRoute? =
-        stack.lastOrNull()?.takeIf { depth <= it.detailDepth }?.route
+    val entries: List<RouteEntry> get() = stack
+
+    val isEmpty: Boolean get() = stack.isEmpty()
+
+    fun currentRoute(): AppRoute? = stack.lastOrNull()?.route
 
     fun push(route: AppRoute) {
-        val depth = detailDepth()
-        if (visibleRoute(depth) == route) return
-        stack += RouteEntry(id = nextId++, route = route, detailDepth = depth)
+        val top = currentRoute()
+        if (top == route) return
+        if (top is AppRoute.Detail && route is AppRoute.Detail &&
+            top.browseId == route.browseId &&
+            top.params == route.params &&
+            top.isLocalPlaylist == route.isLocalPlaylist
+        ) {
+            return
+        }
+        stack += RouteEntry(id = nextId++, route = route)
     }
 
     fun pop(): Boolean {
-        val top = stack.lastOrNull()
-        if (detailDepth() > (top?.detailDepth ?: 0)) {
-            return popDetail()
+        if (stack.isEmpty()) return false
+        val removed = stack.removeAt(stack.lastIndex).route
+        if (removed is AppRoute.Detail) {
+            onDetailPopped(removed)
         }
-        if (top == null) return false
-        stack.removeAt(stack.lastIndex)
         return true
     }
 
-    fun clear() {
-        stack.clear()
-        clearDetails()
-    }
-
-    fun onDetailStackShrunk(depth: Int) {
-        for (i in stack.indices) {
-            val entry = stack[i]
-            if (entry.detailDepth > depth) {
-                stack[i] = entry.copy(detailDepth = depth)
+    fun removeDetailsMatching(predicate: (AppRoute.Detail) -> Boolean): List<AppRoute.Detail> {
+        val removed = mutableListOf<AppRoute.Detail>()
+        val iterator = stack.listIterator()
+        while (iterator.hasNext()) {
+            val route = iterator.next().route
+            if (route is AppRoute.Detail && predicate(route)) {
+                iterator.remove()
+                removed += route
             }
         }
+        removed.forEach(onDetailPopped)
+        return removed
+    }
+
+    fun clear() {
+        if (stack.isEmpty()) return
+        stack.clear()
+        onCleared()
     }
 }

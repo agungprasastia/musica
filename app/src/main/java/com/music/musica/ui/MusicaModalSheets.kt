@@ -1,0 +1,562 @@
+package com.music.musica.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import androidx.core.app.ActivityCompat
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.music.musica.R
+import com.music.musica.core.model.BrowseType
+import com.music.musica.core.model.Song
+import com.music.musica.core.model.UiState
+import com.music.musica.core.model.formatDuration
+import com.music.musica.core.settings.UserSettings
+import com.music.musica.data.backup.BackupImportMode
+import com.music.musica.data.lyrics.LyricsProviderStatus
+import com.music.musica.data.update.UpdateDownloadState
+import com.music.musica.data.update.UpdateInfo
+import com.music.musica.playback.AudioOutputRouter
+import com.music.musica.playback.AudioOutputSnapshot
+import com.music.musica.playback.PlayerUiState
+import com.music.musica.ui.components.BrowseActionsSheet
+import com.music.musica.ui.components.GlassDialogButton
+import com.music.musica.ui.components.LiquidGlassDialog
+import com.music.musica.ui.components.LiquidGlassMenuRow
+import com.music.musica.ui.components.LiquidGlassPopoverMenu
+import com.music.musica.ui.components.SongActionsSheet
+import com.music.musica.ui.components.UpdateAvailableDialog
+import com.music.musica.ui.components.glassContentColor
+import com.music.musica.ui.navigation.AppRoute
+import com.music.musica.ui.player.AudioOutputSheet
+import com.music.musica.ui.player.LyricsOffsetSheet
+import com.music.musica.ui.player.LyricsProviderSheet
+import com.music.musica.ui.player.LyricsShareSheet
+import com.music.musica.ui.player.PlaybackSpeedSheet
+import com.music.musica.ui.player.SleepTimerSheet
+import com.music.musica.ui.player.StatsForNerdsDialog
+import com.music.musica.ui.screens.CreatePlaylistDialog
+import com.music.musica.ui.screens.PlaylistPickerSheet
+import com.music.musica.ui.screens.SettingsModalOverlay
+import com.music.musica.ui.screens.TrackSortOrder
+import dev.chrisbanes.haze.HazeState
+import kotlin.math.abs
+
+/**
+ * In-hierarchy Liquid Glass modal sheets, dialogs, and popovers rendered inside the root Box so
+ * live Haze refracts the underlying page or NowPlaying album art.
+ */
+@Composable
+internal fun MusicaModalSheetsHost(
+    vm: MainViewModel,
+    overlay: MusicaOverlayState,
+    playerState: PlayerUiState,
+    settings: UserSettings,
+    likedIds: Set<String>,
+    dislikedIds: Set<String>,
+    subscribedArtistIds: Set<String>,
+    savedCollectionIds: Set<String>,
+    downloadedIds: Set<String>,
+    availableUpdate: UpdateInfo?,
+    updateDownloadState: UpdateDownloadState,
+    showUpdateDialog: Boolean,
+    audioOutputSnapshot: AudioOutputSnapshot,
+    btPermissionRequestedOnce: Boolean,
+    activeOverlayHazeState: HazeState,
+    onCollapseNowPlaying: () -> Unit,
+    onRequestNotificationsOnce: () -> Unit,
+    onRequestBtPermission: () -> Unit,
+    onPlayNextWithToast: (Song) -> Unit,
+    onAddToQueueWithToast: (Song) -> Unit,
+    onShareSong: (Song) -> Unit,
+    onExecuteBackupImport: (String, BackupImportMode) -> Unit,
+    onShowSnackbar: (String, String?, (() -> Unit)?) -> Unit,
+) {
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val navigator = vm.navigator
+
+    overlay.actionMenuSong?.let { song ->
+        val lyricsStateForBadge by vm.lyricsState.collectAsStateWithLifecycle()
+        val lyricsOffsetMs = (lyricsStateForBadge as? UiState.Success)?.data?.offsetMs ?: 0L
+        val sleepBadge = when {
+            playerState.sleepAfterTrack -> stringResource(R.string.player_sleep_end_of_track_short)
+            (playerState.sleepTimerRemainingMs ?: 0L) > 0L -> formatDuration(playerState.sleepTimerRemainingMs ?: 0L)
+            else -> null
+        }
+        val speedBadge = if (abs(playerState.playbackSpeed - 1.0f) > 0.01f) {
+            "${"%.2f".format(playerState.playbackSpeed).trimEnd('0').trimEnd('.', ',')}×"
+        } else null
+        val offsetBadge = if (lyricsOffsetMs != 0L) {
+            val sign = if (lyricsOffsetMs > 0L) "+" else ""
+            "$sign${"%.1f".format(lyricsOffsetMs / 1000f)}s"
+        } else null
+
+        SongActionsSheet(
+            song = song,
+            isLiked = song.videoId in likedIds,
+            isDisliked = song.videoId in dislikedIds,
+            isDownloaded = song.videoId in downloadedIds,
+            hazeState = activeOverlayHazeState,
+            isNowPlayingContext = overlay.actionMenuFromPlayer,
+            sleepTimerBadge = sleepBadge,
+            playbackSpeedBadge = speedBadge,
+            lyricsOffsetBadge = offsetBadge,
+            onDismiss = overlay::dismissSongActions,
+            onPlayNext = { onPlayNextWithToast(song) },
+            onAddToQueue = { onAddToQueueWithToast(song) },
+            onStartRadio = {
+                vm.startRadio(song)
+                onShowSnackbar(resources.getString(R.string.toast_radio_started), null, null)
+            },
+            onToggleLike = { vm.toggleLike(song) },
+            onToggleDislike = { vm.toggleDislike(song) },
+            onAddToPlaylist = { overlay.playlistPickerSong = song },
+            onToggleDownload = {
+                if (song.videoId !in downloadedIds) {
+                    onRequestNotificationsOnce()
+                }
+                vm.toggleDownload(song)
+                if (song.videoId !in downloadedIds) {
+                    onShowSnackbar(resources.getString(R.string.toast_download_started), null, null)
+                }
+            },
+            onGoToArtist = song.primaryArtistId?.let { artistId ->
+                {
+                    onCollapseNowPlaying()
+                    vm.openDetail(artistId)
+                }
+            },
+            onGoToAlbum = song.album?.browseId?.let { albumId ->
+                {
+                    onCollapseNowPlaying()
+                    vm.openDetail(albumId)
+                }
+            },
+            onShare = { onShareSong(song) },
+            onShowStats = if (overlay.actionMenuFromPlayer || song.videoId == playerState.currentSong?.videoId) {
+                { overlay.showStatsDialog = true }
+            } else null,
+            onOpenSleepTimer = if (overlay.actionMenuFromPlayer) ({ overlay.showSleepSheet = true }) else null,
+            onOpenPlaybackSpeed = if (overlay.actionMenuFromPlayer) ({ overlay.showSpeedSheet = true }) else null,
+            onOpenEqualizer = if (overlay.actionMenuFromPlayer) {
+                {
+                    onCollapseNowPlaying()
+                    navigator.push(AppRoute.Equalizer)
+                }
+            } else null,
+            onOpenLyricsOffset = if (
+                overlay.actionMenuFromPlayer &&
+                (lyricsStateForBadge as? UiState.Success)?.data?.isSynced == true
+            ) ({ overlay.showLyricsOffsetSheet = true }) else null,
+        )
+    }
+
+    overlay.browseActionTarget?.let { target ->
+        val isSavedOrSubscribed = when (target.type) {
+            BrowseType.ARTIST -> target.browseId in subscribedArtistIds
+            else -> target.browseId in savedCollectionIds
+        }
+        BrowseActionsSheet(
+            target = target,
+            isSavedOrSubscribed = isSavedOrSubscribed,
+            hazeState = activeOverlayHazeState,
+            onDismiss = { overlay.browseActionTarget = null },
+            onPlay = {
+                vm.playBrowseTarget(target, shuffled = false) { ok ->
+                    if (!ok) {
+                        onShowSnackbar(resources.getString(R.string.toast_no_tracks_found), null, null)
+                    }
+                }
+            },
+            onShuffle = {
+                vm.playBrowseTarget(target, shuffled = true) { ok ->
+                    if (!ok) {
+                        onShowSnackbar(resources.getString(R.string.toast_no_tracks_found), null, null)
+                    }
+                }
+            },
+            onPlayNext = {
+                vm.queueBrowseTarget(target, playNext = true) { ok ->
+                    val msg = if (ok) R.string.toast_added_play_next else R.string.toast_no_tracks_found
+                    onShowSnackbar(resources.getString(msg), null, null)
+                }
+            },
+            onAddToQueue = {
+                vm.queueBrowseTarget(target, playNext = false) { ok ->
+                    val msg = if (ok) R.string.toast_added_queue else R.string.toast_no_tracks_found
+                    onShowSnackbar(resources.getString(msg), null, null)
+                }
+            },
+            onToggleSaveOrSubscribe = {
+                if (target.type == BrowseType.ARTIST) {
+                    val wasSub = target.browseId in subscribedArtistIds
+                    vm.toggleArtistSubscribed(target.browseId, target.title, target.thumbnailUrl)
+                    val msg = if (wasSub) R.string.toast_unsubscribed else R.string.toast_subscribed
+                    onShowSnackbar(resources.getString(msg), null, null)
+                } else {
+                    val wasSaved = target.browseId in savedCollectionIds
+                    vm.toggleSaveCollection(
+                        target.browseId,
+                        target.type,
+                        target.title,
+                        target.subtitle,
+                        target.thumbnailUrl,
+                    )
+                    val msg = if (wasSaved) R.string.toast_removed_library else R.string.toast_saved_library
+                    onShowSnackbar(resources.getString(msg), null, null)
+                }
+            },
+            onDownloadAll = if (target.type != BrowseType.ARTIST) {
+                {
+                    onRequestNotificationsOnce()
+                    vm.downloadBrowseTarget(target) { ok ->
+                        val msg = if (ok) R.string.toast_download_started else R.string.toast_no_tracks_found
+                        onShowSnackbar(resources.getString(msg), null, null)
+                    }
+                }
+            } else null,
+            onShare = {
+                val shareUrl = when {
+                    target.type == BrowseType.PLAYLIST ->
+                        "https://music.youtube.com/playlist?list=${target.browseId.removePrefix("VL")}"
+                    target.type == BrowseType.ARTIST ->
+                        "https://music.youtube.com/channel/${target.browseId}"
+                    else ->
+                        "https://music.youtube.com/browse/${target.browseId}"
+                }
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, "${target.title}\n$shareUrl")
+                }
+                context.startActivity(Intent.createChooser(shareIntent, target.title))
+            },
+            onTogglePinPlaylist = target.userPlaylist?.let { pl ->
+                { vm.togglePlaylistPin(pl.playlistId) }
+            },
+            onRenamePlaylist = target.userPlaylist?.let { pl ->
+                { newName -> vm.renamePlaylist(pl.playlistId, newName) }
+            },
+            onDeletePlaylist = target.userPlaylist?.let { pl ->
+                {
+                    vm.deletePlaylist(pl.playlistId) { snapshot ->
+                        onShowSnackbar(
+                            resources.getString(R.string.toast_playlist_deleted),
+                            if (snapshot != null) resources.getString(R.string.action_undo) else null,
+                        ) {
+                            if (snapshot != null) {
+                                vm.restoreDeletedPlaylist(snapshot)
+                                onShowSnackbar(resources.getString(R.string.toast_playlist_restored), null, null)
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    overlay.playlistPickerSong?.let { song ->
+        val localPlaylists by vm.localPlaylists.collectAsStateWithLifecycle()
+        PlaylistPickerSheet(
+            playlists = localPlaylists,
+            hazeState = activeOverlayHazeState,
+            onSelectPlaylist = { playlist ->
+                vm.addSongToPlaylist(playlist.playlistId, song)
+                onShowSnackbar(
+                    resources.getString(R.string.toast_added_playlist, playlist.title),
+                    null,
+                    null,
+                )
+            },
+            onCreateAndAdd = { name ->
+                vm.createPlaylistAndAddSong(name, song)
+                onShowSnackbar(
+                    resources.getString(R.string.toast_added_playlist, name),
+                    null,
+                    null,
+                )
+            },
+            onDismiss = { overlay.playlistPickerSong = null },
+        )
+    }
+
+    if (overlay.showSpeedSheet) {
+        PlaybackSpeedSheet(
+            currentSpeed = playerState.playbackSpeed,
+            hazeState = activeOverlayHazeState,
+            onSpeedChange = vm::setPlaybackSpeed,
+            onDismiss = { overlay.showSpeedSheet = false },
+        )
+    }
+
+    if (overlay.showSleepSheet) {
+        SleepTimerSheet(
+            remainingMs = playerState.sleepTimerRemainingMs ?: 0L,
+            stopAfterTrack = playerState.sleepAfterTrack,
+            fadeOutEnabled = settings.sleepTimerFadeOut,
+            hazeState = activeOverlayHazeState,
+            onToggleFadeOut = vm::setSleepTimerFadeOut,
+            onSelectMinutes = { vm.player.startSleepMinutes(it) },
+            onStopAfterTrack = { vm.player.setSleepAfterTrack() },
+            onCancelTimer = { vm.player.cancelSleepTimer() },
+            onDismiss = { overlay.showSleepSheet = false },
+        )
+    }
+
+    if (overlay.showStatsDialog) {
+        val progress by vm.playbackProgress.collectAsStateWithLifecycle()
+        val liveStats = remember(playerState.nerdStats, progress.bufferedMs, progress.positionMs) {
+            playerState.nerdStats.copy(
+                bufferedMs = (progress.bufferedMs - progress.positionMs).coerceAtLeast(0L),
+            )
+        }
+        StatsForNerdsDialog(
+            stats = liveStats,
+            hazeState = activeOverlayHazeState,
+            onDismiss = { overlay.showStatsDialog = false },
+        )
+    }
+
+    if (overlay.showLyricsOffsetSheet) {
+        val lyricsStateForOffset by vm.lyricsState.collectAsStateWithLifecycle()
+        val currentOffset = (lyricsStateForOffset as? UiState.Success)?.data?.offsetMs ?: 0L
+        LyricsOffsetSheet(
+            currentOffsetMs = currentOffset,
+            hazeState = activeOverlayHazeState,
+            onCommitOffset = vm::updateLyricsOffset,
+            onDismiss = { overlay.showLyricsOffsetSheet = false },
+        )
+    }
+
+    if (overlay.showLyricsProviderSheet) {
+        val lyricsStateForProvider by vm.lyricsState.collectAsStateWithLifecycle()
+        val providerStatuses by vm.lyricsProviderStatuses.collectAsStateWithLifecycle()
+        val currentSong = playerState.currentSong
+        LyricsProviderSheet(
+            currentSource = (lyricsStateForProvider as? UiState.Success)?.data?.source,
+            providerOrder = settings.lyricsSourceOrder,
+            providerStatuses = providerStatuses,
+            hazeState = activeOverlayHazeState,
+            onSelect = { src ->
+                if (currentSong != null) {
+                    vm.selectOrFetchLyricsProvider(currentSong, src)
+                    if (providerStatuses[src] == LyricsProviderStatus.FOUND) {
+                        overlay.showLyricsProviderSheet = false
+                    }
+                }
+            },
+            onDismiss = { overlay.showLyricsProviderSheet = false },
+        )
+    }
+
+    if (overlay.showAudioOutputSheet) {
+        AudioOutputSheet(
+            devices = audioOutputSnapshot.devices,
+            activeDeviceId = audioOutputSnapshot.activeDevice?.id,
+            hasPreferredOverride = playerState.preferredAudioDeviceId != null,
+            needsBluetoothPermission = AudioOutputRouter.needsBluetoothConnectPermission(context),
+            hazeState = activeOverlayHazeState,
+            onSelectDevice = vm::setPreferredAudioDevice,
+            onRequestBluetoothPermission = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val activity = context as? Activity
+                    val permanentlyDenied = btPermissionRequestedOnce &&
+                        activity != null &&
+                        !ActivityCompat.shouldShowRequestPermissionRationale(
+                            activity,
+                            Manifest.permission.BLUETOOTH_CONNECT,
+                        )
+                    if (permanentlyDenied) {
+                        val settingsIntent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { context.startActivity(settingsIntent) }
+                    } else {
+                        onRequestBtPermission()
+                    }
+                }
+            },
+            onDismiss = { overlay.showAudioOutputSheet = false },
+        )
+    }
+
+    overlay.lyricsShareRequest?.let { req ->
+        LyricsShareSheet(
+            song = req.song,
+            pickedLines = req.pickedLines,
+            backdropBitmap = req.backdropBitmap,
+            showLogo = settings.showLyricsCardLogo,
+            hazeState = activeOverlayHazeState,
+            onToggleShowLogo = vm::setShowLyricsCardLogo,
+            onDismiss = { overlay.lyricsShareRequest = null },
+        )
+    }
+
+    overlay.settingsModal?.let { modal ->
+        SettingsModalOverlay(
+            request = modal,
+            settings = settings,
+            hazeState = activeOverlayHazeState,
+            onSignOut = vm::signOut,
+            onSetWifiQuality = vm::setWifiQuality,
+            onSetCellularQuality = vm::setCellularQuality,
+            onSetTranslationLanguage = vm::setTranslationLanguage,
+            onDismiss = { overlay.settingsModal = null },
+        )
+    }
+
+    if (overlay.showCreatePlaylistDialog) {
+        CreatePlaylistDialog(
+            hazeState = activeOverlayHazeState,
+            onCreate = { name ->
+                overlay.showCreatePlaylistDialog = false
+                vm.createPlaylist(name)
+            },
+            onDismiss = { overlay.showCreatePlaylistDialog = false },
+        )
+    }
+
+    if (overlay.showClearHistoryConfirm) {
+        LiquidGlassDialog(
+            hazeState = activeOverlayHazeState,
+            onDismiss = { overlay.showClearHistoryConfirm = false },
+            title = stringResource(R.string.history_title),
+            actions = {
+                GlassDialogButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { overlay.showClearHistoryConfirm = false },
+                )
+                GlassDialogButton(
+                    text = stringResource(R.string.action_clear),
+                    destructive = true,
+                    onClick = {
+                        overlay.showClearHistoryConfirm = false
+                        vm.clearHistory()
+                    },
+                )
+            },
+        ) {
+            Text(
+                text = stringResource(R.string.history_clear_confirm),
+                style = MaterialTheme.typography.bodyMedium,
+                color = glassContentColor().copy(alpha = 0.80f),
+            )
+        }
+    }
+
+    overlay.pendingBackupImport?.let { (rawText, preview) ->
+        LiquidGlassDialog(
+            hazeState = activeOverlayHazeState,
+            onDismiss = { overlay.pendingBackupImport = null },
+            title = stringResource(R.string.backup_import_dialog_title),
+            actions = {
+                GlassDialogButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { overlay.pendingBackupImport = null },
+                )
+                GlassDialogButton(
+                    text = stringResource(R.string.backup_import_mode_replace),
+                    destructive = true,
+                    onClick = {
+                        overlay.pendingBackupImport = null
+                        onExecuteBackupImport(rawText, BackupImportMode.REPLACE)
+                    },
+                )
+                GlassDialogButton(
+                    text = stringResource(R.string.backup_import_mode_merge),
+                    primary = true,
+                    onClick = {
+                        overlay.pendingBackupImport = null
+                        onExecuteBackupImport(rawText, BackupImportMode.MERGE)
+                    },
+                )
+            },
+        ) {
+            Text(
+                text = stringResource(
+                    R.string.backup_import_dialog_summary,
+                    preview.schemaVersion,
+                    preview.songs.size,
+                    preview.playlists.size,
+                    preview.playHistory.size,
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = glassContentColor().copy(alpha = 0.86f),
+            )
+        }
+    }
+
+    if (showUpdateDialog && availableUpdate != null) {
+        UpdateAvailableDialog(
+            info = availableUpdate,
+            downloadState = updateDownloadState,
+            hazeState = activeOverlayHazeState,
+            onDismiss = vm::dismissUpdateDialog,
+            onDownload = vm::downloadAvailableUpdate,
+            onCancelDownload = vm::cancelUpdateDownload,
+            onInstall = {
+                vm.installDownloadedUpdate(
+                    onPermissionNeeded = {
+                        onShowSnackbar(resources.getString(R.string.update_permission_needed), null, null)
+                    },
+                    onFailed = {
+                        onShowSnackbar(resources.getString(R.string.update_install_failed), null, null)
+                    },
+                )
+            },
+            onOpenReleasePage = {
+                vm.dismissUpdateDialog()
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, availableUpdate.releaseUrl.toUri())
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+            },
+        )
+    }
+
+    overlay.detailSortMenu?.let { menu ->
+        LiquidGlassPopoverMenu(
+            hazeState = activeOverlayHazeState,
+            onDismiss = { overlay.detailSortMenu = null },
+        ) {
+            LiquidGlassMenuRow(
+                label = stringResource(R.string.detail_sort_default),
+                selected = menu.current == TrackSortOrder.DEFAULT,
+                onClick = {
+                    menu.onSelect(TrackSortOrder.DEFAULT)
+                    overlay.detailSortMenu = null
+                },
+            )
+            LiquidGlassMenuRow(
+                label = stringResource(R.string.detail_sort_title_asc),
+                selected = menu.current == TrackSortOrder.TITLE_ASC,
+                onClick = {
+                    menu.onSelect(TrackSortOrder.TITLE_ASC)
+                    overlay.detailSortMenu = null
+                },
+            )
+            LiquidGlassMenuRow(
+                label = stringResource(R.string.detail_sort_title_desc),
+                selected = menu.current == TrackSortOrder.TITLE_DESC,
+                onClick = {
+                    menu.onSelect(TrackSortOrder.TITLE_DESC)
+                    overlay.detailSortMenu = null
+                },
+            )
+        }
+    }
+}

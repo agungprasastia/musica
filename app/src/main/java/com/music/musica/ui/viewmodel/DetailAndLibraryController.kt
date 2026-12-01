@@ -1,0 +1,515 @@
+package com.music.musica.ui.viewmodel
+
+import com.music.musica.R
+import com.music.musica.core.model.AlbumRef
+import com.music.musica.core.model.BrowseType
+import com.music.musica.core.model.DetailPage
+import com.music.musica.core.model.HomeShelf
+import com.music.musica.core.model.ReplayPeriod
+import com.music.musica.core.model.ShelfItem
+import com.music.musica.core.model.Song
+import com.music.musica.core.model.UiState
+import com.music.musica.core.model.UserPlaylist
+import com.music.musica.data.repository.ReplayPassSection
+import com.music.musica.data.repository.ReplaySummary
+import com.music.musica.ui.DeletedLocalPlaylistSnapshot
+import com.music.musica.ui.LOCAL_LIKED_SONGS_BROWSE_ID
+import com.music.musica.ui.components.BrowseActionTarget
+import com.music.musica.ui.navigation.AppNavigator
+import com.music.musica.ui.navigation.AppRoute
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Constructor-injected state holder owning the unified [AppNavigator] back stack,
+ * release/artist/playlist detail loading & pagination, Library & Playlist mutations,
+ * Downloads actions, and Replay period summaries.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class DetailAndLibraryController(
+    private val scope: CoroutineScope,
+    private val library: LibraryPort,
+    private val player: PlayerPort,
+    private val isSignedIn: () -> Boolean,
+    private val getString: (Int) -> String,
+    private val formatError: (Throwable) -> String,
+) {
+    val likedSongs = library.likedSongs.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val likedIds = library.likedIds.stateIn(scope, SharingStarted.Eagerly, emptySet())
+    val dislikedIds = library.dislikedIds.stateIn(scope, SharingStarted.Eagerly, emptySet())
+    val localPlaylists = library.localPlaylists.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val subscribedArtistIds = library.subscribedArtistIds.stateIn(scope, SharingStarted.Eagerly, emptySet())
+    val subscribedArtists = library.subscribedArtists.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val savedCollectionIds = library.savedCollectionIds.stateIn(scope, SharingStarted.Eagerly, emptySet())
+    val savedCollections = library.savedCollections.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val recentHistory = library.recentHistory.stateIn(scope, SharingStarted.Lazily, emptyList())
+    val recentlyPlayedSongs = library.recentlyPlayedSongs.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val recentSearches = library.recentSearchEntities.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val downloads = library.downloads.stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val downloadedIds = library.downloadedIds.stateIn(scope, SharingStarted.Eagerly, emptySet())
+
+    private val _remoteLibrary = MutableStateFlow<List<HomeShelf>>(emptyList())
+    val remoteLibrary: StateFlow<List<HomeShelf>> = _remoteLibrary.asStateFlow()
+    private val _libraryRefreshing = MutableStateFlow(false)
+    val libraryRefreshing: StateFlow<Boolean> = _libraryRefreshing.asStateFlow()
+    private var remoteLibraryLoaded = false
+
+    // Detail states indexed by AppRoute.Detail.entryId (single source of truth is AppNavigator)
+    private val _detailStates = MutableStateFlow<Map<Long, UiState<DetailPage>>>(emptyMap())
+    val detailStates: StateFlow<Map<Long, UiState<DetailPage>>> = _detailStates.asStateFlow()
+    private val _detailLoadingMore = MutableStateFlow(false)
+    val detailLoadingMore: StateFlow<Boolean> = _detailLoadingMore.asStateFlow()
+    private var detailLoadMoreJob: Job? = null
+    private val failedDetailContinuations = mutableSetOf<String>()
+    private val detailEntrySeq = AtomicLong(0L)
+
+    val navigator: AppNavigator = AppNavigator(
+        onDetailPopped = { popped ->
+            detailLoadMoreJob?.cancel()
+            _detailLoadingMore.value = false
+            _detailStates.update { it - popped.entryId }
+        },
+        onCleared = {
+            detailLoadMoreJob?.cancel()
+            _detailLoadingMore.value = false
+            _detailStates.value = emptyMap()
+        },
+    )
+
+    private val _replayPeriod = MutableStateFlow(ReplayPeriod.ALL_TIME)
+    val replayPeriod: StateFlow<ReplayPeriod> = _replayPeriod.asStateFlow()
+    private val _replayLandingSection = MutableStateFlow(ReplayPassSection.MINUTES)
+    val replayLandingSection: StateFlow<ReplayPassSection> = _replayLandingSection.asStateFlow()
+    val replaySummary: StateFlow<ReplaySummary> = _replayPeriod
+        .flatMapLatest { library.observeReplay(it) }
+        .stateIn(scope, SharingStarted.Lazily, ReplaySummary())
+    val allTimeReplaySummary: StateFlow<ReplaySummary> = library
+        .observeReplay(ReplayPeriod.ALL_TIME)
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), ReplaySummary())
+
+    init {
+        observeLikedSongsForOpenDetails()
+    }
+
+    private fun observeLikedSongsForOpenDetails() {
+        scope.launch {
+            likedSongs.collect { songs ->
+                val openLikedIds = navigator.entries
+                    .map { it.route }
+                    .filterIsInstance<AppRoute.Detail>()
+                    .filter { it.browseId == LOCAL_LIKED_SONGS_BROWSE_ID }
+                if (openLikedIds.isEmpty()) return@collect
+                _detailStates.update { map ->
+                    var next = map
+                    openLikedIds.forEach { detailRoute ->
+                        val title = (next[detailRoute.entryId] as? UiState.Success)?.data?.title
+                            ?: getString(R.string.library_liked_songs)
+                        next = next + (detailRoute.entryId to UiState.Success(buildLikedSongsPage(title, songs)))
+                    }
+                    next
+                }
+            }
+        }
+    }
+
+    private fun buildLikedSongsPage(title: String, songs: List<Song>): DetailPage = DetailPage(
+        browseId = LOCAL_LIKED_SONGS_BROWSE_ID,
+        type = BrowseType.PLAYLIST,
+        title = title,
+        subtitle = null,
+        thumbnailUrl = songs.firstOrNull()?.thumbnailUrl,
+        tracks = songs,
+    )
+
+    fun ensureRemoteLibraryLoaded() {
+        if (remoteLibraryLoaded || !isSignedIn()) return
+        refreshLibrary()
+    }
+
+    fun onSignedOut() {
+        remoteLibraryLoaded = false
+        _remoteLibrary.value = emptyList()
+        scope.launch { library.clearRemoteYtmPlaylists() }
+    }
+
+    fun syncSignedInLibrary() {
+        if (!isSignedIn()) return
+        scope.launch {
+            library.syncFromYouTubeMusic()
+            library.loadRemoteLibrary().onSuccess { shelves ->
+                remoteLibraryLoaded = true
+                _remoteLibrary.value = shelves
+            }
+        }
+    }
+
+    fun refreshLibrary() {
+        scope.launch {
+            _libraryRefreshing.value = true
+            if (isSignedIn()) {
+                library.syncFromYouTubeMusic()
+                library.loadRemoteLibrary().onSuccess {
+                    remoteLibraryLoaded = true
+                    _remoteLibrary.value = it
+                }
+            }
+            _libraryRefreshing.value = false
+        }
+    }
+
+    fun openDetail(browseId: String, params: String? = null) {
+        val top = navigator.currentRoute()
+        if (top is AppRoute.Detail && top.browseId == browseId && top.params == params && !top.isLocalPlaylist) {
+            return
+        }
+        detailLoadMoreJob?.cancel()
+        _detailLoadingMore.value = false
+        val id = detailEntrySeq.incrementAndGet()
+        _detailStates.update { it + (id to UiState.Loading) }
+        navigator.push(AppRoute.Detail(entryId = id, browseId = browseId, params = params, isLocalPlaylist = false))
+        fetchDetailForEntry(id, browseId, params, isLocal = false, forceRefresh = false)
+    }
+
+    fun openLocalPlaylist(playlist: UserPlaylist) {
+        if (playlist.isRemoteYtm && !playlist.playlistId.startsWith("local_")) {
+            val browseId = if (playlist.playlistId.startsWith("VL")) playlist.playlistId else "VL${playlist.playlistId}"
+            openDetail(browseId)
+            return
+        }
+        val top = navigator.currentRoute()
+        if (top is AppRoute.Detail && top.browseId == playlist.playlistId && top.isLocalPlaylist) {
+            return
+        }
+        detailLoadMoreJob?.cancel()
+        _detailLoadingMore.value = false
+        val id = detailEntrySeq.incrementAndGet()
+        _detailStates.update { it + (id to UiState.Loading) }
+        navigator.push(AppRoute.Detail(entryId = id, browseId = playlist.playlistId, isLocalPlaylist = true))
+        fetchDetailForEntry(id, playlist.playlistId, null, isLocal = true, forceRefresh = true)
+    }
+
+    fun openLikedSongs(title: String = getString(R.string.library_liked_songs)) {
+        val top = navigator.currentRoute()
+        if (top is AppRoute.Detail && top.browseId == LOCAL_LIKED_SONGS_BROWSE_ID) return
+        detailLoadMoreJob?.cancel()
+        _detailLoadingMore.value = false
+        val id = detailEntrySeq.incrementAndGet()
+        _detailStates.update { it + (id to UiState.Success(buildLikedSongsPage(title, likedSongs.value))) }
+        navigator.push(AppRoute.Detail(entryId = id, browseId = LOCAL_LIKED_SONGS_BROWSE_ID, isLocalPlaylist = true))
+    }
+
+    fun retryTopDetail() {
+        detailLoadMoreJob?.cancel()
+        _detailLoadingMore.value = false
+        failedDetailContinuations.clear()
+        val top = navigator.currentRoute() as? AppRoute.Detail ?: return
+        _detailStates.update { it + (top.entryId to UiState.Loading) }
+        fetchDetailForEntry(top.entryId, top.browseId, top.params, top.isLocalPlaylist, forceRefresh = true)
+    }
+
+    fun loadMoreDetail() {
+        if (_detailLoadingMore.value) return
+        val top = navigator.currentRoute() as? AppRoute.Detail ?: return
+        if (top.isLocalPlaylist) return
+        val currentPage = (_detailStates.value[top.entryId] as? UiState.Success)?.data ?: return
+        val token = currentPage.continuation?.takeIf { it.isNotBlank() && it !in failedDetailContinuations } ?: return
+
+        _detailLoadingMore.value = true
+        val fallbackAlbum = if (currentPage.type == BrowseType.ALBUM && currentPage.title.isNotBlank()) {
+            AlbumRef(currentPage.title, currentPage.browseId)
+        } else null
+        detailLoadMoreJob?.cancel()
+        detailLoadMoreJob = scope.launch {
+            try {
+                library.loadDetailContinuation(
+                    browseId = top.browseId,
+                    continuation = token,
+                    fallbackCover = currentPage.thumbnailUrl,
+                    fallbackAlbum = fallbackAlbum,
+                    fallbackArtist = currentPage.artist,
+                )
+                    .onSuccess { (moreTracks, nextToken) ->
+                        _detailStates.update { map ->
+                            val latest = (map[top.entryId] as? UiState.Success)?.data ?: return@update map
+                            val seenIds = latest.tracks.map { it.videoId }.toHashSet()
+                            val fresh = moreTracks.filter { seenIds.add(it.videoId) }
+                            val effectiveNext = nextToken?.takeIf {
+                                it.isNotBlank() && it != token && fresh.isNotEmpty()
+                            }
+                            map + (
+                                top.entryId to UiState.Success(
+                                    latest.copy(tracks = latest.tracks + fresh, continuation = effectiveNext),
+                                )
+                                )
+                        }
+                    }
+                    .onFailure {
+                        failedDetailContinuations += token
+                        _detailStates.update { map ->
+                            val latest = (map[top.entryId] as? UiState.Success)?.data ?: return@update map
+                            map + (top.entryId to UiState.Success(latest.copy(continuation = null)))
+                        }
+                    }
+            } finally {
+                _detailLoadingMore.value = false
+            }
+        }
+    }
+
+    private fun fetchDetailForEntry(
+        entryId: Long,
+        browseId: String,
+        params: String?,
+        isLocal: Boolean,
+        forceRefresh: Boolean,
+    ) {
+        scope.launch {
+            val result = if (browseId == LOCAL_LIKED_SONGS_BROWSE_ID) {
+                Result.success(buildLikedSongsPage(getString(R.string.library_liked_songs), likedSongs.value))
+            } else if (isLocal) {
+                val page = library.loadLocalPlaylistDetail(browseId)
+                if (page != null) Result.success(page) else Result.failure(IllegalStateException("Playlist not found"))
+            } else {
+                library.loadDetail(browseId, params, forceRefresh)
+            }
+            _detailStates.update { map ->
+                if (entryId !in map) return@update map
+                val nextState = result.fold(
+                    onSuccess = { UiState.Success(it) },
+                    onFailure = { UiState.Error(formatError(it), it) },
+                )
+                map + (entryId to nextState)
+            }
+        }
+    }
+
+    fun handleShelfItemClick(
+        item: ShelfItem,
+        contextTracks: List<Song> = emptyList(),
+        sourceLabel: String? = null,
+        sourceBrowseId: String? = null,
+    ) {
+        when (item) {
+            is ShelfItem.Track -> {
+                val effectiveLabel = sourceLabel ?: item.song.album?.name
+                val effectiveBrowseId = sourceBrowseId ?: item.song.album?.browseId
+                if (contextTracks.isNotEmpty()) {
+                    val idx = contextTracks.indexOfFirst { it.videoId == item.song.videoId }.coerceAtLeast(0)
+                    player.playQueue(contextTracks, idx, false, effectiveLabel, effectiveBrowseId)
+                } else {
+                    player.playSong(item.song, effectiveLabel, effectiveBrowseId)
+                }
+            }
+            is ShelfItem.Album -> openDetail(item.browseId)
+            is ShelfItem.Artist -> openDetail(item.browseId)
+            is ShelfItem.Playlist -> openDetail(item.browseId, item.params)
+        }
+    }
+
+    fun playTracks(
+        tracks: List<Song>,
+        startIndex: Int,
+        shuffled: Boolean,
+        sourceLabel: String? = null,
+        sourceBrowseId: String? = null,
+    ) {
+        if (tracks.isEmpty()) return
+        player.playQueue(tracks, startIndex, shuffled, sourceLabel, sourceBrowseId)
+    }
+
+    fun toggleLike(song: Song) { scope.launch { library.toggleLike(song) } }
+    fun toggleDislike(song: Song) { scope.launch { library.toggleDislike(song) } }
+
+    fun startRadio(song: Song) {
+        scope.launch {
+            val related = library.upNext(song.videoId, "RDAMVM${song.videoId}")
+                .filterNot { it.videoId == song.videoId }
+            player.playQueue(listOf(song) + related, 0, false, "${song.title} Radio")
+        }
+    }
+
+    fun createPlaylist(title: String) { scope.launch { library.createPlaylist(title) } }
+
+    fun renamePlaylist(playlistId: String, newTitle: String) {
+        scope.launch {
+            val clean = newTitle.trim()
+            if (clean.isEmpty()) return@launch
+            library.renamePlaylist(playlistId, clean)
+            library.invalidateDetail(playlistId)
+            val cleanId = playlistId.removePrefix("VL")
+            val matchingIds = navigator.entries.map { it.route }
+                .filterIsInstance<AppRoute.Detail>()
+                .filter { it.browseId.removePrefix("VL") == cleanId }
+                .map { it.entryId }
+            if (matchingIds.isNotEmpty()) {
+                _detailStates.update { map ->
+                    var next = map
+                    matchingIds.forEach { id ->
+                        val page = (next[id] as? UiState.Success)?.data
+                        if (page != null) next = next + (id to UiState.Success(page.copy(title = clean)))
+                    }
+                    next
+                }
+            }
+            if (isSignedIn()) {
+                library.loadRemoteLibrary().onSuccess { _remoteLibrary.value = it }
+            }
+        }
+    }
+
+    fun deletePlaylist(
+        playlistId: String,
+        onDeleted: ((DeletedLocalPlaylistSnapshot?) -> Unit)? = null,
+    ) {
+        scope.launch {
+            val snapshot = if (playlistId.startsWith("local_")) {
+                library.loadLocalPlaylistDetail(playlistId)?.let {
+                    DeletedLocalPlaylistSnapshot(title = it.title, tracks = it.tracks)
+                }
+            } else null
+            library.deletePlaylist(playlistId)
+            library.invalidateDetail(playlistId)
+            val cleanId = playlistId.removePrefix("VL")
+            navigator.removeDetailsMatching { it.browseId.removePrefix("VL") == cleanId }
+            if (isSignedIn()) {
+                library.loadRemoteLibrary().onSuccess { _remoteLibrary.value = it }
+            }
+            onDeleted?.invoke(snapshot)
+        }
+    }
+
+    fun restoreDeletedPlaylist(snapshot: DeletedLocalPlaylistSnapshot) {
+        scope.launch {
+            val created = library.createPlaylist(snapshot.title)
+            snapshot.tracks.forEach { song -> library.addSongToPlaylist(created.playlistId, song) }
+            library.invalidateDetail(created.playlistId)
+        }
+    }
+
+    fun togglePlaylistPin(playlistId: String) { scope.launch { library.togglePlaylistPin(playlistId) } }
+
+    fun toggleArtistSubscribed(browseId: String, name: String, thumbnailUrl: String?) {
+        scope.launch { library.toggleArtistSubscribed(browseId, name, thumbnailUrl) }
+    }
+
+    fun toggleSaveCollection(
+        browseId: String,
+        type: BrowseType,
+        title: String,
+        subtitle: String?,
+        thumbnailUrl: String?,
+    ) {
+        scope.launch { library.toggleSaveCollection(browseId, type, title, subtitle, thumbnailUrl) }
+    }
+
+    private suspend fun resolveTracksForTarget(target: BrowseActionTarget): List<Song> {
+        val localPlaylist = target.userPlaylist
+        if (localPlaylist != null && (!localPlaylist.isRemoteYtm || localPlaylist.playlistId.startsWith("local_"))) {
+            return library.loadLocalPlaylistDetail(localPlaylist.playlistId)?.tracks.orEmpty()
+        }
+        val browseId = if (localPlaylist != null && !localPlaylist.playlistId.startsWith("VL")) {
+            "VL${localPlaylist.playlistId}"
+        } else target.browseId
+        return library.loadDetail(browseId, target.params).getOrNull()?.tracks.orEmpty()
+    }
+
+    fun playBrowseTarget(target: BrowseActionTarget, shuffled: Boolean, onResult: ((Boolean) -> Unit)? = null) {
+        scope.launch {
+            val tracks = resolveTracksForTarget(target)
+            if (tracks.isNotEmpty()) {
+                player.playQueue(tracks, 0, shuffled, target.title, target.browseId)
+            }
+            onResult?.invoke(tracks.isNotEmpty())
+        }
+    }
+
+    fun queueBrowseTarget(target: BrowseActionTarget, playNext: Boolean, onResult: ((Boolean) -> Unit)? = null) {
+        scope.launch {
+            val tracks = resolveTracksForTarget(target)
+            if (tracks.isEmpty()) {
+                onResult?.invoke(false)
+                return@launch
+            }
+            if (playNext) player.playNextAll(tracks) else player.addAllToQueue(tracks)
+            onResult?.invoke(true)
+        }
+    }
+
+    fun downloadBrowseTarget(target: BrowseActionTarget, onResult: ((Boolean) -> Unit)? = null) {
+        scope.launch {
+            val tracks = resolveTracksForTarget(target)
+            if (tracks.isNotEmpty()) library.downloadSongs(tracks, target.browseId, target.title)
+            onResult?.invoke(tracks.isNotEmpty())
+        }
+    }
+
+    fun addSongToPlaylist(playlistId: String, song: Song) {
+        scope.launch {
+            library.addSongToPlaylist(playlistId, song)
+            library.invalidateDetail(playlistId)
+            refreshOpenLocalPlaylist(playlistId)
+        }
+    }
+
+    fun createPlaylistAndAddSong(title: String, song: Song) {
+        scope.launch {
+            val created = library.createPlaylist(title)
+            library.addSongToPlaylist(created.playlistId, song)
+            library.invalidateDetail(created.playlistId)
+            refreshOpenLocalPlaylist(created.playlistId)
+        }
+    }
+
+    private suspend fun refreshOpenLocalPlaylist(playlistId: String) {
+        val matchingIds = navigator.entries.map { it.route }
+            .filterIsInstance<AppRoute.Detail>()
+            .filter { it.isLocalPlaylist && it.browseId == playlistId }
+            .map { it.entryId }
+        if (matchingIds.isEmpty()) return
+        val refreshed = library.loadLocalPlaylistDetail(playlistId) ?: return
+        _detailStates.update { map ->
+            var next = map
+            matchingIds.forEach { id -> next = next + (id to UiState.Success(refreshed)) }
+            next
+        }
+    }
+
+    fun toggleDownload(song: Song) {
+        if (song.videoId in downloadedIds.value) {
+            library.removeDownload(song.videoId)
+        } else {
+            library.downloadSong(song)
+        }
+    }
+
+    fun downloadAll(songs: List<Song>, collectionId: String? = null, collectionTitle: String? = null) =
+        library.downloadSongs(songs, collectionId, collectionTitle)
+
+    fun retryDownload(song: Song) = library.retryDownload(song)
+    fun cancelDownload(videoId: String) = library.cancelDownload(videoId)
+    fun removeDownload(videoId: String) = library.removeDownload(videoId)
+
+    fun clearHistory() {
+        scope.launch {
+            library.clearActiveHistorySessions()
+            library.clearHistory()
+        }
+    }
+
+    fun selectReplayPeriod(period: ReplayPeriod) { _replayPeriod.value = period }
+
+    fun prepareReplayLaunch(section: ReplayPassSection) {
+        _replayPeriod.value = ReplayPeriod.ALL_TIME
+        _replayLandingSection.value = section
+    }
+}
