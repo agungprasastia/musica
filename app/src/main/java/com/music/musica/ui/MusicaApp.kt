@@ -75,6 +75,7 @@ import com.music.musica.core.model.TopPickKind
 import com.music.musica.core.model.UiState
 import com.music.musica.core.settings.UserSettings
 import com.music.musica.playback.EqualizerPreset
+import com.music.musica.playback.PlayerDeepLink
 import com.music.musica.playback.rememberAudioOutputPicker
 import com.music.musica.playback.rememberAudioOutputSnapshot
 import com.music.musica.ui.components.BrowseActionTarget
@@ -108,6 +109,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val IOS_ROUTE_EASING = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
@@ -186,6 +188,21 @@ internal fun MusicaAppRoot(
     // Asked only when initiating or retrying an offline download (never on launch or playback),
     // matching BitChord's just-in-time permission flow.
     val requestDownloadNotifications: () -> Unit = onRequestNotificationPermission
+
+    val openPlayerRequested by PlayerDeepLink.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(openPlayerRequested, playerState.currentSong, settings.onboardingCompleted) {
+        if (!openPlayerRequested || !settings.onboardingCompleted) return@LaunchedEffect
+        if (playerState.currentSong != null) {
+            PlayerDeepLink.handled()
+            if (!playerSheetMotion.isVisible) {
+                playerSheetMotion.open()
+            }
+        } else {
+            // Allow cold-start MediaSession restoration a short window before dropping the request.
+            delay(1_500L)
+            PlayerDeepLink.handled()
+        }
+    }
 
     LaunchedEffect(playerState.currentSong) {
         if (playerState.currentSong == null) {

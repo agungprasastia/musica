@@ -270,6 +270,10 @@
     <string name="downloads_status_failed_interrupted">Failed — Download interrupted</string>
     <string name="downloads_status_failed_detail">Failed — %1$s</string>
     <string name="downloads_notification_channel">Offline Downloads</string>
+    <string name="playback_notification_channel">Now Playing</string>
+    <string name="notification_action_favorite">Favorite</string>
+    <string name="notification_action_shuffle_on">Shuffle on</string>
+    <string name="notification_action_shuffle_off">Shuffle off</string>
     <string name="downloads_notification_progress">Downloading %1$d of %2$d — %3$d%%</string>
     <string name="downloads_notification_waiting_wifi">Paused — waiting for Wi-Fi</string>
 

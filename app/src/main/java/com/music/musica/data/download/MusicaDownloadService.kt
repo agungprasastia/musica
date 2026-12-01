@@ -78,9 +78,10 @@ class MusicaDownloadService : DownloadService(
             getString(R.string.downloads_notification_progress, currentIndex, batchTotal, overallPercent)
         }
 
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
+        val launchIntent = Intent(this, MainActivity::class.java)
+            .setAction(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val contentIntent = PendingIntent.getActivity(
             this,
             0,
@@ -89,7 +90,7 @@ class MusicaDownloadService : DownloadService(
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_notification_musica)
             .setContentTitle(getString(R.string.downloads_title))
             .setContentText(contentText)
             .setContentIntent(contentIntent)

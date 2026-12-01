@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Monochrome Kinetic Wave mark for media/download notifications, status bar,
+  ColorOS Live Alerts, Xiaomi HyperIsland, and Samsung Now Bar.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="56"
+    android:viewportHeight="56">
+    <group
+        android:translateX="-26.15"
+        android:translateY="-24.05">
+        <path
+            android:pathData="M36.5,68.9 L43.8,48.9 M49.8,70.9 L61.4,39.1 M64.5,68.9 L71.8,48.9"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="6.6" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M48.1,33.2 a3.8,3.8 0 1,0 0,7.6 a3.8,3.8 0 1,0 0,-7.6 Z" />
+    </group>
+</vector>

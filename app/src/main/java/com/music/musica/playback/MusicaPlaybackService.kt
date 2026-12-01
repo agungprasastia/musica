@@ -37,6 +37,9 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -45,6 +48,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.music.musica.MainActivity
 import com.music.musica.MusicaApplication
+import com.music.musica.R
 import com.music.musica.core.model.NerdStats
 import com.music.musica.core.model.PlaybackSourceMode
 import com.music.musica.core.model.RepeatMode
@@ -142,6 +146,9 @@ class MusicaPlaybackService : MediaSessionService() {
     @Volatile
     private var lastResolveFailedAtMs: Long = 0L
 
+    private var cachedLikedIds: Set<String> = emptySet()
+    private var lastNotificationLayoutKey: Triple<Boolean, Boolean, Boolean>? = null
+
     private val container by lazy { (application as MusicaApplication).container }
 
     private val mediaAudioAttributes = AudioAttributes.Builder()
@@ -154,14 +161,26 @@ class MusicaPlaybackService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
-            val base = super.onConnect(session, controller)
-            val customCommands = base.availableSessionCommands.buildUpon().apply {
-                MusicaSessionCommands.ALL_COMMANDS.forEach { add(it) }
-            }.build()
-            return MediaSession.ConnectionResult.accept(
-                customCommands,
-                base.availablePlayerCommands,
-            )
+            // Do NOT call super.onConnect() in Media3 1.11+: its deprecated sentinel returns
+            // Player.Commands.EMPTY, stripping Play/Pause/Skip/Seek and preventing Media3's
+            // MediaNotificationController from posting a foreground media notification.
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                .buildUpon()
+                .apply { MusicaSessionCommands.ALL_COMMANDS.forEach { add(it) } }
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder()
+                .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
+                .setAvailableSessionCommands(sessionCommands)
+                .build()
+        }
+
+        override fun onPostConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ) {
+            if (session.isMediaNotificationController(controller)) {
+                refreshNotificationCustomLayout(force = true)
+            }
         }
 
         override fun onCustomCommand(
@@ -177,6 +196,14 @@ class MusicaPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this)
+                .setChannelId(PLAYBACK_NOTIFICATION_CHANNEL_ID)
+                .setChannelName(R.string.playback_notification_channel)
+                .build()
+                .apply { setSmallIcon(R.drawable.ic_notification_musica) },
+        )
+
         val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         sharedAudioSessionId = am?.generateAudioSessionId()
             ?.takeIf { it != AudioManager.ERROR && it > 0 }
@@ -210,24 +237,17 @@ class MusicaPlaybackService : MediaSessionService() {
             runCatching { am.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper())) }
         }
 
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
-        val sessionActivity = PendingIntent.getActivity(
-            this,
-            0,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
         mediaSession = MediaSession.Builder(this, createSessionForwardingPlayer(activePlayer))
             .setCallback(sessionCallback)
-            .setSessionActivity(sessionActivity)
+            .setSessionActivity(createSessionActivity())
+            .setSessionExtras(transportSlotReservations())
             .build()
+        refreshNotificationCustomLayout(force = true)
 
         instance = this
         hydrateFromRestoredSnapshotIfNeeded()
         observeSettings()
+        observeLikedSongs()
         startPositionTicker()
     }
 
@@ -381,6 +401,7 @@ class MusicaPlaybackService : MediaSessionService() {
             }
 
             MusicaSessionCommands.CMD_TOGGLE_SHUFFLE -> toggleShuffle()
+            MusicaSessionCommands.CMD_TOGGLE_FAVORITE -> toggleCurrentSongFavorite()
             MusicaSessionCommands.CMD_CYCLE_REPEAT -> cycleRepeatMode()
             MusicaSessionCommands.CMD_SET_SPEED -> {
                 setPlaybackSpeed(args.getFloat(MusicaSessionCommands.ARG_SPEED, 1.0f))
@@ -2018,6 +2039,69 @@ class MusicaPlaybackService : MediaSessionService() {
             )
         }
         tickerWakeSignal.value++
+        refreshNotificationCustomLayout()
+    }
+
+    private fun transportSlotReservations(): Bundle = Bundle().apply {
+        putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_PREV, true)
+        putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_NEXT, true)
+    }
+
+    private fun createSessionActivity(): PendingIntent {
+        // ACTION_MAIN + CATEGORY_LAUNCHER + NEW_TASK ensures OEM media chips (Samsung One UI Now Bar,
+        // ColorOS Live Alerts, Xiaomi HyperIsland) always recognize and resume the app's singleTask,
+        // while EXTRA_OPEN_PLAYER opens the full Now Playing sheet cleanly.
+        val launchIntent = Intent(this, MainActivity::class.java)
+            .setAction(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(PlayerDeepLink.EXTRA_OPEN_PLAYER, true)
+        return PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun observeLikedSongs() {
+        serviceScope.launch {
+            container.libraryRepository.likedIds.collect { ids ->
+                cachedLikedIds = ids
+                refreshNotificationCustomLayout()
+            }
+        }
+    }
+
+    private fun toggleCurrentSongFavorite() {
+        val song = queueManager.currentSong ?: return
+        serviceScope.launch {
+            runCatching { container.libraryRepository.toggleLike(song) }
+                .onFailure { Log.w(TAG, "Notification favorite toggle failed: ${it.message}") }
+        }
+    }
+
+    private fun refreshNotificationCustomLayout(force: Boolean = false) {
+        val session = mediaSession ?: return
+        val currentSong = queueManager.currentSong
+        val hasCurrentSong = currentSong != null
+        val liked = currentSong != null && currentSong.videoId in cachedLikedIds
+        val shuffleEnabled = queueManager.shuffleEnabled
+        val key = Triple(hasCurrentSong, liked, shuffleEnabled)
+        if (!force && key == lastNotificationLayoutKey) return
+        lastNotificationLayoutKey = key
+
+        val buttons = buildMediaNotificationButtons(
+            hasCurrentSong = hasCurrentSong,
+            liked = liked,
+            shuffleEnabled = shuffleEnabled,
+            favoriteLabel = getString(R.string.notification_action_favorite),
+            shuffleOnLabel = getString(R.string.notification_action_shuffle_on),
+            shuffleOffLabel = getString(R.string.notification_action_shuffle_off),
+        )
+        session.setCustomLayout(buttons)
+        // Per-controller update republishes platform MediaSession state immediately for OEM islands/Now Bar.
+        session.getMediaNotificationControllerInfo()?.let { session.setCustomLayout(it, buttons) }
     }
 
     private fun Song.toMediaItem(): MediaItem = MediaItem.Builder()
@@ -2036,6 +2120,7 @@ class MusicaPlaybackService : MediaSessionService() {
 
     companion object {
         private const val TAG = "MusicaPlayback"
+        private const val PLAYBACK_NOTIFICATION_CHANNEL_ID = "musica_playback_channel"
         private const val MAX_RETRIES_PER_TRACK = 1
         private const val MAX_CONSECUTIVE_AUTO_SKIPS = 3
         private const val SLEEP_FADE_DURATION_MS = 3_000L
@@ -2097,6 +2182,62 @@ class MusicaPlaybackService : MediaSessionService() {
 
         internal fun updateSleepTimerState(remainingMs: Long?, afterTrack: Boolean) {
             _uiState.update { it.copy(sleepTimerRemainingMs = remainingMs, sleepAfterTrack = afterTrack) }
+        }
+
+        internal data class NotificationButtonSpec(
+            val media3Icon: Int,
+            val customIconResId: Int,
+            val action: String,
+            val displayName: String,
+        )
+
+        internal fun mediaNotificationButtonSpecs(
+            hasCurrentSong: Boolean,
+            liked: Boolean,
+            shuffleEnabled: Boolean,
+            favoriteLabel: String,
+            shuffleOnLabel: String,
+            shuffleOffLabel: String,
+        ): List<NotificationButtonSpec> {
+            val favorite = if (!hasCurrentSong) {
+                null
+            } else {
+                NotificationButtonSpec(
+                    media3Icon = if (liked) CommandButton.ICON_STAR_FILLED else CommandButton.ICON_STAR_UNFILLED,
+                    customIconResId = if (liked) R.drawable.ic_notification_star_filled else R.drawable.ic_notification_star,
+                    action = MusicaSessionCommands.CMD_TOGGLE_FAVORITE,
+                    displayName = favoriteLabel,
+                )
+            }
+            val shuffle = NotificationButtonSpec(
+                media3Icon = if (shuffleEnabled) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF,
+                customIconResId = if (shuffleEnabled) R.drawable.ic_notification_shuffle else R.drawable.ic_notification_shuffle_off,
+                action = MusicaSessionCommands.CMD_TOGGLE_SHUFFLE,
+                displayName = if (shuffleEnabled) shuffleOffLabel else shuffleOnLabel,
+            )
+            return listOfNotNull(favorite, shuffle)
+        }
+
+        internal fun buildMediaNotificationButtons(
+            hasCurrentSong: Boolean,
+            liked: Boolean,
+            shuffleEnabled: Boolean,
+            favoriteLabel: String,
+            shuffleOnLabel: String,
+            shuffleOffLabel: String,
+        ): List<CommandButton> = mediaNotificationButtonSpecs(
+            hasCurrentSong = hasCurrentSong,
+            liked = liked,
+            shuffleEnabled = shuffleEnabled,
+            favoriteLabel = favoriteLabel,
+            shuffleOnLabel = shuffleOnLabel,
+            shuffleOffLabel = shuffleOffLabel,
+        ).map { spec ->
+            CommandButton.Builder(spec.media3Icon)
+                .setCustomIconResId(spec.customIconResId)
+                .setSessionCommand(SessionCommand(spec.action, Bundle.EMPTY))
+                .setDisplayName(spec.displayName)
+                .build()
         }
     }
 }

@@ -29,6 +29,7 @@ internal object MusicaSessionCommands {
     const val CMD_SKIP_PREVIOUS = "com.music.musica.cmd.SKIP_PREVIOUS"
     const val CMD_SEEK_TO = "com.music.musica.cmd.SEEK_TO"
     const val CMD_TOGGLE_SHUFFLE = "com.music.musica.cmd.TOGGLE_SHUFFLE"
+    const val CMD_TOGGLE_FAVORITE = "com.music.musica.cmd.TOGGLE_FAVORITE"
     const val CMD_CYCLE_REPEAT = "com.music.musica.cmd.CYCLE_REPEAT"
     const val CMD_SET_SPEED = "com.music.musica.cmd.SET_SPEED"
     const val CMD_SET_SKIP_SILENCE = "com.music.musica.cmd.SET_SKIP_SILENCE"
@@ -49,7 +50,7 @@ internal object MusicaSessionCommands {
     const val ARG_AFTER_TRACK = "after_track"
     const val ARG_DEVICE_ID = "device_id"
 
-    val ALL_COMMANDS: List<SessionCommand> = listOf(
+    val ALL_COMMAND_ACTIONS: List<String> = listOf(
         CMD_PLAY_QUEUE,
         CMD_SELECT_INDEX,
         CMD_PLAY_NEXT,
@@ -64,6 +65,7 @@ internal object MusicaSessionCommands {
         CMD_SKIP_PREVIOUS,
         CMD_SEEK_TO,
         CMD_TOGGLE_SHUFFLE,
+        CMD_TOGGLE_FAVORITE,
         CMD_CYCLE_REPEAT,
         CMD_SET_SPEED,
         CMD_SET_SKIP_SILENCE,
@@ -71,7 +73,11 @@ internal object MusicaSessionCommands {
         CMD_CLEAR_ERROR,
         CMD_UPDATE_SLEEP_UI,
         CMD_SET_PREFERRED_AUDIO_DEVICE,
-    ).map { SessionCommand(it, Bundle.EMPTY) }
+    )
+
+    val ALL_COMMANDS: List<SessionCommand> by lazy {
+        ALL_COMMAND_ACTIONS.map { SessionCommand(it, Bundle.EMPTY) }
+    }
 
     data class QueuePayload(
         val songs: List<Song>,
