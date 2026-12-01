@@ -154,12 +154,12 @@ fun ExplicitBadge(
 ) {
     Box(
         modifier = modifier
-            .size(14.dp)
+            .size(16.dp)
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawRoundRect(
                     color = tint,
-                    cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
+                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
                 )
                 drawContent()
             },
@@ -168,9 +168,9 @@ fun ExplicitBadge(
         Text(
             text = "E",
             style = TextStyle(
-                fontSize = 9.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Black,
-                lineHeight = 9.sp,
+                lineHeight = 10.sp,
             ),
             color = Color.Black,
             modifier = Modifier.graphicsLayer {

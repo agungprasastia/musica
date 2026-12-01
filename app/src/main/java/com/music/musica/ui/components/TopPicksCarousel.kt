@@ -71,6 +71,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -138,7 +140,9 @@ fun TopPicksCarousel(
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            modifier = Modifier
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                .semantics { heading() },
         )
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val cardWidth = minOf(maxWidth * TOP_PICK_FRACTION, TOP_PICK_MAX_WIDTH)
@@ -423,7 +427,15 @@ private fun TopPickCardCaption(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 15.dp),
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.26f to Color.Black.copy(alpha = 0.68f),
+                    0.66f to Color.Black.copy(alpha = 0.90f),
+                    1f to Color.Black.copy(alpha = 0.96f),
+                ),
+            )
+            .padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 15.dp),
     ) {
         Text(
             text = caption.eyebrow,

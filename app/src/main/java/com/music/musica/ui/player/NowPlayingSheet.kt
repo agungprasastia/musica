@@ -1367,18 +1367,26 @@ private fun CurrentLyricStrip(
         }
     }
 
+    val hasVisibleStrip = stripState !is LyricStripUi.Hidden
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = LYRIC_STRIP_HEIGHT)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .then(
+                if (hasVisibleStrip) {
+                    Modifier.background(Color.Black.copy(alpha = 0.34f))
+                } else {
+                    Modifier
+                },
+            )
             .clickable(
-                enabled = stripState !is LyricStripUi.Hidden && stripState !is LyricStripUi.Unavailable,
+                enabled = hasVisibleStrip && stripState !is LyricStripUi.Unavailable,
                 role = Role.Button,
                 onClick = onOpenLyrics,
             )
-            .padding(bottom = 2.dp),
-        contentAlignment = Alignment.BottomStart,
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
         AnimatedContent(
             targetState = stripState,
@@ -1401,7 +1409,7 @@ private fun CurrentLyricStrip(
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Medium,
                     ),
-                    color = Color.White.copy(alpha = 0.62f),
+                    color = Color.White.copy(alpha = 0.84f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1412,7 +1420,7 @@ private fun CurrentLyricStrip(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                     ),
-                    color = Color.White.copy(alpha = 0.56f),
+                    color = Color.White.copy(alpha = 0.80f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1442,7 +1450,7 @@ private fun CurrentLyricStrip(
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Start,
                     baseColor = Color.White,
-                    unsungAlpha = 0.55f,
+                    unsungAlpha = 0.78f,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     enableWordLift = false,

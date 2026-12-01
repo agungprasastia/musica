@@ -169,8 +169,8 @@ private val GAP_DOT_SIZE = 13.dp
 private val GAP_DOT_GAP = 5.dp
 private const val GAP_REST_SCALE = 0.76f
 
-private val LINE_FALLOFF_ALPHA = floatArrayOf(1.0f, 0.74f, 0.60f, 0.48f, 0.40f, 0.34f)
-private val LINE_FALLOFF_BLUR = arrayOf(0.dp, 1.dp, 1.dp, 1.7.dp, 2.4.dp)
+private val LINE_FALLOFF_ALPHA = floatArrayOf(1.0f, 0.78f, 0.66f, 0.56f, 0.50f, 0.46f)
+private val LINE_FALLOFF_BLUR = arrayOf(0.dp, 0.75.dp, 1.dp, 1.3.dp, 1.6.dp)
 
 private class HandoverRun(
     var focusIndex: Int = -1,
@@ -603,44 +603,6 @@ fun SyncedLyricsPanel(
                                     }
                                 }
 
-                                // Floating bottom Romanize (start) & Translate (end) toggles
-                                androidx.compose.animation.AnimatedVisibility(
-                                    visible = showInlineControls && !picking,
-                                    enter = fadeIn(tween(200)),
-                                    exit = fadeOut(tween(180)),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 24.dp, vertical = 14.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        LyricsCircleToggleButton(
-                                            icon = Icons.Rounded.Language,
-                                            contentDescription = stringResource(R.string.lyrics_romanize),
-                                            active = displayMode == LyricsDisplayMode.ROMANIZED,
-                                            loading = translationLoading && displayMode == LyricsDisplayMode.ROMANIZED,
-                                            onClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onToggleRomanize()
-                                            },
-                                        )
-                                        LyricsCircleToggleButton(
-                                            icon = Icons.Rounded.Translate,
-                                            contentDescription = stringResource(R.string.lyrics_translate),
-                                            active = displayMode == LyricsDisplayMode.TRANSLATED,
-                                            loading = translationLoading && displayMode == LyricsDisplayMode.TRANSLATED,
-                                            onClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onToggleTranslate()
-                                            },
-                                        )
-                                    }
-                                }
-
                                 // Floating LyricsPickBar (Cancel / Share) during multi-line picking
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = picking,
@@ -663,6 +625,44 @@ fun SyncedLyricsPanel(
                                                 sharePickedLines = picked
                                                 setPicking(false)
                                             }
+                                        },
+                                    )
+                                }
+                            }
+
+                            // Dedicated non-overlapping footer bar for Romanize & Translate toggles
+                            // so controls never cover lyric lines.
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showInlineControls && !picking,
+                                enter = fadeIn(tween(200)),
+                                exit = fadeOut(tween(180)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    LyricsCircleToggleButton(
+                                        icon = Icons.Rounded.Language,
+                                        contentDescription = stringResource(R.string.lyrics_romanize),
+                                        active = displayMode == LyricsDisplayMode.ROMANIZED,
+                                        loading = translationLoading && displayMode == LyricsDisplayMode.ROMANIZED,
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onToggleRomanize()
+                                        },
+                                    )
+                                    LyricsCircleToggleButton(
+                                        icon = Icons.Rounded.Translate,
+                                        contentDescription = stringResource(R.string.lyrics_translate),
+                                        active = displayMode == LyricsDisplayMode.TRANSLATED,
+                                        loading = translationLoading && displayMode == LyricsDisplayMode.TRANSLATED,
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onToggleTranslate()
                                         },
                                     )
                                 }
@@ -1596,9 +1596,13 @@ private fun LyricsCircleToggleButton(
 ) {
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(48.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(
+                role = androidx.compose.ui.semantics.Role.Switch,
+                onClickLabel = contentDescription,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(

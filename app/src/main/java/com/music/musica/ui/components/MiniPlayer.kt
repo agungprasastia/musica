@@ -106,7 +106,7 @@ fun MiniPlayer(
         frostedGlassEnabled -> glassContentColor()
         else -> MaterialTheme.colorScheme.onSurface
     }
-    val secondaryColor = contentColor.copy(alpha = 0.68f)
+    val secondaryColor = contentColor.copy(alpha = 0.80f)
     val barMinHeight = 50.dp
     val artSize = 32.dp
     val glyphSlot = 48.dp

@@ -146,7 +146,7 @@ fun FloatingGlassNavBar(
     }
     val activeTint = contentBase
     val inactiveTint = if (onDarkBackdrop || frostedGlassEnabled) {
-        contentBase.copy(alpha = 0.62f)
+        contentBase.copy(alpha = 0.78f)
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -320,9 +320,9 @@ fun FloatingGlassNavBar(
                     safeSelectedIndex
                 }
                 val labelStyle = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.sp,
-                    lineHeight = 12.sp,
-                    letterSpacing = 0.4.sp,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    letterSpacing = 0.3.sp,
                     fontWeight = FontWeight.Medium,
                 )
                 tabs.forEachIndexed { index, tab ->
@@ -421,7 +421,7 @@ fun FloatingGlassNavRail(
     }
     val activeTint = contentBase
     val inactiveTint = if (onDarkBackdrop || frostedGlassEnabled) {
-        contentBase.copy(alpha = 0.62f)
+        contentBase.copy(alpha = 0.78f)
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
