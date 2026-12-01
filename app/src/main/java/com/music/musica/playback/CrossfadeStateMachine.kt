@@ -4,6 +4,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 enum class CrossfadePhase {
     IDLE,
+    ARMING,
     FADING,
     SWAPPING,
     SWAPPED,
@@ -15,12 +16,20 @@ data class CrossfadeStatus(
     val progress: Float = 0f,
     val outgoingGain: Float = 1f,
     val incomingGain: Float = 0f,
-)
+    val headroomTrim: Float = 1f,
+) {
+    val effectiveOutgoingGain: Float get() = outgoingGain * headroomTrim
+    val effectiveIncomingGain: Float get() = incomingGain * headroomTrim
+}
 
 /**
- * Deterministic state machine governing dual-ExoPlayer crossfade transitions,
- * ensuring interruptions (seek/skip/pause/focus loss) restore active player gain cleanly
- * and enforcing a single-owner [tryClaimSwap] gate across all swap entry paths.
+ * Deterministic state machine governing dual-ExoPlayer crossfade transitions:
+ * - [CrossfadePhase.ARMING] reserves the transition while the standby player resolves and buffers;
+ *   swapping is strictly forbidden during [CrossfadePhase.ARMING] so a track ending early falls
+ *   back cleanly to normal playback rather than swapping into a silent empty player.
+ * - [CrossfadePhase.FADING] runs equal-power gains plus smooth blend headroom trim once standby
+ *   reaches `STATE_READY`.
+ * - [tryClaimSwap] enforces a single-owner gate across all swap entry paths.
  */
 class CrossfadeStateMachine {
     private val swapClaimed = AtomicBoolean(false)
@@ -28,6 +37,9 @@ class CrossfadeStateMachine {
     @Volatile
     var status: CrossfadeStatus = CrossfadeStatus()
         private set
+
+    val isActive: Boolean
+        get() = status.phase == CrossfadePhase.ARMING || status.phase == CrossfadePhase.FADING
 
     fun canStart(
         crossfadeSeconds: Int,
@@ -53,6 +65,35 @@ class CrossfadeStateMachine {
     }
 
     @Synchronized
+    fun beginArming(targetIndex: Int) {
+        swapClaimed.set(false)
+        status = CrossfadeStatus(
+            phase = CrossfadePhase.ARMING,
+            targetIndex = targetIndex,
+            progress = 0f,
+            outgoingGain = 1f,
+            incomingGain = 0f,
+            headroomTrim = 1f,
+        )
+    }
+
+    @Synchronized
+    fun markReadyAndBeginFade(expectedTargetIndex: Int): Boolean {
+        val current = status
+        if (current.phase != CrossfadePhase.ARMING || current.targetIndex != expectedTargetIndex) {
+            return false
+        }
+        status = current.copy(
+            phase = CrossfadePhase.FADING,
+            progress = 0f,
+            outgoingGain = 1f,
+            incomingGain = 0f,
+            headroomTrim = 1f,
+        )
+        return true
+    }
+
+    @Synchronized
     fun begin(targetIndex: Int) {
         swapClaimed.set(false)
         status = CrossfadeStatus(
@@ -61,6 +102,7 @@ class CrossfadeStateMachine {
             progress = 0f,
             outgoingGain = 1f,
             incomingGain = 0f,
+            headroomTrim = 1f,
         )
     }
 
@@ -75,6 +117,7 @@ class CrossfadeStateMachine {
                 progress = 1f,
                 outgoingGain = 0f,
                 incomingGain = 1f,
+                headroomTrim = 1f,
             )
             return true
         }
@@ -82,6 +125,7 @@ class CrossfadeStateMachine {
             progress = clamped,
             outgoingGain = gains.outgoingGain,
             incomingGain = gains.incomingGain,
+            headroomTrim = gains.headroomTrim,
         )
         return false
     }

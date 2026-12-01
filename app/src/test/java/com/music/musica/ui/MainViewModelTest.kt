@@ -63,8 +63,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -317,6 +319,47 @@ class MainViewModelTest {
         assertEquals(1, deps.settingsPort.clearWebViewCookiesCount)
         assertEquals(1, deps.library.clearRemotePlaylistsCount)
     }
+
+    @Test
+    fun equalizerDragMutations_debounceDataStoreWritesAndCancelStaleDragOnPreset() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps()
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        // Rapid drag events on bands, tone, and balance must NOT write DataStore per frame
+        for (step in 1..20) {
+            vm.setEqualizerBands(listOf(step * 0.25f, 0f, 0f, 0f, 0f, 0f, 0f))
+            vm.setEqualizerTone(step % 5 - 2, 1)
+            vm.setEqualizerBalance((step - 10) * 0.05f)
+            advanceTimeBy(15L)
+            runCurrent()
+        }
+
+        assertEquals(0, deps.settingsPort.eqBandsWriteCount)
+        assertEquals(0, deps.settingsPort.eqToneWriteCount)
+        assertEquals(0, deps.settingsPort.eqBalanceWriteCount)
+
+        // Once drag settles past 200ms debounce, only the final value is persisted once each
+        advanceTimeBy(250L)
+        runCurrent()
+
+        assertEquals(1, deps.settingsPort.eqBandsWriteCount)
+        assertEquals(listOf(5.0f, 0f, 0f, 0f, 0f, 0f, 0f), deps.settingsPort.lastEqBands)
+        assertEquals(1, deps.settingsPort.eqToneWriteCount)
+        assertEquals(-2 to 1, deps.settingsPort.lastEqTone)
+        assertEquals(1, deps.settingsPort.eqBalanceWriteCount)
+        assertEquals(0.5f, deps.settingsPort.lastEqBalance, 0.001f)
+
+        // Tapping a preset while a band drag write is queued cancels the stale queued drag write
+        vm.setEqualizerBands(listOf(9f, 9f, 9f, 9f, 9f, 9f, 9f))
+        advanceTimeBy(50L)
+        runCurrent()
+        vm.setEqualizerPreset(EqualizerPreset.VOCAL)
+        advanceUntilIdle()
+
+        assertEquals(1, deps.settingsPort.eqBandsWriteCount)
+        assertEquals(EqualizerPreset.VOCAL, deps.settingsPort.lastEqPreset)
+    }
 }
 
 private class FakeMainViewModelDeps : MainViewModelDeps {
@@ -533,6 +576,13 @@ private class FakeSettingsAndUpdatesPort : SettingsAndUpdatesPort {
     val updateDownloadStateFlow = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
 
     var clearWebViewCookiesCount = 0
+    var eqBandsWriteCount = 0
+    var eqToneWriteCount = 0
+    var eqBalanceWriteCount = 0
+    var lastEqBands: List<Float> = emptyList()
+    var lastEqTone: Pair<Int, Int>? = null
+    var lastEqBalance: Float = 0f
+    var lastEqPreset: EqualizerPreset? = null
 
     override val loadedSettings: StateFlow<UserSettings?> = loadedSettingsFlow
     override val settings: StateFlow<UserSettings> = settingsFlow
@@ -594,11 +644,22 @@ private class FakeSettingsAndUpdatesPort : SettingsAndUpdatesPort {
     override suspend fun setShowLyricsCardLogo(show: Boolean) = Unit
     override suspend fun setEqualizerEnabled(enabled: Boolean) = Unit
     override suspend fun setEqualizerMode(mode: EqualizerMode) = Unit
-    override suspend fun setEqualizerTone(x: Int, y: Int) = Unit
+    override suspend fun setEqualizerTone(x: Int, y: Int) {
+        eqToneWriteCount++
+        lastEqTone = x to y
+    }
     override suspend fun setEqualizerFocused(focused: Boolean) = Unit
-    override suspend fun setEqualizerBalance(balance: Float) = Unit
-    override suspend fun setEqualizerBands(bands: List<Float>) = Unit
-    override suspend fun setEqualizerPreset(preset: EqualizerPreset) = Unit
+    override suspend fun setEqualizerBalance(balance: Float) {
+        eqBalanceWriteCount++
+        lastEqBalance = balance
+    }
+    override suspend fun setEqualizerBands(bands: List<Float>) {
+        eqBandsWriteCount++
+        lastEqBands = bands
+    }
+    override suspend fun setEqualizerPreset(preset: EqualizerPreset) {
+        lastEqPreset = preset
+    }
     override suspend fun toggleLyricsSource(src: LyricsSourceId, enabled: Boolean) = Unit
     override suspend fun setLyricsSourceOrder(order: List<LyricsSourceId>) = Unit
     override suspend fun setAppLanguage(language: AppLanguage) = Unit

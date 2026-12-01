@@ -248,9 +248,11 @@ class MusicaInnertubeClient(
             LikeStatus.DISLIKE -> "like/dislike"
             LikeStatus.INDIFFERENT -> "like/removelike"
         }
-        return postMusic(endpoint) {
-            putJsonObject("target") { put("videoId", videoId) }
-        } != null
+        return isMutationSucceeded(
+            postMusic(endpoint) {
+                putJsonObject("target") { put("videoId", videoId) }
+            },
+        )
     }
 
     suspend fun getAccountProfile(): AccountProfile? {
@@ -274,66 +276,74 @@ class MusicaInnertubeClient(
     suspend fun addSongToPlaylist(playlistId: String, videoId: String): Boolean {
         if (cookieProvider().isNullOrBlank()) return false
         val cleanId = playlistId.removePrefix("VL")
-        return postMusic("browse/edit_playlist") {
-            put("playlistId", cleanId)
-            putJsonArray("actions") {
-                add(
-                    buildJsonObject {
-                        put("action", "ACTION_ADD_VIDEO")
-                        put("addedVideoId", videoId)
-                    },
-                )
-            }
-        } != null
+        return isMutationSucceeded(
+            postMusic("browse/edit_playlist") {
+                put("playlistId", cleanId)
+                putJsonArray("actions") {
+                    add(
+                        buildJsonObject {
+                            put("action", "ACTION_ADD_VIDEO")
+                            put("addedVideoId", videoId)
+                        },
+                    )
+                }
+            },
+        )
     }
 
     suspend fun deletePlaylist(playlistId: String): Boolean {
         if (cookieProvider().isNullOrBlank()) return false
         val cleanId = playlistId.removePrefix("VL")
-        return postMusic("playlist/delete") {
-            put("playlistId", cleanId)
-        } != null
+        return isMutationSucceeded(
+            postMusic("playlist/delete") {
+                put("playlistId", cleanId)
+            },
+        )
     }
 
     suspend fun renamePlaylist(playlistId: String, title: String, description: String = ""): Boolean {
         if (cookieProvider().isNullOrBlank()) return false
         val cleanId = playlistId.removePrefix("VL")
-        return postMusic("browse/edit_playlist") {
-            put("playlistId", cleanId)
-            putJsonArray("actions") {
-                add(
-                    buildJsonObject {
-                        put("action", "ACTION_SET_PLAYLIST_NAME")
-                        put("playlistName", title.trim())
-                    },
-                )
-                if (description.isNotBlank()) {
+        return isMutationSucceeded(
+            postMusic("browse/edit_playlist") {
+                put("playlistId", cleanId)
+                putJsonArray("actions") {
                     add(
                         buildJsonObject {
-                            put("action", "ACTION_SET_PLAYLIST_DESCRIPTION")
-                            put("playlistDescription", description.trim())
+                            put("action", "ACTION_SET_PLAYLIST_NAME")
+                            put("playlistName", title.trim())
                         },
                     )
+                    if (description.isNotBlank()) {
+                        add(
+                            buildJsonObject {
+                                put("action", "ACTION_SET_PLAYLIST_DESCRIPTION")
+                                put("playlistDescription", description.trim())
+                            },
+                        )
+                    }
                 }
-            }
-        } != null
+            },
+        )
     }
 
     suspend fun removeSongFromPlaylist(playlistId: String, videoId: String, setVideoId: String?): Boolean {
         if (cookieProvider().isNullOrBlank()) return false
         val cleanId = playlistId.removePrefix("VL")
-        return postMusic("browse/edit_playlist") {
-            put("playlistId", cleanId)
-            putJsonArray("actions") {
-                add(
-                    buildJsonObject {
-                        put("action", "ACTION_REMOVE_VIDEO")
-                        put("removedVideoId", videoId)
-                        if (!setVideoId.isNullOrBlank()) put("setVideoId", setVideoId)
-                    },
-                )
-            }
-        } != null
+        return isMutationSucceeded(
+            postMusic("browse/edit_playlist") {
+                put("playlistId", cleanId)
+                putJsonArray("actions") {
+                    add(
+                        buildJsonObject {
+                            put("action", "ACTION_REMOVE_VIDEO")
+                            put("removedVideoId", videoId)
+                            if (!setVideoId.isNullOrBlank()) put("setVideoId", setVideoId)
+                        },
+                    )
+                }
+            },
+        )
     }
 
     suspend fun movePlaylistItem(
@@ -343,41 +353,47 @@ class MusicaInnertubeClient(
     ): Boolean {
         if (cookieProvider().isNullOrBlank()) return false
         val cleanId = playlistId.removePrefix("VL")
-        return postMusic("browse/edit_playlist") {
-            put("playlistId", cleanId)
-            putJsonArray("actions") {
-                add(
-                    buildJsonObject {
-                        put("action", "ACTION_MOVE_VIDEO_BEFORE")
-                        put("setVideoId", setVideoId)
-                        if (!movedBeforeSetVideoId.isNullOrBlank()) {
-                            put("movedSetVideoIdSuccessor", movedBeforeSetVideoId)
-                        }
-                    },
-                )
-            }
-        } != null
+        return isMutationSucceeded(
+            postMusic("browse/edit_playlist") {
+                put("playlistId", cleanId)
+                putJsonArray("actions") {
+                    add(
+                        buildJsonObject {
+                            put("action", "ACTION_MOVE_VIDEO_BEFORE")
+                            put("setVideoId", setVideoId)
+                            if (!movedBeforeSetVideoId.isNullOrBlank()) {
+                                put("movedSetVideoIdSuccessor", movedBeforeSetVideoId)
+                            }
+                        },
+                    )
+                }
+            },
+        )
     }
 
     suspend fun setSubscribed(channelId: String, subscribe: Boolean): Boolean {
         if (cookieProvider().isNullOrBlank()) return false
         val endpoint = if (subscribe) "subscription/subscribe" else "subscription/unsubscribe"
-        return postMusic(endpoint) {
-            putJsonArray("channelIds") {
-                add(JsonPrimitive(channelId))
-            }
-        } != null
+        return isMutationSucceeded(
+            postMusic(endpoint) {
+                putJsonArray("channelIds") {
+                    add(JsonPrimitive(channelId))
+                }
+            },
+        )
     }
 
     suspend fun ratePlaylist(playlistId: String, like: Boolean): Boolean {
         if (cookieProvider().isNullOrBlank()) return false
         val cleanId = playlistId.removePrefix("VL")
         val endpoint = if (like) "like/like" else "like/removelike"
-        return postMusic(endpoint) {
-            putJsonObject("target") {
-                put("playlistId", cleanId)
-            }
-        } != null
+        return isMutationSucceeded(
+            postMusic(endpoint) {
+                putJsonObject("target") {
+                    put("playlistId", cleanId)
+                }
+            },
+        )
     }
 
     suspend fun fetchPlaybackTracking(videoId: String): PlaybackTrackingUrls? {
@@ -538,6 +554,9 @@ class MusicaInnertubeClient(
         if (response.status.value !in 200..299) return null
         val text = response.bodyAsText()
         val obj = runCatching { HttpClients.json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return null
+        if (hasYoutubeErrorBody(obj)) {
+            return null
+        }
         val newVisitor = (obj["responseContext"] as? JsonObject)
             ?.let { it["visitorData"] as? JsonPrimitive }
             ?.contentOrNull
@@ -545,6 +564,20 @@ class MusicaInnertubeClient(
             onVisitorDataUpdated(newVisitor)
         }
         return obj
+    }
+
+    private fun hasYoutubeErrorBody(obj: JsonObject): Boolean {
+        val err = obj["error"] ?: return false
+        return err !is kotlinx.serialization.json.JsonNull
+    }
+
+    private fun isMutationSucceeded(obj: JsonObject?): Boolean {
+        if (obj == null || hasYoutubeErrorBody(obj)) return false
+        val status = (obj["status"] as? JsonPrimitive)?.contentOrNull
+        if (status != null && status.equals("STATUS_FAILED", ignoreCase = true)) {
+            return false
+        }
+        return true
     }
 
     private suspend fun postAndroidMusic(

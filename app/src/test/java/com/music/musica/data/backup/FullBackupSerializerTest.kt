@@ -63,6 +63,10 @@ class FullBackupSerializerTest {
             songs.clear()
         }
 
+        override suspend fun getAllSongs(): List<SongEntity> = songs.values.toList()
+        override suspend fun getAllPlaylists(): List<PlaylistEntity> = playlists.values.toList()
+        override suspend fun getAllCrossRefs(): List<PlaylistSongCrossRef> = crossRefs.toList()
+
         override suspend fun upsertSong(entity: SongEntity) {
             songs[entity.videoId] = entity
         }
@@ -353,5 +357,114 @@ class FullBackupSerializerTest {
         val fail = result as BackupImportResult.Failure
         assertEquals(BackupImportErrorKind.UNSUPPORTED_VERSION, fail.kind)
         assertEquals(99, fail.foundVersion)
+    }
+
+    @Test
+    fun import_mergePreservesNewerLocalPlaylistSongsMetadataAndSongPreferences() = runTest {
+        val db = FakeDbGateway()
+        // Existing newer local playlist with a newly added track ("local_new_track") and renamed title
+        db.playlists["pl_shared"] = PlaylistEntity(
+            playlistId = "pl_shared",
+            title = "Renamed Yesterday",
+            description = "Fresh local desc",
+            thumbnailUrl = "https://local/thumb",
+            isRemoteYtm = false,
+            updatedAtMs = 5_000L,
+            isPinned = true,
+            pinnedAtMs = 4_500L,
+        )
+        db.crossRefs += PlaylistSongCrossRef("pl_shared", "s1", position = 0, setVideoId = null)
+        db.crossRefs += PlaylistSongCrossRef("pl_shared", "local_new_track", position = 1, setVideoId = null)
+
+        // Local song with newer likedAtMs (5000 > 1000) and another song where backup is newer (8000 > 2000)
+        db.songs["s_local_newer"] = SongEntity(
+            videoId = "s_local_newer",
+            title = "Local Newer Title",
+            artistsJson = "[]",
+            albumName = "Local Album",
+            albumBrowseId = null,
+            durationMs = 200_000L,
+            thumbnailUrl = null,
+            isExplicit = false,
+            isLiked = true,
+            likedAtMs = 5_000L,
+            isDisliked = false,
+        )
+        db.songs["s_backup_newer"] = SongEntity(
+            videoId = "s_backup_newer",
+            title = "Old Local",
+            artistsJson = "[]",
+            albumName = null,
+            albumBrowseId = null,
+            durationMs = 180_000L,
+            thumbnailUrl = null,
+            isExplicit = false,
+            isLiked = false,
+            likedAtMs = 2_000L,
+            isDisliked = false,
+        )
+
+        val backup = MusicaBackupV2(
+            settings = UserSettings(),
+            songs = listOf(
+                SongBackup(
+                    videoId = "s_local_newer",
+                    title = "Old Backup Title",
+                    isLiked = false,
+                    likedAtMs = 1_000L,
+                    isDisliked = true,
+                ),
+                SongBackup(
+                    videoId = "s_backup_newer",
+                    title = "Backup Newer",
+                    isLiked = true,
+                    likedAtMs = 8_000L,
+                    isDisliked = false,
+                ),
+            ),
+            playlists = listOf(
+                PlaylistBackup(
+                    playlistId = "pl_shared",
+                    title = "Old Backup Playlist Name",
+                    description = "Stale desc",
+                    updatedAtMs = 1_000L,
+                    isPinned = false,
+                    pinnedAtMs = 500L,
+                    trackVideoIds = listOf("s1", "backup_only_track"),
+                ),
+            ),
+        )
+
+        val result = FullBackupSerializer.importWithGateways(
+            db = db,
+            settings = FakeSettingsGateway(),
+            rawJson = FullBackupSerializer.encodeV2(backup),
+            mode = BackupImportMode.MERGE,
+        )
+
+        assertTrue(result is BackupImportResult.Success)
+        // Newer local playlist title, description, and pin state must NOT be overwritten by older backup
+        val mergedPl = db.playlists["pl_shared"]!!
+        assertEquals("Renamed Yesterday", mergedPl.title)
+        assertEquals("Fresh local desc", mergedPl.description)
+        assertTrue(mergedPl.isPinned)
+        assertEquals(5_000L, mergedPl.updatedAtMs)
+
+        // Playlist tracks must be union-merged (existing local_new_track kept, backup_only_track appended, s1 not duplicated)
+        val mergedTrackIds = db.crossRefs
+            .filter { it.playlistId == "pl_shared" }
+            .sortedBy { it.position }
+            .map { it.videoId }
+        assertEquals(listOf("s1", "local_new_track", "backup_only_track"), mergedTrackIds)
+
+        // Newer local song preference wins; newer backup song preference wins
+        val localNewer = db.songs["s_local_newer"]!!
+        assertTrue(localNewer.isLiked)
+        assertFalse(localNewer.isDisliked)
+        assertEquals(5_000L, localNewer.likedAtMs)
+
+        val backupNewer = db.songs["s_backup_newer"]!!
+        assertTrue(backupNewer.isLiked)
+        assertEquals(8_000L, backupNewer.likedAtMs)
     }
 }

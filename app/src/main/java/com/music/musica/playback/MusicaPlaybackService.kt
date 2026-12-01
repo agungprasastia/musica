@@ -801,7 +801,7 @@ class MusicaPlaybackService : MediaSessionService() {
         serviceScope.launch {
             container.settingsStore.settings.collect { settings ->
                 val prevCrossfade = _uiState.value.crossfadeSeconds
-                if (settings.crossfadeSeconds <= 0 && crossfadeStateMachine.status.phase == CrossfadePhase.FADING) {
+                if (settings.crossfadeSeconds <= 0 && crossfadeStateMachine.isActive) {
                     cancelCrossfade()
                 }
                 activePlayer.playbackParameters = PlaybackParameters(settings.playbackSpeed)
@@ -940,7 +940,7 @@ class MusicaPlaybackService : MediaSessionService() {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (!playWhenReady && crossfadeStateMachine.status.phase == CrossfadePhase.FADING) {
+            if (!playWhenReady && crossfadeStateMachine.isActive) {
                 cancelCrossfade()
             }
             syncUiState()
@@ -948,7 +948,7 @@ class MusicaPlaybackService : MediaSessionService() {
 
         override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
             if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
-                crossfadeStateMachine.status.phase == CrossfadePhase.FADING
+                crossfadeStateMachine.isActive
             ) {
                 cancelCrossfade()
             }
@@ -966,7 +966,7 @@ class MusicaPlaybackService : MediaSessionService() {
             } else {
                 flushPlaySegment()
                 checkpointActiveHistorySession()
-                if (crossfadeStateMachine.status.phase == CrossfadePhase.FADING &&
+                if (crossfadeStateMachine.isActive &&
                     activePlayer.playbackState != Player.STATE_ENDED
                 ) {
                     cancelCrossfade()
@@ -1005,11 +1005,18 @@ class MusicaPlaybackService : MediaSessionService() {
                         return
                     }
                     val fadingTarget = crossfadeStateMachine.status.targetIndex
-                    if (crossfadeStateMachine.status.phase == CrossfadePhase.FADING && fadingTarget != null) {
+                    if (crossfadeStateMachine.status.phase == CrossfadePhase.ARMING) {
+                        cancelCrossfade()
+                    } else if (crossfadeStateMachine.status.phase == CrossfadePhase.FADING &&
+                        fadingTarget != null &&
+                        isStandbyReadyForSwap()
+                    ) {
                         crossfadeJob?.cancel()
                         crossfadeJob = null
                         completeCrossfadeSwap(fadingTarget)
                         return
+                    } else if (crossfadeStateMachine.isActive) {
+                        cancelCrossfade()
                     }
                     // Gapless 0ms transition to the next item already prepared in ExoPlayer's Timeline!
                     recordCompletedListeningSession()
@@ -1025,6 +1032,7 @@ class MusicaPlaybackService : MediaSessionService() {
                     consecutiveAutoSkips = 0
 
                     queueManager.currentSong?.let { song ->
+                        applyTrackLoudnessGain(activeEqProcessor, song.videoId, snap = true)
                         updateNerdStatsBase(song.videoId)
                         if (activePlayer.isPlaying) {
                             ensureActiveHistorySessionStarted(song)
@@ -1061,11 +1069,17 @@ class MusicaPlaybackService : MediaSessionService() {
                     return
                 }
                 val fadingTarget = crossfadeStateMachine.status.targetIndex
-                if (crossfadeStateMachine.status.phase == CrossfadePhase.FADING && fadingTarget != null) {
+                if (crossfadeStateMachine.status.phase == CrossfadePhase.FADING &&
+                    fadingTarget != null &&
+                    isStandbyReadyForSwap()
+                ) {
                     crossfadeJob?.cancel()
                     crossfadeJob = null
                     completeCrossfadeSwap(fadingTarget)
                     return
+                }
+                if (crossfadeStateMachine.isActive) {
+                    cancelCrossfade()
                 }
                 if (crossfadeStateMachine.status.phase == CrossfadePhase.IDLE) {
                     skipNext(manual = false)
@@ -1265,6 +1279,8 @@ class MusicaPlaybackService : MediaSessionService() {
     ) {
         val timelineItems = buildTimelineWindowFromCurrent()
         activePlayer.volume = 1f
+        activeEqProcessor.setBlendHeadroomTrim(1f)
+        applyTrackLoudnessGain(activeEqProcessor, song.videoId, snap = true)
         activePlayer.setMediaItems(timelineItems, /* startIndex = */ 0, resumeAtMs)
         applyExoRepeatMode()
         activePlayer.prepare()
@@ -1584,14 +1600,36 @@ class MusicaPlaybackService : MediaSessionService() {
         activeStandbyListener = null
     }
 
+    private fun applyTrackLoudnessGain(
+        processor: EqualizerProcessor?,
+        videoId: String?,
+        snap: Boolean,
+    ) {
+        if (processor == null) return
+        val loudnessDb = videoId?.let { id ->
+            resolvedMetadata[id]?.loudnessDb ?: container.streamResolver.peekCached(id)?.loudnessDb
+        }
+        processor.setLoudnessGain(
+            gain = LoudnessNormalizer.linearGainFor(loudnessDb),
+            snap = snap,
+        )
+    }
+
+    private fun isStandbyReadyForSwap(player: ExoPlayer? = standbyPlayer): Boolean =
+        player != null &&
+            player.mediaItemCount > 0 &&
+            player.playbackState == Player.STATE_READY &&
+            player.playerError == null
+
     private fun startDualPlayerCrossfade(
         standby: ExoPlayer,
         nextIdx: Int,
         nextSong: Song,
         fadeDurationMs: Long,
     ) {
-        crossfadeStateMachine.begin(nextIdx)
+        crossfadeStateMachine.beginArming(nextIdx)
         standbyEqProcessor?.seedFrom(activeEqProcessor)
+        standbyEqProcessor?.setBlendHeadroomTrim(1f)
         detachStandbyListener(standby)
         standby.volume = 0f
 
@@ -1613,12 +1651,17 @@ class MusicaPlaybackService : MediaSessionService() {
                 prefetched.getOrNull()?.let { resolvedMetadata[nextSong.videoId] = it }
             }
 
+            applyTrackLoudnessGain(standbyEqProcessor, nextSong.videoId, snap = true)
             standby.setMediaItem(nextSong.toMediaItem())
             standby.prepare()
             standby.playWhenReady = true
 
             val ready = awaitStandbyReady(standby, timeoutMs = 2_500L)
-            if (!isActive || !ready || standby.playerError != null) {
+            if (!isActive || !ready || !isStandbyReadyForSwap(standby)) {
+                cancelCrossfade()
+                return@launch
+            }
+            if (!crossfadeStateMachine.markReadyAndBeginFade(nextIdx)) {
                 cancelCrossfade()
                 return@launch
             }
@@ -1661,6 +1704,8 @@ class MusicaPlaybackService : MediaSessionService() {
                 val st = crossfadeStateMachine.status
                 activePlayer.volume = st.outgoingGain
                 standby.volume = st.incomingGain
+                activeEqProcessor.setBlendHeadroomTrim(st.headroomTrim)
+                standbyEqProcessor?.setBlendHeadroomTrim(st.headroomTrim)
 
                 if (completed) {
                     completeCrossfadeSwap(nextIdx)
@@ -1672,14 +1717,16 @@ class MusicaPlaybackService : MediaSessionService() {
     }
 
     private fun completeCrossfadeSwap(nextIdx: Int) {
-        if (!crossfadeStateMachine.tryClaimSwap(nextIdx)) return
-        val incoming = standbyPlayer ?: run {
-            crossfadeStateMachine.cancel()
+        val incoming = standbyPlayer
+        if (!isStandbyReadyForSwap(incoming)) {
+            cancelCrossfade()
             return
         }
+        val readyIncoming = incoming ?: return
+        if (!crossfadeStateMachine.tryClaimSwap(nextIdx)) return
         val outgoing = activePlayer
 
-        detachStandbyListener(incoming)
+        detachStandbyListener(readyIncoming)
         recordCompletedListeningSession()
 
         detachPlayerListeners(outgoing)
@@ -1689,18 +1736,20 @@ class MusicaPlaybackService : MediaSessionService() {
         outgoing.clearMediaItems()
         outgoing.volume = 1f
 
-        incoming.volume = 1f
-        incoming.setAudioAttributes(mediaAudioAttributes, /* handleAudioFocus = */ true)
-        incoming.setHandleAudioBecomingNoisy(true)
-        attachPlayerListeners(incoming)
+        readyIncoming.volume = 1f
+        readyIncoming.setAudioAttributes(mediaAudioAttributes, /* handleAudioFocus = */ true)
+        readyIncoming.setHandleAudioBecomingNoisy(true)
+        attachPlayerListeners(readyIncoming)
 
-        activePlayer = incoming
+        activePlayer = readyIncoming
         standbyPlayer = outgoing
         val previousActiveEq = activeEqProcessor
         standbyEqProcessor?.let { incomingEq ->
             activeEqProcessor = incomingEq
             standbyEqProcessor = previousActiveEq
         }
+        activeEqProcessor.setBlendHeadroomTrim(1f)
+        standbyEqProcessor?.setBlendHeadroomTrim(1f)
 
         mediaSession?.player = createSessionForwardingPlayer(activePlayer)
         preferredAudioDeviceId?.let { devId -> setPreferredAudioDevice(devId) }
@@ -1714,6 +1763,7 @@ class MusicaPlaybackService : MediaSessionService() {
         crossfadeStateMachine.resetAfterSwap()
         syncUpcomingTimelineItems()
         queueManager.currentSong?.let { song ->
+            applyTrackLoudnessGain(activeEqProcessor, song.videoId, snap = false)
             updateNerdStatsBase(song.videoId)
             if (activePlayer.isPlaying) {
                 ensureActiveHistorySessionStarted(song)
@@ -1732,6 +1782,8 @@ class MusicaPlaybackService : MediaSessionService() {
         crossfadeStateMachine.cancel()
         detachStandbyListener()
         activePlayer.volume = 1f
+        activeEqProcessor.setBlendHeadroomTrim(1f)
+        standbyEqProcessor?.setBlendHeadroomTrim(1f)
         standbyPlayer?.let {
             it.setAudioAttributes(mediaAudioAttributes, /* handleAudioFocus = */ false)
             it.setHandleAudioBecomingNoisy(false)
