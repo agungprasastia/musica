@@ -1,6 +1,7 @@
 package com.music.musica.ui.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,10 +77,13 @@ internal fun LyricsCircleToggleButton(
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
+                .size(40.dp)
                 .then(
                     if (active) {
-                        Modifier.clip(CircleShape).background(Color.White)
+                        Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.88f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.96f), CircleShape)
                     } else {
                         Modifier.lightweightGlass(CircleShape, onDarkBackdrop = true)
                     },
@@ -88,7 +92,7 @@ internal fun LyricsCircleToggleButton(
         ) {
             if (loading) {
                 CircularProgressIndicator(
-                    color = if (active) Color.Black else Color.White,
+                    color = if (active) Color.Black.copy(alpha = 0.86f) else Color.White,
                     strokeWidth = 2.dp,
                     modifier = Modifier.size(16.dp),
                 )
@@ -96,7 +100,7 @@ internal fun LyricsCircleToggleButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = contentDescription,
-                    tint = if (active) Color.Black else Color.White.copy(alpha = 0.88f),
+                    tint = if (active) Color.Black.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.90f),
                     modifier = Modifier.size(19.dp),
                 )
             }

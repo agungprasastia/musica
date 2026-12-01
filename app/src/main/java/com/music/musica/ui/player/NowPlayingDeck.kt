@@ -127,9 +127,10 @@ internal fun NowPlayingTopHeader(
     val showOriginCaption by remember { derivedStateOf { currentCollapseProgress() < 0.98f } }
 
     val scrimMaxAlpha by animateFloatAsState(
-        targetValue = run {
-            val base = (0.24f + topBandLuminance * 0.50f).coerceIn(0.24f, 0.70f)
-            if (activeTab != NowPlayingTab.ARTWORK) maxOf(base, 0.44f) else base
+        targetValue = if (activeTab != NowPlayingTab.ARTWORK) {
+            0.22f
+        } else {
+            (0.24f + topBandLuminance * 0.50f).coerceIn(0.24f, 0.70f)
         },
         animationSpec = tween(durationMillis = if (reduceAnimation) 0 else 360),
         label = "top_scrim_alpha",
@@ -139,10 +140,11 @@ internal fun NowPlayingTopHeader(
         ?: stringResource(R.string.player_source_queue)
     val sourceBrowseId = playerState.playbackSourceBrowseId ?: song.album?.browseId
 
+    val scrimExtraDp = if (activeTab != NowPlayingTab.ARTWORK) 72.dp else 24.dp
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(with(density) { (statusTopPx + topStripHeightPx + 24.dp.toPx()).toDp() })
+            .height(with(density) { (statusTopPx + topStripHeightPx + scrimExtraDp.toPx()).toDp() })
             .background(
                 Brush.verticalGradient(
                     colorStops = Array(8) { idx ->
