@@ -1,8 +1,11 @@
 package com.music.musica.playback
 
+import java.util.concurrent.atomic.AtomicBoolean
+
 enum class CrossfadePhase {
     IDLE,
     FADING,
+    SWAPPING,
     SWAPPED,
 }
 
@@ -16,9 +19,13 @@ data class CrossfadeStatus(
 
 /**
  * Deterministic state machine governing dual-ExoPlayer crossfade transitions,
- * ensuring interruptions (seek/skip/pause/focus loss) restore active player gain cleanly.
+ * ensuring interruptions (seek/skip/pause/focus loss) restore active player gain cleanly
+ * and enforcing a single-owner [tryClaimSwap] gate across all swap entry paths.
  */
 class CrossfadeStateMachine {
+    private val swapClaimed = AtomicBoolean(false)
+
+    @Volatile
     var status: CrossfadeStatus = CrossfadeStatus()
         private set
 
@@ -45,7 +52,9 @@ class CrossfadeStateMachine {
         return remainingWallMs in 500L..fadeWallMs
     }
 
+    @Synchronized
     fun begin(targetIndex: Int) {
+        swapClaimed.set(false)
         status = CrossfadeStatus(
             phase = CrossfadePhase.FADING,
             targetIndex = targetIndex,
@@ -55,6 +64,7 @@ class CrossfadeStateMachine {
         )
     }
 
+    @Synchronized
     fun advance(progress: Float): Boolean {
         if (status.phase != CrossfadePhase.FADING) return false
         val clamped = progress.coerceIn(0f, 1f)
@@ -76,11 +86,30 @@ class CrossfadeStateMachine {
         return false
     }
 
+    /**
+     * Single-owner gate for [MusicaPlaybackService.completeCrossfadeSwap].
+     * Reachable from fade completion, auto media-item transition, or STATE_ENDED;
+     * strictly one caller can acquire ownership for a given fade cycle.
+     */
+    @Synchronized
+    fun tryClaimSwap(expectedTargetIndex: Int): Boolean {
+        val current = status
+        val eligiblePhase = current.phase == CrossfadePhase.FADING || current.phase == CrossfadePhase.SWAPPED
+        if (!eligiblePhase || current.targetIndex != expectedTargetIndex) return false
+        if (!swapClaimed.compareAndSet(false, true)) return false
+        status = current.copy(phase = CrossfadePhase.SWAPPING)
+        return true
+    }
+
+    @Synchronized
     fun resetAfterSwap() {
+        swapClaimed.set(false)
         status = CrossfadeStatus()
     }
 
+    @Synchronized
     fun cancel() {
+        swapClaimed.set(false)
         status = CrossfadeStatus()
     }
 }

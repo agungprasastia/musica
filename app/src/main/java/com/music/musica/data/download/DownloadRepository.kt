@@ -116,6 +116,7 @@ class DownloadRepository(
             scope.launch {
                 if (activeDownloadEpoch.containsKey(videoId)) return@launch
                 runCatching { db.downloadDao().delete(videoId) }
+                    .onFailure { err -> Log.w(TAG, "Failed to delete removed download row $videoId: ${err.message}") }
             }
             ensureProgressTicker(downloadManager)
         }
@@ -127,6 +128,8 @@ class DownloadRepository(
                 // Warm SimpleCache disk index off Main thread before DownloadManager attaches
                 cacheProvider.downloadCache
                 cacheProvider.syncCompletedIds(db.downloadDao().getCompletedIds())
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to warm download cache index: ${err.message}")
             }
             mainScope.launch {
                 attachDownloadManagerIfNeeded()
@@ -277,11 +280,14 @@ class DownloadRepository(
             if (activeDownloadEpoch.containsKey(videoId)) return@launch
             cacheProvider.removeDownload(videoId)
             runCatching { db.downloadDao().delete(videoId) }
+                .onFailure { err -> Log.w(TAG, "Failed to delete download $videoId: ${err.message}") }
         }
     }
 
     private fun attachDownloadManagerIfNeeded(): DownloadManager? {
-        val manager = runCatching { downloadManagerProvider() }.getOrNull() ?: return null
+        val manager = runCatching { downloadManagerProvider() }
+            .onFailure { err -> Log.w(TAG, "Failed to initialize DownloadManager: ${err.message}") }
+            .getOrNull() ?: return null
         if (!managerAttached) {
             managerAttached = true
             manager.addListener(downloadListener)
@@ -322,6 +328,8 @@ class DownloadRepository(
                     }
                 }
                 cacheProvider.syncCompletedIds(db.downloadDao().getCompletedIds())
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to reconcile orphaned downloads: ${err.message}")
             }
         }
     }
@@ -411,6 +419,8 @@ class DownloadRepository(
                         collectionTitle = existing?.collectionTitle ?: meta?.second,
                     ),
                 )
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to mirror download state for $videoId: ${err.message}")
             }
         }
     }

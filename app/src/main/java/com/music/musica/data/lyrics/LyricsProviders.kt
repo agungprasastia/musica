@@ -4,6 +4,7 @@ import com.music.musica.core.model.LyricsSourceId
 import com.music.musica.core.network.HttpClients
 import com.music.musica.data.innertube.MusicaInnertubeClient
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -63,16 +64,21 @@ class SharedDocuments(
 
     suspend fun get(scope: CoroutineScope, url: String): String? {
         recentDocs[url]?.let { return it }
-        val deferred = inFlight.computeIfAbsent(url) { key ->
-            val created = scope.async(Dispatchers.IO) {
-                val body = runCatching { fetcher(key) }.getOrNull()
-                if (body != null && maxCachedDocs > 0) {
-                    recentDocs[key] = body
-                }
-                body
+        // Start LAZY and register completion eviction outside ConcurrentHashMap's bucket lock
+        // so an immediate completion on Dispatchers.IO can never trigger Recursive update.
+        val candidate = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            val body = runCatching { fetcher(url) }.getOrNull()
+            if (body != null && maxCachedDocs > 0) {
+                recentDocs[url] = body
             }
-            created.invokeOnCompletion { inFlight.remove(key, created) }
-            created
+            body
+        }
+        val deferred = inFlight.putIfAbsent(url, candidate) ?: candidate
+        if (deferred === candidate) {
+            deferred.invokeOnCompletion { inFlight.remove(url, deferred) }
+            deferred.start()
+        } else {
+            candidate.cancel()
         }
         return try {
             deferred.await()

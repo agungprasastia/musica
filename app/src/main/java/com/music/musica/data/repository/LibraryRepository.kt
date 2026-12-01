@@ -1,5 +1,6 @@
 package com.music.musica.data.repository
 
+import android.util.Log
 import androidx.room.withTransaction
 import com.music.musica.core.database.MusicaDatabase
 import com.music.musica.core.database.PlayHistoryEntity
@@ -236,6 +237,8 @@ class LibraryRepository(
                     )
                 }
             }
+        }.onFailure { err ->
+            Log.w(TAG, "YTM liked songs sync failed: ${err.message}")
         }
 
         // 2. Pull Saved Albums
@@ -256,6 +259,8 @@ class LibraryRepository(
                     )
                 }
             }
+        }.onFailure { err ->
+            Log.w(TAG, "YTM saved albums sync failed: ${err.message}")
         }
 
         // 3. Pull Subscribed Artists
@@ -274,6 +279,8 @@ class LibraryRepository(
                     )
                 }
             }
+        }.onFailure { err ->
+            Log.w(TAG, "YTM subscribed artists sync failed: ${err.message}")
         }
 
         // 4. Pull Writable Remote YTM Playlists into local playlist table so PlaylistPickerSheet includes them
@@ -304,6 +311,8 @@ class LibraryRepository(
                     )
                 }
             }
+        }.onFailure { err ->
+            Log.w(TAG, "YTM remote playlists sync failed: ${err.message}")
         }
     }
 
@@ -467,5 +476,9 @@ class LibraryRepository(
             ReplayPeriod.ALL_TIME -> 0L
         }
         HistoryReplayAggregator.summarize(events, sinceMs = sinceMs)
+    }
+
+    private companion object {
+        const val TAG = "MusicaLibrary"
     }
 }

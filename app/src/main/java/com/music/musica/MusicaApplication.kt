@@ -2,6 +2,7 @@ package com.music.musica
 
 import android.app.Application
 import android.content.Context
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.DownloadManager
@@ -60,6 +61,7 @@ import com.music.musica.playback.LastPlayedStore
 import com.music.musica.playback.MusicaPlaybackService
 import com.music.musica.playback.PlayHistorySessionTracker
 import com.music.musica.playback.PlayerController
+import com.music.musica.playback.SharedPrefsSleepTimerStore
 import com.music.musica.playback.SleepTimerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -216,8 +218,13 @@ class AppContainer(context: Context) {
                 database.lyricsCacheDao().get(videoId)?.let { cached ->
                     val lines = runCatching {
                         HttpClients.json.decodeFromString<List<LyricLine>>(cached.payloadJson)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Failed to decode cached lyrics for $videoId: ${err.message}")
                     }.getOrDefault(emptyList())
                     val source = runCatching { LyricsSourceId.valueOf(cached.sourceName) }
+                        .onFailure { err ->
+                            Log.w(TAG, "Unknown cached lyrics source '${cached.sourceName}' for $videoId: ${err.message}")
+                        }
                         .getOrDefault(LyricsSourceId.LRCLIB)
                     if (lines.isEmpty()) null
                     else LyricsResult(
@@ -261,6 +268,7 @@ class AppContainer(context: Context) {
 
     val sleepTimerManager: SleepTimerManager by lazy {
         SleepTimerManager(
+            store = SharedPrefsSleepTimerStore(appContext),
             onTimerFinished = { playerController.pauseForSleepTimer() },
             onStateChanged = { state ->
                 playerController.updateSleepTimerUi(state.remainingMs, state.stopAfterCurrentTrack)
@@ -282,6 +290,7 @@ class AppContainer(context: Context) {
     fun onTrackSessionStarted(sessionToken: Long, song: Song) {
         historyScope.launch {
             runCatching { playHistorySessionTracker.onSessionStarted(sessionToken, song) }
+                .onFailure { err -> Log.w(TAG, "Failed to record session start for ${song.videoId}: ${err.message}") }
         }
     }
 
@@ -294,6 +303,8 @@ class AppContainer(context: Context) {
                     listenedMs = listenedMs,
                     finalize = finalize,
                 )
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to checkpoint play session for ${song.videoId}: ${err.message}")
             }
         }
     }
@@ -301,7 +312,12 @@ class AppContainer(context: Context) {
     fun onTrackPlayed(song: Song, listenedMs: Long) {
         historyScope.launch {
             runCatching { libraryRepository.recordPlay(song, listenedMs) }
+                .onFailure { err -> Log.w(TAG, "Failed to record play history for ${song.videoId}: ${err.message}") }
         }
+    }
+
+    companion object {
+        private const val TAG = "MusicaAppContainer"
     }
 
     init {
