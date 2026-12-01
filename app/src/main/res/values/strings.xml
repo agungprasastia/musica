@@ -387,6 +387,8 @@
     <string name="stream_error_not_found">This track is unavailable, private, or removed.</string>
     <string name="stream_error_expired">Stream link expired. Tap retry to reload.</string>
     <string name="stream_error_network">Network error while loading audio. Check your connection.</string>
+    <string name="auth_session_unreadable">Session could not be read. Please sign in again.</string>
+    <string name="auth_session_save_failed">Could not securely save your session. Please try signing in again.</string>
 
     <!-- Extended Player & UI Strings -->
     <string name="player_autoplay_off_hint">Autoplay is turned off</string>

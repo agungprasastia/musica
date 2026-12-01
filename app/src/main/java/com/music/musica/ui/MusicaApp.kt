@@ -67,6 +67,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.music.musica.R
+import com.music.musica.core.auth.AuthStoreNotice
 import com.music.musica.core.auth.GoogleSession
 import com.music.musica.core.model.AppLanguage
 import com.music.musica.core.model.BrowseType
@@ -172,6 +173,7 @@ internal fun MusicaAppRoot(
     val loadedSettings by vm.loadedSettings.collectAsStateWithLifecycle()
     val settings = loadedSettings ?: initialSettings
     val authSession by vm.authSession.collectAsStateWithLifecycle()
+    val authNotice by vm.authNotice.collectAsStateWithLifecycle()
     val playerState by vm.playerState.collectAsStateWithLifecycle()
     val detailStack by vm.detailStack.collectAsStateWithLifecycle()
     val likedIds by vm.likedIds.collectAsStateWithLifecycle()
@@ -234,6 +236,15 @@ internal fun MusicaAppRoot(
     }
     LaunchedEffect(settings.onboardingCompleted) {
         if (settings.onboardingCompleted) onboardingCompleting = false
+    }
+    LaunchedEffect(authNotice) {
+        val notice = authNotice ?: return@LaunchedEffect
+        val message = when (notice) {
+            AuthStoreNotice.SESSION_UNREADABLE -> resources.getString(R.string.auth_session_unreadable)
+            AuthStoreNotice.SESSION_SAVE_FAILED -> resources.getString(R.string.auth_session_save_failed)
+        }
+        showSnackbar(message, null, null)
+        vm.consumeAuthNotice()
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {

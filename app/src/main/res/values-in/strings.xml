@@ -381,6 +381,8 @@
     <string name="stream_error_not_found">Lagu ini tidak tersedia, bersifat pribadi, atau sudah dihapus.</string>
     <string name="stream_error_expired">Tautan streaming kedaluwarsa. Ketuk coba lagi untuk memuat ulang.</string>
     <string name="stream_error_network">Gangguan jaringan saat memuat audio. Periksa koneksimu.</string>
+    <string name="auth_session_unreadable">Sesi akun tidak dapat dibaca. Silakan masuk kembali.</string>
+    <string name="auth_session_save_failed">Gagal menyimpan sesi secara aman. Silakan coba masuk lagi.</string>
 
     <!-- Extended Player & UI Strings -->
     <string name="player_autoplay_off_hint">Putar otomatis dimatikan</string>

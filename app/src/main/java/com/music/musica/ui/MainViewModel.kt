@@ -102,6 +102,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val loadedSettings = container.loadedSettings
     val settings = container.settingsState
     val authSession = container.authStore.session
+    val authNotice = container.authStore.notice
     val playerState = container.playerController.state
     val playbackProgress = container.playerController.progress
     val networkType = container.networkMonitor.networkType
@@ -984,8 +985,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { container.settingsStore.setOnboardingCompleted(true) }
     }
 
+    fun consumeAuthNotice() {
+        container.authStore.consumeNotice()
+    }
+
     fun onGoogleCookieCaptured(cookie: String) {
-        container.authStore.saveSession(GoogleSession(cookie = cookie))
+        if (!container.authStore.saveSession(GoogleSession(cookie = cookie))) {
+            return
+        }
         container.innertubeClient.clearSessionScope()
         container.playbackTracker.reset()
         container.ytMusicRepository.clearCache()
