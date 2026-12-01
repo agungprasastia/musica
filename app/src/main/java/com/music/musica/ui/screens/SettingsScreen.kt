@@ -818,6 +818,13 @@ fun SettingsScreen(
                             showChevron = true,
                             onClick = onImportBackup,
                         )
+                        GroupDivider()
+                        Text(
+                            text = stringResource(R.string.settings_backup_scope_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
                     }
                 }
             }

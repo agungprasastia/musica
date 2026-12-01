@@ -1,22 +1,116 @@
 package com.music.musica.data.backup
 
+import com.music.musica.core.database.PlayHistoryEntity
+import com.music.musica.core.database.PlaylistEntity
+import com.music.musica.core.database.PlaylistSongCrossRef
+import com.music.musica.core.database.SavedCollectionEntity
+import com.music.musica.core.database.SongEntity
+import com.music.musica.core.database.SubscribedArtistEntity
+import com.music.musica.core.model.AppLanguage
 import com.music.musica.core.model.ArtistRef
 import com.music.musica.core.model.AudioQuality
 import com.music.musica.core.model.ThemeMode
 import com.music.musica.core.network.HttpClients
 import com.music.musica.core.settings.UserSettings
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class FullBackupSerializerTest {
+
+    private class FakeDbGateway(
+        var failCommitWith: Throwable? = null,
+    ) : BackupDatabaseGateway {
+        val songs = linkedMapOf<String, SongEntity>()
+        val playlists = linkedMapOf<String, PlaylistEntity>()
+        val crossRefs = mutableListOf<PlaylistSongCrossRef>()
+        val history = mutableListOf<PlayHistoryEntity>()
+        val artists = linkedMapOf<String, SubscribedArtistEntity>()
+        val collections = linkedMapOf<String, SavedCollectionEntity>()
+
+        override suspend fun <T> runInTransaction(block: suspend () -> T): T {
+            val snapSongs = LinkedHashMap(songs)
+            val snapPlaylists = LinkedHashMap(playlists)
+            val snapCrossRefs = ArrayList(crossRefs)
+            val snapHistory = ArrayList(history)
+            val snapArtists = LinkedHashMap(artists)
+            val snapCollections = LinkedHashMap(collections)
+            return try {
+                val res = block()
+                failCommitWith?.let { throw it }
+                res
+            } catch (t: Throwable) {
+                songs.clear(); songs.putAll(snapSongs)
+                playlists.clear(); playlists.putAll(snapPlaylists)
+                crossRefs.clear(); crossRefs.addAll(snapCrossRefs)
+                history.clear(); history.addAll(snapHistory)
+                artists.clear(); artists.putAll(snapArtists)
+                collections.clear(); collections.putAll(snapCollections)
+                throw t
+            }
+        }
+
+        override suspend fun clearAllForReplace() {
+            crossRefs.clear()
+            playlists.clear()
+            history.clear()
+            artists.clear()
+            collections.clear()
+            songs.clear()
+        }
+
+        override suspend fun upsertSong(entity: SongEntity) {
+            songs[entity.videoId] = entity
+        }
+
+        override suspend fun upsertPlaylist(entity: PlaylistEntity) {
+            playlists[entity.playlistId] = entity
+        }
+
+        override suspend fun clearSongsInPlaylist(playlistId: String) {
+            crossRefs.removeAll { it.playlistId == playlistId }
+        }
+
+        override suspend fun addSongToPlaylist(ref: PlaylistSongCrossRef) {
+            crossRefs.add(ref)
+        }
+
+        override suspend fun getAllHistoryRaw(): List<PlayHistoryEntity> = history.toList()
+
+        override suspend fun insertHistory(entry: PlayHistoryEntity) {
+            history.add(entry)
+        }
+
+        override suspend fun upsertSubscribedArtist(entity: SubscribedArtistEntity) {
+            artists[entity.browseId] = entity
+        }
+
+        override suspend fun upsertSavedCollection(entity: SavedCollectionEntity) {
+            collections[entity.browseId] = entity
+        }
+    }
+
+    private class FakeSettingsGateway(
+        var current: UserSettings = UserSettings(),
+        var failRestoreWith: Throwable? = null,
+    ) : BackupSettingsGateway {
+        override suspend fun readCurrent(): UserSettings = current
+        override suspend fun restoreFrom(restored: UserSettings) {
+            failRestoreWith?.let { throw it }
+            current = restored
+        }
+    }
 
     @Test
     fun roundTripsFullV2BackupIncludingSettingsLibraryPlaylistsHistoryAndCollections() {
         val original = MusicaBackupV2(
             exportedAtMs = 1_750_000_000_000L,
             settings = UserSettings(
+                onboardingCompleted = true,
                 themeMode = ThemeMode.DARK,
                 audioCacheLimitMb = 1024,
                 downloadQuality = AudioQuality.MAX,
@@ -62,6 +156,7 @@ class FullBackupSerializerTest {
 
         val decoded = (parsed as ParsedBackup.FullV2).data
         assertEquals(MusicaBackupV2.SCHEMA_VERSION, decoded.schemaVersion)
+        assertTrue(decoded.settings.onboardingCompleted)
         assertEquals(ThemeMode.DARK, decoded.settings.themeMode)
         assertEquals(1024, decoded.settings.audioCacheLimitMb)
         assertEquals(AudioQuality.MAX, decoded.settings.downloadQuality)
@@ -107,6 +202,11 @@ class FullBackupSerializerTest {
         assertEquals(0.25f, settings.equalizerBalance, 0.001f)
     }
 
+    @Test(expected = UnsupportedBackupVersionException::class)
+    fun parse_rejectsFutureSchemaVersionAboveUpperBound() {
+        FullBackupSerializer.parse("""{"schemaVersion":3,"settings":{}}""")
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsEmptyObjectJsonAsBackup() {
         FullBackupSerializer.parse("{}")
@@ -115,5 +215,140 @@ class FullBackupSerializerTest {
     @Test(expected = IllegalArgumentException::class)
     fun rejectsUnrelatedJsonObjectAsBackup() {
         FullBackupSerializer.parse("""{"foo":"bar","count":42}""")
+    }
+
+    @Test
+    fun import_mergeKeepsExistingLocalItemsAndDeduplicatesHistory() = runTest {
+        val db = FakeDbGateway()
+        db.songs["local_keep"] = SongEntity("local_keep", "Local Only", "[]", null, null, 120_000L, null, false, true, 1L, false)
+        db.playlists["pl_local"] = PlaylistEntity("pl_local", "Local PL", "", null, false, 1L, false, 0L)
+        db.history += PlayHistoryEntity(videoId = "s1", playedAtMs = 1_000L, listenedDurationMs = 90_000L)
+        val settings = FakeSettingsGateway()
+
+        val backup = MusicaBackupV2(
+            settings = UserSettings(onboardingCompleted = true, appLanguage = AppLanguage.INDONESIAN),
+            songs = listOf(SongBackup(videoId = "s1", title = "Backed Up", isLiked = true)),
+            playlists = listOf(PlaylistBackup(playlistId = "pl_bak", title = "Backup PL", trackVideoIds = listOf("s1"))),
+            playHistory = listOf(
+                PlayHistoryBackup(videoId = "s1", playedAtMs = 1_000L, listenedDurationMs = 90_000L), // duplicate
+                PlayHistoryBackup(videoId = "s1", playedAtMs = 2_000L, listenedDurationMs = 60_000L), // new
+            ),
+        )
+
+        val result = FullBackupSerializer.importWithGateways(
+            db = db,
+            settings = settings,
+            rawJson = FullBackupSerializer.encodeV2(backup),
+            mode = BackupImportMode.MERGE,
+        )
+
+        assertTrue(result is BackupImportResult.Success)
+        val ok = result as BackupImportResult.Success
+        assertEquals(BackupImportMode.MERGE, ok.mode)
+        assertEquals(1, ok.songsImported)
+        assertEquals(1, ok.playlistsImported)
+        assertEquals(1, ok.historyImported) // deduplicated!
+        assertEquals(AppLanguage.INDONESIAN, ok.restoredLanguage)
+        assertTrue("Local song preserved in MERGE", db.songs.containsKey("local_keep"))
+        assertTrue("Local playlist preserved in MERGE", db.playlists.containsKey("pl_local"))
+        assertTrue(db.songs.containsKey("s1"))
+        assertTrue(db.playlists.containsKey("pl_bak"))
+        assertEquals(2, db.history.size)
+        assertTrue(settings.current.onboardingCompleted)
+    }
+
+    @Test
+    fun import_replaceClearsExistingLocalDataBeforeRestoring() = runTest {
+        val db = FakeDbGateway()
+        db.songs["stale_song"] = SongEntity("stale_song", "Stale", "[]", null, null, 120_000L, null, false, true, 1L, false)
+        db.playlists["stale_pl"] = PlaylistEntity("stale_pl", "Stale PL", "", null, false, 1L, false, 0L)
+        db.history += PlayHistoryEntity(videoId = "stale_song", playedAtMs = 500L, listenedDurationMs = 30_000L)
+        val settings = FakeSettingsGateway()
+
+        val backup = MusicaBackupV2(
+            settings = UserSettings(themeMode = ThemeMode.LIGHT),
+            songs = listOf(SongBackup(videoId = "fresh_song", title = "Fresh")),
+            playlists = listOf(PlaylistBackup(playlistId = "fresh_pl", title = "Fresh PL", trackVideoIds = listOf("fresh_song"))),
+        )
+
+        val result = FullBackupSerializer.importWithGateways(
+            db = db,
+            settings = settings,
+            rawJson = FullBackupSerializer.encodeV2(backup),
+            mode = BackupImportMode.REPLACE,
+        )
+
+        assertTrue(result is BackupImportResult.Success)
+        assertFalse(db.songs.containsKey("stale_song"))
+        assertFalse(db.playlists.containsKey("stale_pl"))
+        assertEquals(setOf("fresh_song"), db.songs.keys)
+        assertEquals(setOf("fresh_pl"), db.playlists.keys)
+        assertEquals(0, db.history.size)
+        assertEquals(ThemeMode.LIGHT, settings.current.themeMode)
+    }
+
+    @Test
+    fun import_settingsFailureRollsBackDatabaseTransactionAtomically() = runTest {
+        val db = FakeDbGateway()
+        db.songs["orig"] = SongEntity("orig", "Original", "[]", null, null, 100_000L, null, false, true, 1L, false)
+        val settings = FakeSettingsGateway(
+            current = UserSettings(themeMode = ThemeMode.DARK),
+            failRestoreWith = IOException("DataStore disk full"),
+        )
+
+        val backup = MusicaBackupV2(
+            settings = UserSettings(themeMode = ThemeMode.LIGHT),
+            songs = listOf(SongBackup(videoId = "new_song", title = "New")),
+        )
+
+        val result = FullBackupSerializer.importWithGateways(
+            db = db,
+            settings = settings,
+            rawJson = FullBackupSerializer.encodeV2(backup),
+            mode = BackupImportMode.REPLACE,
+        )
+
+        assertTrue(result is BackupImportResult.Failure)
+        val failure = result as BackupImportResult.Failure
+        assertEquals(BackupImportErrorKind.SETTINGS_ERROR, failure.kind)
+        assertTrue(failure.detail.contains("disk full"))
+        // DB must be completely unchanged (rolled back!)
+        assertEquals(setOf("orig"), db.songs.keys)
+        assertEquals(ThemeMode.DARK, settings.current.themeMode)
+    }
+
+    @Test
+    fun import_databaseCommitFailureRollsBackRestoredSettingsAtomically() = runTest {
+        val db = FakeDbGateway(failCommitWith = IOException("SQLite commit failed"))
+        val settings = FakeSettingsGateway(current = UserSettings(themeMode = ThemeMode.DARK))
+        val backup = MusicaBackupV2(
+            settings = UserSettings(themeMode = ThemeMode.LIGHT),
+            songs = listOf(SongBackup(videoId = "s1", title = "Song")),
+        )
+
+        val result = FullBackupSerializer.importWithGateways(
+            db = db,
+            settings = settings,
+            rawJson = FullBackupSerializer.encodeV2(backup),
+            mode = BackupImportMode.MERGE,
+        )
+
+        assertTrue(result is BackupImportResult.Failure)
+        assertEquals(BackupImportErrorKind.DATABASE_ERROR, (result as BackupImportResult.Failure).kind)
+        // Settings must be rolled back to DARK!
+        assertEquals(ThemeMode.DARK, settings.current.themeMode)
+    }
+
+    @Test
+    fun import_unsupportedSchemaVersionReturnsTypedFailure() = runTest {
+        val result = FullBackupSerializer.importWithGateways(
+            db = FakeDbGateway(),
+            settings = FakeSettingsGateway(),
+            rawJson = """{"schemaVersion":99,"settings":{}}""",
+        )
+        assertTrue(result is BackupImportResult.Failure)
+        val fail = result as BackupImportResult.Failure
+        assertEquals(BackupImportErrorKind.UNSUPPORTED_VERSION, fail.kind)
+        assertEquals(99, fail.foundVersion)
     }
 }

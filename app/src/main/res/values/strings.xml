@@ -389,6 +389,14 @@
     <string name="stream_error_network">Network error while loading audio. Check your connection.</string>
     <string name="auth_session_unreadable">Session could not be read. Please sign in again.</string>
     <string name="auth_session_save_failed">Could not securely save your session. Please try signing in again.</string>
+    <string name="settings_backup_scope_note">Plaintext JSON backup includes settings, likes, playlists, history, saved collections, and followed artists. Offline downloads, search history, cached lyrics, and playback queue are not included.</string>
+    <string name="backup_import_dialog_title">Choose Import Mode</string>
+    <string name="backup_import_dialog_summary">Backup v%1$d contains %2$d songs, %3$d playlists, and %4$d history entries. Merge keeps existing local items; Replace clears local library data before restoring.</string>
+    <string name="backup_import_mode_merge">Merge</string>
+    <string name="backup_import_mode_replace">Replace</string>
+    <string name="backup_import_success_detail">Restored %1$d songs, %2$d playlists, and %3$d history entries.</string>
+    <string name="backup_import_unsupported_version">Backup v%1$d is newer than supported (max v%2$d). Please update Musica.</string>
+    <string name="backup_import_failed_detail">Import failed: %1$s</string>
 
     <!-- Extended Player & UI Strings -->
     <string name="player_autoplay_off_hint">Autoplay is turned off</string>
