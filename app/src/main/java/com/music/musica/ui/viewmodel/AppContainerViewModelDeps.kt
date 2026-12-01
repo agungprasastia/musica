@@ -338,6 +338,7 @@ internal class AppContainerViewModelDeps(
         override suspend fun setSleepTimerFadeOut(enabled: Boolean) = container.settingsStore.setSleepTimerFadeOut(enabled)
         override suspend fun setAudioCacheLimitMb(mb: Int) = container.settingsStore.setAudioCacheLimitMb(mb)
         override suspend fun setFrostedGlass(enabled: Boolean) = container.settingsStore.setFrostedGlass(enabled)
+        override suspend fun setGlassPerformanceMode(enabled: Boolean) = container.settingsStore.setGlassPerformanceMode(enabled)
         override suspend fun setReduceAnimation(enabled: Boolean) = container.settingsStore.setReduceAnimation(enabled)
         override suspend fun setHideTopPicks(hidden: Boolean) = container.settingsStore.setHideTopPicks(hidden)
         override suspend fun setSyncPlaybackHistoryToYtm(enabled: Boolean) = container.settingsStore.setSyncPlaybackHistoryToYtm(enabled)

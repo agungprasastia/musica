@@ -377,24 +377,25 @@ fun SyncedLyricsPanel(
                                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                                         .drawWithContent {
                                             drawContent()
-                                            val edgePx = 28.dp.toPx().coerceAtMost(size.height * 0.2f)
+                                            val topEdgePx = 28.dp.toPx().coerceAtMost(size.height * 0.18f)
+                                            val bottomEdgePx = 44.dp.toPx().coerceAtMost(size.height * 0.24f)
                                             drawRect(
                                                 brush = Brush.verticalGradient(
                                                     colors = listOf(Color.Transparent, Color.Black),
                                                     startY = 0f,
-                                                    endY = edgePx,
+                                                    endY = topEdgePx,
                                                 ),
-                                                size = Size(size.width, edgePx),
+                                                size = Size(size.width, topEdgePx),
                                                 blendMode = BlendMode.DstIn,
                                             )
                                             drawRect(
                                                 brush = Brush.verticalGradient(
                                                     colors = listOf(Color.Black, Color.Transparent),
-                                                    startY = size.height - edgePx,
+                                                    startY = size.height - bottomEdgePx,
                                                     endY = size.height,
                                                 ),
-                                                topLeft = Offset(0f, size.height - edgePx),
-                                                size = Size(size.width, edgePx),
+                                                topLeft = Offset(0f, size.height - bottomEdgePx),
+                                                size = Size(size.width, bottomEdgePx),
                                                 blendMode = BlendMode.DstIn,
                                             )
                                         },

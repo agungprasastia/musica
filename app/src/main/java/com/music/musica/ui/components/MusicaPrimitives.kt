@@ -52,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,7 +60,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -73,11 +76,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -95,6 +96,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.musica.R
+import com.music.musica.ui.haptics.LocalMusicaHaptics
+import com.music.musica.ui.haptics.MusicaHaptic
 import com.music.musica.ui.theme.OnboardingMeshColors
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.launch
@@ -106,6 +109,72 @@ import kotlin.math.sin
 val FLOATING_BAR_GUTTER = 19.dp
 val FLOATING_BAR_MAX_WIDTH = 440.dp
 val ROW_DIVIDER_INSET = 80.dp
+
+/**
+ * Tactile Apple-style spring press feedback rendered strictly inside [graphicsLayer] (0 relayout).
+ * Tracks press down/up passively on [androidx.compose.ui.input.pointer.PointerEventPass.Initial] so
+ * it composes seamlessly with `clickable` / `combinedClickable` without intercepting gestures.
+ */
+fun Modifier.tactilePressScale(
+    pressedScale: Float = 0.97f,
+): Modifier = composed {
+    val reduceAnimation = LocalReduceAnimation.current
+    if (reduceAnimation) return@composed this
+    var pressed by remember { mutableStateOf(false) }
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+        label = "tactile_press_scale",
+    )
+    this
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                pressed = true
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.changes.none { it.pressed }) break
+                    }
+                } finally {
+                    pressed = false
+                }
+            }
+        }
+        .graphicsLayer {
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+        }
+}
+
+/**
+ * Smooth `DstOut` horizontal overflow fade at the trailing edge of single-line song/artist titles,
+ * replacing abrupt ellipses with an Apple Music-style soft fade.
+ */
+fun Modifier.fadingEndEdge(
+    fadeWidth: Dp = 20.dp,
+): Modifier = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val fadePx = fadeWidth.toPx().coerceAtMost(size.width * 0.35f)
+        if (fadePx > 1f) {
+            val startX = (size.width - fadePx).coerceAtLeast(0f)
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    0.00f to Color.Transparent,
+                    0.50f to Color.Black.copy(alpha = 0.45f),
+                    1.00f to Color.Black,
+                    startX = startX,
+                    endX = size.width,
+                ),
+                topLeft = Offset(startX, 0f),
+                size = Size(fadePx, size.height),
+                blendMode = BlendMode.DstOut,
+            )
+        }
+    }
 
 /**
  * Official Musica brand emblem matching `ic_launcher_foreground.xml` 1-to-1:
@@ -472,7 +541,7 @@ fun PillSegmentedControl(
     val reduceAnimation = LocalReduceAnimation.current
     val density = LocalDensity.current
     val isDark = onDarkBackdrop || MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalMusicaHaptics.current
     val shape = RoundedCornerShape(percent = 50)
     val hasSelection = selectedIndex in options.indices
     val compactLabels = options.size >= 5
@@ -558,7 +627,7 @@ fun PillSegmentedControl(
                             indication = null,
                         ) {
                             if (enabled && !selected) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.play(MusicaHaptic.Select)
                                 onSelect(idx)
                             }
                         }
@@ -602,15 +671,20 @@ fun SwipeToQueueBox(
         return
     }
     val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalMusicaHaptics.current
     val density = LocalDensity.current
     val reduceAnimation = LocalReduceAnimation.current
     val maxSwipePx = with(density) { 104.dp.toPx() }
     val triggerPx = with(density) { 64.dp.toPx() }
-    val offsetX = remember { Animatable(0f) }
+    val settleX = remember { Animatable(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var liveDragX by remember { mutableFloatStateOf(0f) }
     var armed by remember { mutableStateOf(false) }
     val currentOnPlayNext by androidx.compose.runtime.rememberUpdatedState(onPlayNext)
     val currentOnAddToQueue by androidx.compose.runtime.rememberUpdatedState(onAddToQueue)
+    val rowBg = MaterialTheme.colorScheme.background
+
+    val currentDx: () -> Float = { if (isDragging) liveDragX else settleX.value }
 
     Box(
         modifier = modifier
@@ -618,8 +692,14 @@ fun SwipeToQueueBox(
             .pointerInput(reduceAnimation) {
                 try {
                     detectHorizontalDragGestures(
+                        onDragStart = {
+                            liveDragX = settleX.value
+                            isDragging = true
+                        },
                         onDragEnd = {
-                            val current = offsetX.value
+                            val current = liveDragX
+                            isDragging = false
+                            liveDragX = 0f
                             val playNext = currentOnPlayNext
                             val addToQueue = currentOnAddToQueue
                             if (current >= triggerPx && playNext != null) {
@@ -629,75 +709,104 @@ fun SwipeToQueueBox(
                             }
                             armed = false
                             scope.launch {
+                                settleX.snapTo(current)
                                 if (reduceAnimation) {
-                                    offsetX.snapTo(0f)
+                                    settleX.snapTo(0f)
                                 } else {
-                                    offsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                    settleX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
                                 }
                             }
                         },
                         onDragCancel = {
+                            val current = liveDragX
+                            isDragging = false
+                            liveDragX = 0f
                             armed = false
                             scope.launch {
+                                settleX.snapTo(current)
                                 if (reduceAnimation) {
-                                    offsetX.snapTo(0f)
+                                    settleX.snapTo(0f)
                                 } else {
-                                    offsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                    settleX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
                                 }
                             }
                         },
                         onHorizontalDrag = { _, dragAmount ->
                             val minBound = if (currentOnAddToQueue != null) -maxSwipePx else 0f
                             val maxBound = if (currentOnPlayNext != null) maxSwipePx else 0f
-                            val next = (offsetX.value + dragAmount).coerceIn(minBound, maxBound)
+                            val next = (liveDragX + dragAmount).coerceIn(minBound, maxBound)
                             val nowArmed = abs(next) >= triggerPx
                             if (nowArmed && !armed) {
                                 armed = true
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                haptics.play(MusicaHaptic.Select)
                             } else if (!nowArmed && armed) {
                                 armed = false
                             }
-                            scope.launch { offsetX.snapTo(next) }
+                            liveDragX = next
                         },
                     )
                 } finally {
+                    isDragging = false
                     armed = false
-                    scope.launch { offsetX.snapTo(0f) }
+                    liveDragX = 0f
                 }
             },
     ) {
-        val dx = offsetX.value
-        if (abs(dx) > 2f) {
-            val isRight = dx > 0f
-            val bg = if (isRight) Color(0xFF2D7FF9) else Color(0xFF5E5CE6)
-            val progress = (abs(dx) / triggerPx).coerceIn(0f, 1f)
-            Box(
+        // Draw-phase swipe backdrop & icon scaling (zero recomposition per drag pixel)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .drawBehind {
+                    val dx = currentDx()
+                    if (abs(dx) > 1.5f) {
+                        val bg = if (dx > 0f) Color(0xFF2D7FF9) else Color(0xFF5E5CE6)
+                        val progress = (abs(dx) / triggerPx).coerceIn(0f, 1f)
+                        drawRect(bg.copy(alpha = 0.20f + 0.72f * progress))
+                    }
+                }
+                .padding(horizontal = 22.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.QueuePlayNext,
+                contentDescription = null,
+                tint = Color.White,
                 modifier = Modifier
-                    .matchParentSize()
-                    .background(bg.copy(alpha = 0.20f + 0.72f * progress))
-                    .padding(horizontal = 22.dp),
-                contentAlignment = if (isRight) Alignment.CenterStart else Alignment.CenterEnd,
-            ) {
-                Icon(
-                    imageVector = if (isRight) Icons.Rounded.QueuePlayNext else Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .graphicsLayer {
-                            val s = 0.8f + 0.28f * progress
-                            scaleX = s
-                            scaleY = s
-                        },
-                )
-            }
+                    .align(Alignment.CenterStart)
+                    .size(22.dp)
+                    .graphicsLayer {
+                        val dx = currentDx()
+                        val p = if (dx > 1.5f) (dx / triggerPx).coerceIn(0f, 1f) else 0f
+                        alpha = if (p > 0.01f) 1f else 0f
+                        val s = 0.8f + 0.28f * p
+                        scaleX = s
+                        scaleY = s
+                    },
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(22.dp)
+                    .graphicsLayer {
+                        val dx = currentDx()
+                        val p = if (dx < -1.5f) (-dx / triggerPx).coerceIn(0f, 1f) else 0f
+                        alpha = if (p > 0.01f) 1f else 0f
+                        val s = 0.8f + 0.28f * p
+                        scaleX = s
+                        scaleY = s
+                    },
+            )
         }
 
         Box(
             modifier = Modifier
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .let { mod ->
-                    if (abs(dx) > 2f) mod.background(MaterialTheme.colorScheme.background) else mod
+                .graphicsLayer {
+                    translationX = currentDx()
+                }
+                .drawBehind {
+                    if (abs(currentDx()) > 1.5f) drawRect(rowBg)
                 },
         ) {
             content()
@@ -779,10 +888,10 @@ fun ThinSlider(
 ) {
     val reduceAnimation = LocalReduceAnimation.current
     var dragging by remember { mutableStateOf(false) }
-    val trackHeight by animateDpAsState(
-        targetValue = if (dragging) dragHeight else restHeight,
+    val expandProgressState = animateFloatAsState(
+        targetValue = if (dragging) 1f else 0f,
         animationSpec = if (reduceAnimation) snap() else spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 420f),
-        label = "thin_slider_h",
+        label = "thin_slider_expand",
     )
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     val clampedValue = value.coerceIn(valueRange.start, valueRange.endInclusive)
@@ -791,6 +900,7 @@ fun ThinSlider(
     val currentOnValueChange by androidx.compose.runtime.rememberUpdatedState(onValueChange)
     val currentOnValueChangeFinished by androidx.compose.runtime.rememberUpdatedState(onValueChangeFinished)
     val currentOnValueChangeCancel by androidx.compose.runtime.rememberUpdatedState(onValueChangeCancel)
+    val canvasHeight = maxOf(restHeight, dragHeight) + 4.dp
 
     Box(
         modifier = modifier
@@ -888,19 +998,25 @@ fun ThinSlider(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = trackBottomPadding)
-                .height(trackHeight),
+                .height(canvasHeight),
         ) {
-            val corner = CornerRadius(size.height / 2f, size.height / 2f)
+            val restPx = restHeight.toPx()
+            val dragPx = dragHeight.toPx()
+            val barH = (restPx + (dragPx - restPx) * expandProgressState.value).coerceIn(1f, size.height)
+            val topY = (size.height - barH) * 0.5f
+            val corner = CornerRadius(barH * 0.5f, barH * 0.5f)
             drawRoundRect(
                 color = inactiveColor,
-                size = size,
+                topLeft = Offset(0f, topY),
+                size = Size(size.width, barH),
                 cornerRadius = corner,
             )
             val fillW = (size.width * fraction).coerceIn(0f, size.width)
             if (fillW > 0f) {
                 drawRoundRect(
                     color = activeColor,
-                    size = Size(fillW, size.height),
+                    topLeft = Offset(0f, topY),
+                    size = Size(fillW, barH),
                     cornerRadius = corner,
                 )
             }

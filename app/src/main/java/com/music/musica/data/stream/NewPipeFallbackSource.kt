@@ -58,7 +58,13 @@ class NewPipeFallbackSource(
         } catch (e: AccountTerminatedException) {
             throw StreamException(StreamError.NotFound(e.message), cause = e)
         } catch (e: ContentNotAvailableException) {
-            throw StreamException(StreamError.NotFound(e.message), cause = e)
+            val lower = e.message.orEmpty().lowercase()
+            val error = if ("not available on this app" in lower || "latest version of youtube" in lower) {
+                StreamError.Expired(e.message)
+            } else {
+                StreamError.NotFound(e.message)
+            }
+            throw StreamException(error, cause = e)
         } catch (e: ContentNotSupportedException) {
             throw StreamException(StreamError.NotFound(e.message), cause = e)
         } catch (e: IOException) {

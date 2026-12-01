@@ -29,12 +29,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -52,15 +56,16 @@ import com.music.musica.core.model.ExploreCategory
 import com.music.musica.core.model.ExploreFeed
 import com.music.musica.core.model.UiState
 import com.music.musica.core.model.upsizeArtworkUrl
+import com.music.musica.ui.components.ContinuousCornerShape
 import com.music.musica.ui.components.ShimmerBox
 import com.music.musica.ui.components.TopFadeBlur
+import com.music.musica.ui.components.tactilePressScale
 import dev.chrisbanes.haze.HazeState
 
 private val PAGE_GUTTER = 16.dp
 private val SLEEVE_GAP = 12.dp
-private val SLEEVE_SHAPE = RoundedCornerShape(18.dp)
+private val SLEEVE_SHAPE = ContinuousCornerShape(18.dp)
 private const val SLEEVE_ASPECT = 1.72f
-private const val SLEEVE_STRIPE_FRACTION = 0.28f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -176,34 +181,43 @@ private fun DuotoneCategorySleeve(
     Box(
         modifier = modifier
             .aspectRatio(SLEEVE_ASPECT)
+            .tactilePressScale(pressedScale = 0.97f)
             .clip(SLEEVE_SHAPE)
-            .background(treatment.stripe)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(treatment.stripe, treatment.backdropStart, treatment.backdropEnd),
+                ),
+            )
             .testTag("explore_category_${category.key}")
             .clickable(role = Role.Button, onClick = onClick),
     ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .fillMaxWidth(1f - SLEEVE_STRIPE_FRACTION)
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(treatment.backdropStart, treatment.backdropEnd),
-                    ),
-                ),
-        ) {
-            val coverUrl = remember(category.thumbnailUrl) {
-                upsizeArtworkUrl(category.thumbnailUrl, 360)
-            }
-            if (!coverUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = coverUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = treatment.duotoneFilter,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+        val coverUrl = remember(category.thumbnailUrl) {
+            upsizeArtworkUrl(category.thumbnailUrl, 360)
+        }
+        if (!coverUrl.isNullOrBlank()) {
+            // Smooth horizontal DstIn feather replaces hard vertical seam with Apple-like editorial blend.
+            AsyncImage(
+                model = coverUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                colorFilter = treatment.duotoneFilter,
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.14f to Color.Black.copy(alpha = 0.18f),
+                                0.42f to Color.Black.copy(alpha = 0.85f),
+                                0.62f to Color.Black,
+                                1.00f to Color.Black,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            )
         }
 
         // Protective bottom scrim keeps category titles legible over busy/text-bearing artwork.
@@ -213,9 +227,9 @@ private fun DuotoneCategorySleeve(
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.34f to Color.Black.copy(alpha = 0.28f),
-                        0.68f to Color.Black.copy(alpha = 0.78f),
-                        1f to Color.Black.copy(alpha = 0.90f),
+                        0.38f to Color.Black.copy(alpha = 0.22f),
+                        0.72f to Color.Black.copy(alpha = 0.72f),
+                        1f to Color.Black.copy(alpha = 0.86f),
                     ),
                 ),
         )
@@ -224,25 +238,21 @@ private fun DuotoneCategorySleeve(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             Text(
                 text = category.title,
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     shadow = Shadow(
-                        color = Color.Black.copy(alpha = 0.45f),
+                        color = Color.Black.copy(alpha = 0.50f),
                         offset = Offset(0f, 1f),
-                        blurRadius = 4f,
+                        blurRadius = 6f,
                     ),
                 ),
                 color = Color.White,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.46f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }
     }

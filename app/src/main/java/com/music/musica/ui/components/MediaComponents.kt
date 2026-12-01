@@ -73,6 +73,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -81,11 +82,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -103,7 +103,11 @@ import com.music.musica.core.model.HomeShelf
 import com.music.musica.core.model.ShelfItem
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.formatDuration
+import com.music.musica.core.model.nextYouTubeThumbnailFallback
 import com.music.musica.core.model.upsizeArtworkUrl
+import com.music.musica.ui.haptics.LocalMusicaHaptics
+import com.music.musica.ui.haptics.MusicaHaptic
+import com.music.musica.ui.icons.MusicaIcons
 import com.music.musica.ui.theme.IosGreenDark
 import com.music.musica.ui.theme.IosGreenLight
 import com.music.musica.ui.theme.MusicaAccentRed
@@ -119,7 +123,9 @@ fun ArtworkImage(
     cornerRadius: Dp = 10.dp,
     circle: Boolean = false,
 ) {
-    val shape = if (circle) CircleShape else RoundedCornerShape(cornerRadius)
+    val shape = remember(circle, cornerRadius) {
+        if (circle) CircleShape else ContinuousCornerShape(cornerRadius)
+    }
     val context = coil3.compose.LocalPlatformContext.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val requestPx = when {
@@ -128,12 +134,24 @@ fun ArtworkImage(
         else -> 544
     }
     val decodePx = with(density) { size.roundToPx().coerceAtLeast(64) }
-    var useRawFallback by remember(url) { mutableStateOf(false) }
-    val resolvedUrl = remember(url, requestPx, useRawFallback) {
-        if (url.isNullOrBlank()) null
-        else if (useRawFallback) url
-        else upsizeArtworkUrl(url, requestPx)
+    val candidates = remember(url, requestPx) {
+        buildList {
+            if (!url.isNullOrBlank()) {
+                val upgraded = upsizeArtworkUrl(url, requestPx)
+                if (!upgraded.isNullOrBlank()) {
+                    add(upgraded)
+                    var step = nextYouTubeThumbnailFallback(upgraded)
+                    while (step != null && step !in this) {
+                        add(step)
+                        step = nextYouTubeThumbnailFallback(step)
+                    }
+                }
+                if (url !in this) add(url)
+            }
+        }
     }
+    var candidateIndex by remember(url, requestPx) { mutableIntStateOf(0) }
+    val resolvedUrl = candidates.getOrNull(candidateIndex)
     val model = remember(resolvedUrl, decodePx) {
         if (resolvedUrl.isNullOrBlank()) {
             null
@@ -164,8 +182,8 @@ fun ArtworkImage(
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 onError = {
-                    if (!useRawFallback && resolvedUrl != url) {
-                        useRawFallback = true
+                    if (candidateIndex + 1 < candidates.size) {
+                        candidateIndex++
                     }
                 },
                 modifier = Modifier.matchParentSize(),
@@ -189,7 +207,9 @@ fun SongRow(
     onPlayNext: (() -> Unit)? = null,
     onAddToQueue: (() -> Unit)? = null,
 ) {
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalMusicaHaptics.current
+    val heldHost = LocalHeldMenuHost.current
+    val capture = rememberHeldCaptureController()
     SwipeToQueueBox(
         enabled = onPlayNext != null || onAddToQueue != null,
         onPlayNext = onPlayNext,
@@ -200,12 +220,19 @@ fun SongRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heldCaptureSource(capture)
                     .combinedClickable(
                         onClick = onClick,
                         onLongClick = onMoreClick?.let { menu ->
                             {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                menu()
+                                haptics.play(MusicaHaptic.Expand)
+                                if (heldHost != null) {
+                                    capture.triggerCapture { snap ->
+                                        heldHost.openSong(song = song, snapshot = snap, onPreviewClick = onClick)
+                                    }
+                                } else {
+                                    menu()
+                                }
                             }
                         },
                     )
@@ -336,16 +363,25 @@ fun CompactTrackRow(
     isDownloaded: Boolean = false,
     onMoreClick: (() -> Unit)? = null,
 ) {
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalMusicaHaptics.current
+    val heldHost = LocalHeldMenuHost.current
+    val capture = rememberHeldCaptureController()
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .heldCaptureSource(capture)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onMoreClick?.let { menu ->
                     {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        menu()
+                        haptics.play(MusicaHaptic.Expand)
+                        if (heldHost != null) {
+                            capture.triggerCapture { snap ->
+                                heldHost.openSong(song = song, snapshot = snap, onPreviewClick = onClick)
+                            }
+                        } else {
+                            menu()
+                        }
                     }
                 },
             )
@@ -492,17 +528,40 @@ fun MediaCard(
     cardWidth: Dp = 150.dp,
 ) {
     val isArtist = item is ShelfItem.Artist
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalMusicaHaptics.current
+    val heldHost = LocalHeldMenuHost.current
+    val capture = rememberHeldCaptureController()
+    val cardShape = remember { ContinuousCornerShape(12.dp) }
     Column(
         modifier = modifier
             .width(cardWidth)
-            .clip(RoundedCornerShape(12.dp))
+            .tactilePressScale(pressedScale = 0.97f)
+            .heldCaptureSource(capture)
+            .clip(cardShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick?.let { menu ->
                     {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        menu()
+                        haptics.play(MusicaHaptic.Expand)
+                        if (heldHost != null) {
+                            when (item) {
+                                is ShelfItem.Track -> capture.triggerCapture { snap ->
+                                    heldHost.openSong(song = item.song, snapshot = snap, onPreviewClick = onClick)
+                                }
+                                else -> {
+                                    val browse = BrowseActionTarget.fromShelfItem(item)
+                                    if (browse != null) {
+                                        capture.triggerCapture { snap ->
+                                            heldHost.openBrowse(target = browse, snapshot = snap, onPreviewClick = onClick)
+                                        }
+                                    } else {
+                                        menu()
+                                    }
+                                }
+                            }
+                        } else {
+                            menu()
+                        }
                     }
                 },
             ),
@@ -562,18 +621,28 @@ fun VideoShelfCard(
     isPlaying: Boolean = true,
     onLongClick: (() -> Unit)? = null,
 ) {
-    val haptics = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(12.dp)
+    val haptics = LocalMusicaHaptics.current
+    val heldHost = LocalHeldMenuHost.current
+    val capture = rememberHeldCaptureController()
+    val shape = remember { ContinuousCornerShape(12.dp) }
     Column(
         modifier = modifier
             .width(248.dp)
+            .tactilePressScale(pressedScale = 0.97f)
+            .heldCaptureSource(capture)
             .clip(shape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick?.let { menu ->
                     {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        menu()
+                        haptics.play(MusicaHaptic.Expand)
+                        if (heldHost != null && item is ShelfItem.Track) {
+                            capture.triggerCapture { snap ->
+                                heldHost.openSong(song = item.song, snapshot = snap, onPreviewClick = onClick)
+                            }
+                        } else {
+                            menu()
+                        }
                     }
                 },
             ),
@@ -854,7 +923,7 @@ fun IosSwitch(
     contentDescription: String? = null,
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalMusicaHaptics.current
     val reduceAnimation = LocalReduceAnimation.current
     val activeGreen = if (isDark) IosGreenDark else IosGreenLight
     val trackColor by animateColorAsState(
@@ -864,7 +933,7 @@ fun IosSwitch(
     )
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 22.dp else 2.dp,
-        animationSpec = if (reduceAnimation) snap() else spring(stiffness = 480f, dampingRatio = 0.78f),
+        animationSpec = if (reduceAnimation) snap() else spring(stiffness = 700f, dampingRatio = 0.78f),
         label = "ios_switch_thumb",
     )
     Box(
@@ -879,7 +948,7 @@ fun IosSwitch(
                             value = checked,
                             role = Role.Switch,
                             onValueChange = { next ->
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.play(if (next) MusicaHaptic.ToggleOn else MusicaHaptic.ToggleOff)
                                 onCheckedChange(next)
                             },
                         )
@@ -991,7 +1060,7 @@ fun SongActionsSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 QuickActionTile(
-                    icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    icon = if (isLiked) MusicaIcons.StarFilled else MusicaIcons.StarOutline,
                     label = stringResource(if (isLiked) R.string.action_liked else R.string.action_like),
                     tint = if (isLiked) MusicaAccentRed else fg,
                     onClick = { onToggleLike(); onDismiss() },

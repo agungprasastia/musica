@@ -33,12 +33,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -47,10 +49,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -58,18 +58,19 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.music.musica.R
 import com.music.musica.core.model.Song
 import com.music.musica.ui.components.AnimatedPlayingBars
 import com.music.musica.ui.components.ArtworkImage
+import com.music.musica.ui.components.ContinuousCornerShape
 import com.music.musica.ui.components.ExplicitSongTitle
 import com.music.musica.ui.components.LocalReduceAnimation
+import com.music.musica.ui.haptics.LocalMusicaHaptics
+import com.music.musica.ui.haptics.MusicaHaptic
 import com.music.musica.ui.theme.MusicaAccentRed
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /**
  * Interactive Queue Panel featuring:
@@ -212,7 +213,7 @@ private fun QueueSwipeDragRow(
     onRemove: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalMusicaHaptics.current
     val density = LocalDensity.current
     val reduceAnimation = LocalReduceAnimation.current
     val removeThresholdPx = with(density) { 88.dp.toPx() }
@@ -220,14 +221,18 @@ private fun QueueSwipeDragRow(
     val moveUpLabel = stringResource(R.string.a11y_move_up)
     val moveDownLabel = stringResource(R.string.a11y_move_down)
     val removeLabel = stringResource(R.string.a11y_remove_from_queue)
+    val rowShape = remember { ContinuousCornerShape(14.dp) }
 
-    val swipeX = remember { Animatable(0f) }
+    val settleSwipeX = remember { Animatable(0f) }
+    var isSwiping by remember { mutableStateOf(false) }
+    var liveSwipeX by remember { mutableFloatStateOf(0f) }
     var dragAccumY by remember { mutableFloatStateOf(0f) }
     var liveIdx by remember { mutableIntStateOf(index) }
     val currentIndex by androidx.compose.runtime.rememberUpdatedState(index)
     val currentTotalCount by androidx.compose.runtime.rememberUpdatedState(totalCount)
     val currentOnMove by androidx.compose.runtime.rememberUpdatedState(onMove)
     val currentOnRemove by androidx.compose.runtime.rememberUpdatedState(onRemove)
+    val currentSwipeX: () -> Float = { if (isSwiping) liveSwipeX else settleSwipeX.value }
 
     val rowCustomActions = remember(index, totalCount, moveUpLabel, moveDownLabel, removeLabel) {
         buildList {
@@ -260,64 +265,88 @@ private fun QueueSwipeDragRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(rowShape)
             .pointerInput(reduceAnimation) {
                 try {
                     detectHorizontalDragGestures(
+                        onDragStart = {
+                            liveSwipeX = settleSwipeX.value
+                            isSwiping = true
+                        },
                         onDragEnd = {
-                            if (swipeX.value <= -removeThresholdPx) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                scope.launch { swipeX.snapTo(0f) }
+                            val released = liveSwipeX
+                            isSwiping = false
+                            liveSwipeX = 0f
+                            if (released <= -removeThresholdPx) {
+                                haptics.play(MusicaHaptic.Slam)
+                                scope.launch { settleSwipeX.snapTo(0f) }
                                 currentOnRemove()
                             } else {
                                 scope.launch {
+                                    settleSwipeX.snapTo(released)
                                     if (reduceAnimation) {
-                                        swipeX.snapTo(0f)
+                                        settleSwipeX.snapTo(0f)
                                     } else {
-                                        swipeX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                                        settleSwipeX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
                                     }
                                 }
                             }
                         },
                         onDragCancel = {
+                            val released = liveSwipeX
+                            isSwiping = false
+                            liveSwipeX = 0f
                             scope.launch {
-                                if (reduceAnimation) swipeX.snapTo(0f) else swipeX.animateTo(0f, spring())
+                                settleSwipeX.snapTo(released)
+                                if (reduceAnimation) settleSwipeX.snapTo(0f) else settleSwipeX.animateTo(0f, spring())
                             }
                         },
                         onHorizontalDrag = { _, dragAmount ->
-                            val next = (swipeX.value + dragAmount).coerceIn(-removeThresholdPx * 1.4f, 0f)
-                            scope.launch { swipeX.snapTo(next) }
+                            liveSwipeX = (liveSwipeX + dragAmount).coerceIn(-removeThresholdPx * 1.4f, 0f)
                         },
                     )
                 } finally {
-                    scope.launch { swipeX.snapTo(0f) }
+                    isSwiping = false
+                    liveSwipeX = 0f
                 }
             },
     ) {
-        // Red swipe-to-remove background
-        if (swipeX.value < -2f) {
-            val progress = (abs(swipeX.value) / removeThresholdPx).coerceIn(0f, 1f)
-            Box(
+        // Draw-phase red swipe-to-remove backdrop (zero recomposition per drag pixel)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .drawBehind {
+                    val sx = currentSwipeX()
+                    if (sx < -1.5f) {
+                        val p = (abs(sx) / removeThresholdPx).coerceIn(0f, 1f)
+                        drawRect(MusicaAccentRed.copy(alpha = 0.35f + 0.55f * p))
+                    }
+                }
+                .padding(end = 20.dp),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = stringResource(R.string.action_delete),
+                tint = Color.White,
                 modifier = Modifier
-                    .matchParentSize()
-                    .background(MusicaAccentRed.copy(alpha = 0.35f + 0.55f * progress))
-                    .padding(end = 20.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = stringResource(R.string.action_delete),
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
+                    .size(22.dp)
+                    .graphicsLayer {
+                        val sx = currentSwipeX()
+                        val p = if (sx < -1.5f) (abs(sx) / removeThresholdPx).coerceIn(0f, 1f) else 0f
+                        alpha = if (p > 0.01f) 1f else 0f
+                        val s = 0.8f + 0.25f * p
+                        scaleX = s
+                        scaleY = s
+                    },
+            )
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(swipeX.value.roundToInt(), 0) }
-                .clip(RoundedCornerShape(14.dp))
+                .graphicsLayer { translationX = currentSwipeX() }
+                .clip(rowShape)
                 .background(
                     if (isCurrent) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f),
                 )
@@ -380,7 +409,7 @@ private fun QueueSwipeDragRow(
                                 onDragStart = {
                                     dragAccumY = 0f
                                     liveIdx = currentIndex
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(MusicaHaptic.Tick)
                                 },
                                 onDragEnd = { dragAccumY = 0f },
                                 onDragCancel = { dragAccumY = 0f },
@@ -391,13 +420,13 @@ private fun QueueSwipeDragRow(
                                     if (dragAccumY >= slotHeightPx && liveIdx < count - 1) {
                                         dragAccumY -= slotHeightPx
                                         val nextIdx = liveIdx + 1
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        haptics.play(MusicaHaptic.Tick)
                                         currentOnMove(liveIdx, nextIdx)
                                         liveIdx = nextIdx
                                     } else if (dragAccumY <= -slotHeightPx && liveIdx > 0) {
                                         dragAccumY += slotHeightPx
                                         val prevIdx = liveIdx - 1
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        haptics.play(MusicaHaptic.Tick)
                                         currentOnMove(liveIdx, prevIdx)
                                         liveIdx = prevIdx
                                     }

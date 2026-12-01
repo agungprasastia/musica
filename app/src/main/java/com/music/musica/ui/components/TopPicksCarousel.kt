@@ -66,9 +66,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -79,11 +77,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.music.musica.R
+import com.music.musica.core.model.BrowseType
 import com.music.musica.core.model.TopPick
 import com.music.musica.core.model.TopPickKind
 import com.music.musica.core.model.TopPickMood
 import com.music.musica.core.model.smartCropArtworkUrl
 import com.music.musica.core.model.upsizeArtworkUrl
+import com.music.musica.ui.haptics.LocalMusicaHaptics
+import com.music.musica.ui.haptics.MusicaHaptic
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlin.math.PI
@@ -95,7 +96,7 @@ import kotlin.math.sin
 private const val TOP_PICK_RATIO = 0.75f
 private const val TOP_PICK_FRACTION = 0.60f
 private val TOP_PICK_MAX_WIDTH = 280.dp
-private val TopPickShape = RoundedCornerShape(12.dp)
+private val TopPickShape = ContinuousCornerShape(14.dp)
 private val PhotoEyebrowColor = Color.White.copy(alpha = 0.68f)
 
 private const val STATION_PERIOD_MS = 9_000
@@ -217,12 +218,31 @@ fun TopPicksSkeleton(
     }
 }
 
-private fun TopPick.supportsLongPress(): Boolean = when (kind) {
-    TopPickKind.LATEST_RELEASE -> !browseId.isNullOrBlank()
+private fun TopPick.supportsLongPress(): Boolean = toBrowseActionTarget() != null
+
+private fun TopPick.toBrowseActionTarget(): BrowseActionTarget? = when (kind) {
+    TopPickKind.LATEST_RELEASE -> browseId?.takeIf { it.isNotBlank() }?.let { id ->
+        BrowseActionTarget(
+            browseId = id,
+            type = if (id.startsWith("VL")) BrowseType.PLAYLIST else BrowseType.ALBUM,
+            title = title,
+            subtitle = artistName ?: subtitle.ifBlank { null },
+            thumbnailUrl = images.firstOrNull(),
+            params = fallbackParams,
+        )
+    }
     TopPickKind.FEATURED_ARTIST,
     TopPickKind.ARTIST_AND_SIMILAR,
-    -> !artistBrowseId.isNullOrBlank()
-    else -> false
+    -> artistBrowseId?.takeIf { it.isNotBlank() }?.let { artistId ->
+        BrowseActionTarget(
+            browseId = artistId,
+            type = BrowseType.ARTIST,
+            title = artistName ?: title,
+            subtitle = subtitle.ifBlank { null },
+            thumbnailUrl = images.firstOrNull(),
+        )
+    }
+    else -> null
 }
 
 private data class TopPickCaption(
@@ -300,11 +320,15 @@ private fun TopPickCard(
     onLongClick: ((TopPick) -> Unit)? = null,
 ) {
     val caption = rememberCardCaption(pick, listenerName)
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalMusicaHaptics.current
+    val heldHost = LocalHeldMenuHost.current
+    val capture = rememberHeldCaptureController()
 
     Box(
         modifier = modifier
             .aspectRatio(TOP_PICK_RATIO)
+            .tactilePressScale(pressedScale = 0.97f)
+            .heldCaptureSource(capture)
             .clip(TopPickShape)
             .thumbnailBorder(TopPickShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -312,8 +336,19 @@ private fun TopPickCard(
                 onClick = { onClick(pick, caption.title) },
                 onLongClick = onLongClick?.let { handler ->
                     {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        handler(pick)
+                        haptics.play(MusicaHaptic.Expand)
+                        val browseTarget = pick.toBrowseActionTarget()
+                        if (heldHost != null && browseTarget != null) {
+                            capture.triggerCapture { snap ->
+                                heldHost.openBrowse(
+                                    target = browseTarget,
+                                    snapshot = snap,
+                                    onPreviewClick = { onClick(pick, caption.title) },
+                                )
+                            }
+                        } else {
+                            handler(pick)
+                        }
                     }
                 },
             ),

@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import com.music.musica.core.model.Song
 import com.music.musica.data.backup.MusicaBackupV2
 import com.music.musica.ui.components.BrowseActionTarget
+import com.music.musica.ui.components.HeldMenuHostState
 import com.music.musica.ui.player.LyricsShareLine
 import com.music.musica.ui.screens.SettingsModalRequest
 import com.music.musica.ui.screens.TrackSortOrder
@@ -47,6 +48,7 @@ internal class MusicaOverlayState {
     var detailSortMenu by mutableStateOf<DetailSortMenuRequest?>(null)
     var lyricsShareRequest by mutableStateOf<LyricsShareRequest?>(null)
     var pendingBackupImport by mutableStateOf<Pair<String, MusicaBackupV2>?>(null)
+    val heldMenu = HeldMenuHostState()
 
     fun openSongActions(song: Song, fromPlayer: Boolean) {
         actionMenuFromPlayer = fromPlayer
@@ -74,6 +76,7 @@ internal class MusicaOverlayState {
             detailSortMenu != null ||
             lyricsShareRequest != null ||
             pendingBackupImport != null ||
+            heldMenu.activeTarget != null ||
             (showUpdateDialog && hasAvailableUpdate)
 }
 

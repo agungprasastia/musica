@@ -339,6 +339,8 @@
     <string name="theme_dark">Gelap</string>
     <string name="settings_frosted_glass">Efek Kaca Buram</string>
     <string name="settings_frosted_glass_desc">Blur transparan pada bar dan lembaran menu</string>
+    <string name="settings_glass_performance">Mode Performa Kaca</string>
+    <string name="settings_glass_performance_desc">Gunakan blur kaca lebih ringan tanpa refraksi lensa optik</string>
     <string name="settings_reduce_animation">Kurangi Animasi</string>
     <string name="settings_reduce_animation_desc">Sederhanakan mesh gradient dan transisi</string>
     <string name="settings_hide_top_picks">Sembunyikan Pilihan Utama</string>

@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
@@ -104,6 +105,7 @@ import com.music.musica.ui.components.LiquidGlassDialog
 import com.music.musica.ui.components.LiquidGlassMenuRow
 import com.music.musica.ui.components.PillSegmentedControl
 import com.music.musica.ui.components.ThinSlider
+import com.music.musica.ui.components.backdrop.isOpticalGlassSupported
 import com.music.musica.ui.components.glassCard
 import com.music.musica.ui.components.glassContentColor
 import com.music.musica.ui.components.lightweightGlass
@@ -155,6 +157,7 @@ fun SettingsScreen(
     onSetShowVolumeSlider: (Boolean) -> Unit,
     onSetShowRemainingTime: (Boolean) -> Unit,
     onSetFrostedGlass: (Boolean) -> Unit,
+    onSetGlassPerformanceMode: (Boolean) -> Unit = {},
     onSetReduceAnimation: (Boolean) -> Unit,
     onSetHideTopPicks: (Boolean) -> Unit = {},
     onSetPreferWordLyrics: (Boolean) -> Unit,
@@ -226,9 +229,10 @@ fun SettingsScreen(
             stringResource(R.string.settings_show_volume),
             stringResource(R.string.settings_show_remaining),
             stringResource(R.string.settings_frosted_glass),
+            stringResource(R.string.settings_glass_performance),
             stringResource(R.string.settings_reduce_animation),
             stringResource(R.string.settings_hide_top_picks),
-            "appearance tampilan theme tema dark gelap light terang system sistem player backdrop latar blur frosted glass kaca buram cover sampul volume remaining sisa waktu animation animasi mesh top picks pilihan utama home beranda",
+            "appearance tampilan theme tema dark gelap light terang system sistem player backdrop latar blur frosted glass kaca buram performance performa refraction refraksi cover sampul volume remaining sisa waktu animation animasi mesh top picks pilihan utama home beranda",
         ),
     )
     val showLyrics = matchesSettingsQuery(
@@ -576,6 +580,16 @@ fun SettingsScreen(
                             checked = settings.frostedGlassEnabled,
                             onCheckedChange = onSetFrostedGlass,
                         )
+                        if (isOpticalGlassSupported() && settings.frostedGlassEnabled) {
+                            GroupDivider()
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.Speed,
+                                title = stringResource(R.string.settings_glass_performance),
+                                subtitle = stringResource(R.string.settings_glass_performance_desc),
+                                checked = settings.glassPerformanceMode,
+                                onCheckedChange = onSetGlassPerformanceMode,
+                            )
+                        }
                         GroupDivider()
                         SettingsSwitchRow(
                             icon = Icons.Rounded.Animation,

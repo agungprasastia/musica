@@ -22,6 +22,7 @@ import com.music.musica.playback.PlayerUiState
 import com.music.musica.ui.navigation.AppRoute
 import com.music.musica.ui.player.LyricsShareLine
 import com.music.musica.ui.player.NowPlayingSheet
+import com.music.musica.ui.player.PlayerSheetMotion
 import com.music.musica.ui.player.SyncedLyricsPanel
 import com.music.musica.ui.screens.DetailScreen
 import com.music.musica.ui.screens.DownloadsScreen
@@ -83,6 +84,7 @@ internal fun SettingsOverlayHost(
         onSetShowVolumeSlider = vm::setShowVolumeSlider,
         onSetShowRemainingTime = vm::setShowRemainingTime,
         onSetFrostedGlass = vm::setFrostedGlass,
+        onSetGlassPerformanceMode = vm::setGlassPerformanceMode,
         onSetReduceAnimation = vm::setReduceAnimation,
         onSetHideTopPicks = vm::setHideTopPicks,
         onSetPreferWordLyrics = vm::setPreferWordLyrics,
@@ -227,6 +229,7 @@ internal fun NowPlayingOverlayHost(
     onOpenLyricsOffset: () -> Unit,
     onOpenLyricsShare: (Song, List<LyricsShareLine>, Bitmap?) -> Unit,
     onOpenAudioOutput: () -> Unit,
+    sheetMotion: PlayerSheetMotion? = null,
 ) {
     val progressState = vm.playbackProgress.collectAsStateWithLifecycle()
     val progressProvider = remember(progressState) { { progressState.value } }
@@ -309,6 +312,7 @@ internal fun NowPlayingOverlayHost(
         onOpenMoreActions = onOpenMoreActions,
         onOpenLyricsProviders = onOpenLyricsProviders,
         onOpenAudioOutput = onOpenAudioOutput,
+        sheetMotion = sheetMotion,
     )
 }
 

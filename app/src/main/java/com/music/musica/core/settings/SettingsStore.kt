@@ -41,6 +41,7 @@ data class UserSettings(
     val sleepTimerFadeOut: Boolean = true,
     val audioCacheLimitMb: Int = 512,
     val frostedGlassEnabled: Boolean = true,
+    val glassPerformanceMode: Boolean = false,
     val reduceAnimation: Boolean = false,
     val hideTopPicks: Boolean = false,
     val homeSignInBannerDismissed: Boolean = false,
@@ -93,6 +94,7 @@ class SettingsStore internal constructor(
         val SLEEP_FADE_OUT = booleanPreferencesKey("sleep_fade_out")
         val AUDIO_CACHE_LIMIT_MB = intPreferencesKey("audio_cache_limit_mb")
         val FROSTED_GLASS = booleanPreferencesKey("frosted_glass")
+        val GLASS_PERFORMANCE_MODE = booleanPreferencesKey("glass_performance_mode")
         val REDUCE_ANIMATION = booleanPreferencesKey("reduce_animation")
         val HIDE_TOP_PICKS = booleanPreferencesKey("hide_top_picks")
         val HOME_SIGNIN_BANNER_DISMISSED = booleanPreferencesKey("home_signin_banner_dismissed")
@@ -167,6 +169,7 @@ class SettingsStore internal constructor(
             sleepTimerFadeOut = prefs[Keys.SLEEP_FADE_OUT] ?: true,
             audioCacheLimitMb = (prefs[Keys.AUDIO_CACHE_LIMIT_MB] ?: 512).coerceIn(128, 4096),
             frostedGlassEnabled = prefs[Keys.FROSTED_GLASS] ?: true,
+            glassPerformanceMode = prefs[Keys.GLASS_PERFORMANCE_MODE] ?: false,
             reduceAnimation = prefs[Keys.REDUCE_ANIMATION] ?: false,
             hideTopPicks = prefs[Keys.HIDE_TOP_PICKS] ?: false,
             homeSignInBannerDismissed = prefs[Keys.HOME_SIGNIN_BANNER_DISMISSED] ?: false,
@@ -242,6 +245,10 @@ class SettingsStore internal constructor(
 
     suspend fun setFrostedGlass(enabled: Boolean) {
         dataStore.edit { it[Keys.FROSTED_GLASS] = enabled }
+    }
+
+    suspend fun setGlassPerformanceMode(enabled: Boolean) {
+        dataStore.edit { it[Keys.GLASS_PERFORMANCE_MODE] = enabled }
     }
 
     suspend fun setReduceAnimation(enabled: Boolean) {
@@ -400,6 +407,7 @@ class SettingsStore internal constructor(
             prefs[Keys.SLEEP_FADE_OUT] = restored.sleepTimerFadeOut
             prefs[Keys.AUDIO_CACHE_LIMIT_MB] = restored.audioCacheLimitMb.coerceIn(128, 4096)
             prefs[Keys.FROSTED_GLASS] = restored.frostedGlassEnabled
+            prefs[Keys.GLASS_PERFORMANCE_MODE] = restored.glassPerformanceMode
             prefs[Keys.REDUCE_ANIMATION] = restored.reduceAnimation
             prefs[Keys.HIDE_TOP_PICKS] = restored.hideTopPicks
             prefs[Keys.APP_LANGUAGE] = restored.appLanguage.name

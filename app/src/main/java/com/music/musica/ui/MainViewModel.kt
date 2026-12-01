@@ -335,6 +335,7 @@ class MainViewModel internal constructor(
     fun setSleepTimerFadeOut(enabled: Boolean) = settingsAndUpdates.setSleepTimerFadeOut(enabled)
     fun setAudioCacheLimitMb(mb: Int) = settingsAndUpdates.setAudioCacheLimitMb(mb)
     fun setFrostedGlass(enabled: Boolean) = settingsAndUpdates.setFrostedGlass(enabled)
+    fun setGlassPerformanceMode(enabled: Boolean) = settingsAndUpdates.setGlassPerformanceMode(enabled)
     fun setReduceAnimation(enabled: Boolean) = settingsAndUpdates.setReduceAnimation(enabled)
     fun setHideTopPicks(hidden: Boolean) = settingsAndUpdates.setHideTopPicks(hidden)
     fun setSyncPlaybackHistoryToYtm(enabled: Boolean) = settingsAndUpdates.setSyncPlaybackHistoryToYtm(enabled)

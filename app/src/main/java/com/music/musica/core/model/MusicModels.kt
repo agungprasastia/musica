@@ -5,6 +5,8 @@ import kotlinx.serialization.Serializable
 
 private val GOOGLE_THUMB_REGEX = Regex("""=w\d+-h\d+[^?&\s]*""")
 private val GOOGLE_S_SIZE_REGEX = Regex("""=s\d+[^?&\s]*""")
+private val YT_THUMB_NAME_REGEX = Regex("""/(default|mqdefault|hqdefault|sddefault|hq720|maxresdefault)\.([a-zA-Z0-9]+)""")
+private val YT_UPGRADED_RENDITIONS = setOf("sddefault", "hq720", "maxresdefault")
 
 @Immutable
 @Serializable
@@ -44,7 +46,10 @@ data class Song(
 
 fun upsizeArtworkUrl(url: String?, sizePx: Int = 544): String? {
     if (url.isNullOrBlank()) return null
-    // Signed or query-authenticated YouTube/Google thumbnails (e.g. ?sqp=..., -s-, or /image/mixart)
+    if (isYouTubeThumbnailHost(url)) {
+        return upgradeYouTubeThumbnail(url, sizePx)
+    }
+    // Signed or query-authenticated Google thumbnails (e.g. ?sqp=..., -s-, or /image/mixart)
     // fail with HTTP 400/403 if their size suffix is rewritten.
     if (url.contains('?') || url.contains("-s-")) return url
     if (GOOGLE_THUMB_REGEX.containsMatchIn(url)) {
@@ -55,6 +60,51 @@ fun upsizeArtworkUrl(url: String?, sizePx: Int = 544): String? {
     }
     return url
 }
+
+/**
+ * Returns the next lower-resolution YouTube thumbnail rendition when an upgraded rendition
+ * (e.g. `maxresdefault`) answers 404 for older or low-resolution uploads:
+ * `maxresdefault` -> `sddefault` -> `hqdefault` -> `null`.
+ */
+fun nextYouTubeThumbnailFallback(url: String?): String? {
+    if (url.isNullOrBlank() || !isYouTubeThumbnailHost(url)) return null
+    val match = YT_THUMB_NAME_REGEX.find(url) ?: return null
+    val next = when (match.groupValues[1]) {
+        "maxresdefault", "hq720" -> "sddefault"
+        "sddefault" -> "hqdefault"
+        else -> return null
+    }
+    return withYouTubeRendition(url, match, next)
+}
+
+internal fun isYouTubeThumbnailHost(url: String): Boolean {
+    val host = url.substringAfter("://", "")
+        .ifEmpty { url.substringAfter("//", "") }
+        .substringBefore('/')
+        .substringBefore(':')
+        .substringBefore('?')
+        .lowercase()
+    return host == "i.ytimg.com" || host.endsWith(".ytimg.com") ||
+        host == "img.youtube.com" || host.endsWith(".youtube.com")
+}
+
+private fun upgradeYouTubeThumbnail(url: String, px: Int): String {
+    val match = YT_THUMB_NAME_REGEX.find(url) ?: return url
+    val current = match.groupValues[1]
+    val target = when {
+        px >= 480 -> "maxresdefault"
+        px >= 240 -> "sddefault"
+        current in YT_UPGRADED_RENDITIONS -> "hqdefault"
+        else -> return url
+    }
+    // Even if rendition name matches (e.g. sddefault.jpg?sqp=...), strip the signed crop query
+    // so YouTube serves the full uncropped rendition instead of a tiny 60/120px cropped square.
+    return if (target == current && !url.contains('?')) url else withYouTubeRendition(url, match, target)
+}
+
+private fun withYouTubeRendition(url: String, match: MatchResult, rendition: String): String =
+    (url.substring(0, match.range.first) + "/$rendition.${match.groupValues[2]}" + url.substring(match.range.last + 1))
+        .substringBefore('?')
 
 /**
  * Formats an artwork URL for portrait (`3:4`) or smart-cropped square artist portraits:

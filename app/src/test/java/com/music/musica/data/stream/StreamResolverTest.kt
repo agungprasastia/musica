@@ -244,4 +244,45 @@ class StreamResolverTest {
         assertEquals(1, probeCalls)
         assertEquals(2, callCount)
     }
+
+    @Test
+    fun resolve_notifiesRefusedStreamOnInvalidateAndProbeRejection() = runTest {
+        val refused = mutableListOf<String>()
+        var attempt = 0
+        val primary = object : StreamSource {
+            override val name: String = "ITX"
+            override suspend fun resolve(videoId: String, maxKbps: Int): ResolvedStream {
+                attempt++
+                return ResolvedStream(
+                    videoId = videoId,
+                    url = "https://cdn/$videoId-client$attempt",
+                    sourceClient = "InnerTubeX:CLIENT_$attempt",
+                )
+            }
+
+            override fun onStreamRefused(videoId: String, stream: ResolvedStream) {
+                refused += stream.sourceClient
+            }
+        }
+        val fallback = FakeSource("NewPipe") { id, _ ->
+            ResolvedStream(videoId = id, url = "https://fallback/$id", sourceClient = "NewPipeFallback")
+        }
+        val resolver = StreamResolver(
+            primary = primary,
+            fallback = fallback,
+            prober = object : StreamProber {
+                override suspend fun isPlayable(stream: ResolvedStream) = stream.sourceClient == "NewPipeFallback"
+            },
+            probeOnFirstResolve = false,
+        )
+
+        val first = resolver.resolve("vidRefuse").getOrThrow()
+        assertEquals("InnerTubeX:CLIENT_1", first.sourceClient)
+
+        // Simulating ExoPlayer failure -> invalidate + forceRefresh should notify refused client 1 and probe-rejected client 2
+        resolver.invalidate("vidRefuse")
+        val retried = resolver.resolve("vidRefuse", forceRefresh = true).getOrThrow()
+        assertEquals("NewPipeFallback", retried.sourceClient)
+        assertEquals(listOf("InnerTubeX:CLIENT_1", "InnerTubeX:CLIENT_2"), refused)
+    }
 }

@@ -75,6 +75,32 @@ class StreamErrorAndPlayabilityTest {
             """{"playabilityStatus":{"status":"UNPLAYABLE","reason":"Available to Music Premium members only"}}""",
         ) as PlayabilityCheckResult.Unplayable
         assertTrue(premium.error is StreamError.LoginRequired)
+
+        val clientAppRefusal = parse(
+            """{"playabilityStatus":{"status":"UNPLAYABLE","reason":"The following content is not available on this app."}}""",
+        ) as PlayabilityCheckResult.Unplayable
+        assertTrue(clientAppRefusal.error is StreamError.Expired)
+        assertFalse(clientAppRefusal.error.isPermanent)
+    }
+
+    @Test
+    fun clientRotation_rotatesPastClientRestrictionRefusalInsteadOfAbortingAsNotFound() = runTest {
+        val visited = mutableListOf<String>()
+        val outcome = InnerTubeXSource.resolvePlayabilityWithRotation(
+            clients = listOf("WEB_REMIX", "ANDROID_MUSIC", "WEB"),
+        ) { client ->
+            visited += client
+            when (client) {
+                "WEB_REMIX" -> PlayabilityCheckResult.Unplayable(
+                    StreamError.Expired("The following content is not available on this app."),
+                )
+                "ANDROID_MUSIC" -> PlayabilityCheckResult.Playable
+                else -> error("Should stop once a playable client is found")
+            }
+        }
+
+        assertEquals(listOf("WEB_REMIX", "ANDROID_MUSIC"), visited)
+        assertEquals(InnerTubeXSource.PlayabilityRotationOutcome.Playable("ANDROID_MUSIC"), outcome)
     }
 
     @Test

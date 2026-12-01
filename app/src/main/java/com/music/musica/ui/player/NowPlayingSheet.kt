@@ -9,35 +9,18 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarBorder
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -53,45 +36,40 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
-import com.music.musica.R
 import com.music.musica.core.model.PlayerTheme
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.UiState
+import com.music.musica.core.model.nextYouTubeThumbnailFallback
 import com.music.musica.core.model.upsizeArtworkUrl
 import com.music.musica.data.lyrics.LyricsResult
 import com.music.musica.playback.AudioOutputDevice
 import com.music.musica.playback.PlaybackProgress
 import com.music.musica.playback.PlayerUiState
-import com.music.musica.ui.components.ExplicitBadge
+import com.music.musica.ui.components.ContinuousCornerShape
 import com.music.musica.ui.components.PlayerBackdrop
 import com.music.musica.ui.components.rememberArtworkTopBandLuminance
 import com.music.musica.ui.components.thumbnailBorder
+import com.music.musica.ui.haptics.LocalMusicaHaptics
+import com.music.musica.ui.haptics.MusicaHaptic
 import com.music.musica.ui.theme.rememberArtworkPalette
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -106,16 +84,16 @@ enum class NowPlayingTab {
     QUEUE,
 }
 
-private const val COLLAPSE_DURATION_MS = 420
 private const val LYRICS_DECK_IDLE_HIDE_MS = 5_000L
-private val TOP_STRIP_HEIGHT = 96.dp
+private val TOP_STRIP_HEIGHT = 32.dp
 private val COLLAPSED_THUMB_SIZE = 54.dp
 private val COLLAPSED_HEADER_GAP = 12.dp
 private val CREDITS_COLLAPSED_INSET = COLLAPSED_THUMB_SIZE + COLLAPSED_HEADER_GAP
 
 /**
- * Full-bleed editorial Now Playing sheet coordinating [PlayerBackdrop], shared-element artwork
- * collapse, [NowPlayingTopHeader], credits row, Lyrics/Queue subviews, and [NowPlayingLowerDeck].
+ * Full-bleed editorial Now Playing sheet coordinating [PlayerBackdrop], cross-layout MiniPlayer
+ * artwork flight via [LocalPlayerDock] and [PlayerSheetMotion], [NowPlayingTopHeader], credits
+ * row, Lyrics/Queue subviews, and [NowPlayingLowerDeck].
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -156,6 +134,7 @@ fun NowPlayingSheet(
     onOpenMoreActions: (Song) -> Unit,
     onOpenLyricsProviders: () -> Unit = {},
     onOpenAudioOutput: () -> Unit = {},
+    sheetMotion: PlayerSheetMotion? = null,
 ) {
     val song = playerState.currentSong ?: return
     val palette = rememberArtworkPalette(
@@ -164,11 +143,20 @@ fun NowPlayingSheet(
         reduceAnimation = reduceAnimation,
     )
     val topBandLuminance = rememberArtworkTopBandLuminance(song.thumbnailUrl)
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalMusicaHaptics.current
+    val dock = LocalPlayerDock.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val platformContext = LocalPlatformContext.current
     val backdropLayer = rememberGraphicsLayer()
+    val isClosing = sheetMotion?.isClosing == true
+
+    DisposableEffect(dock, reduceAnimation) {
+        dock?.attached = !reduceAnimation
+        onDispose {
+            dock?.attached = false
+        }
+    }
 
     var activeTab by remember { mutableStateOf(NowPlayingTab.ARTWORK) }
     var scrubbing by remember(song.videoId) { mutableStateOf(false) }
@@ -194,9 +182,17 @@ fun NowPlayingSheet(
     val collapseAnim = remember { Animatable(0f) }
     val queuePullAnim = remember { Animatable(0f) }
 
+    var draggingArt by remember { mutableStateOf(false) }
+    var liveArtSwipeX by remember { mutableFloatStateOf(0f) }
+    var liveDismissY by remember { mutableFloatStateOf(0f) }
+    var liveQueuePull by remember { mutableFloatStateOf(0f) }
+
     val dismissThresholdPx = with(density) { 150.dp.toPx() }
+    val dismissFlingVelocityPx = with(density) { 900.dp.toPx() }
     val skipThresholdPx = with(density) { 72.dp.toPx() }
+    val skipFlingVelocityPx = with(density) { 680.dp.toPx() }
     val queuePullRangePx = with(density) { 210.dp.toPx() }
+    val queueFlingVelocityPx = with(density) { 450.dp.toPx() }
 
     val targetCollapse = if (activeTab != NowPlayingTab.ARTWORK) 1f else 0f
     LaunchedEffect(targetCollapse, reduceAnimation) {
@@ -210,7 +206,11 @@ fun NowPlayingSheet(
         } else {
             collapseAnim.animateTo(
                 targetValue = targetCollapse,
-                animationSpec = tween(durationMillis = COLLAPSE_DURATION_MS, easing = FastOutSlowInEasing),
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 220f,
+                    visibilityThreshold = 0.001f,
+                ),
             )
         }
         if (targetCollapse == 0f) {
@@ -242,7 +242,7 @@ fun NowPlayingSheet(
         }
     }
 
-    BackHandler {
+    BackHandler(enabled = !isClosing) {
         when {
             lyricsPickingActive -> onLyricsPickingChange(false)
             activeTab != NowPlayingTab.ARTWORK -> activeTab = NowPlayingTab.ARTWORK
@@ -268,25 +268,37 @@ fun NowPlayingSheet(
         label = "sliding_deck_visibility",
     )
 
+    val pauseBreathTarget = when {
+        playerState.isPlaying || reduceAnimation -> 1f
+        fullBleedCoverArt -> 0.985f
+        else -> 0.86f
+    }
     val pauseBreathScale by animateFloatAsState(
-        targetValue = if (playerState.isPlaying || reduceAnimation) 1f else 0.86f,
+        targetValue = pauseBreathTarget,
         animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessLow),
-        label = "framed_art_pause_scale",
+        label = "art_pause_breath_scale",
     )
 
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val currentOnSkipNext by rememberUpdatedState(onSkipNext)
     val currentOnSkipPrevious by rememberUpdatedState(onSkipPrevious)
+    val currentSheetMotion by rememberUpdatedState(sheetMotion)
 
+    val currentDismissY: () -> Float = { if (draggingArt) liveDismissY else dismissOffsetY.value }
+    val currentArtSwipeX: () -> Float = { if (draggingArt) liveArtSwipeX else artSwipeX.value }
+    val currentQueuePull: () -> Float = { if (draggingArt) liveQueuePull else queuePullAnim.value }
+    val openFractionProvider: () -> Float = {
+        if (sheetMotion != null && dock != null && !reduceAnimation) {
+            dock.openFraction()
+        } else {
+            1f
+        }
+    }
+
+    CompositionLocalProvider(LocalPlayerVibrancy provides true) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .offset { IntOffset(0, dismissOffsetY.value.roundToInt()) }
-            .graphicsLayer {
-                val cornerPx = ((dismissOffsetY.value / dismissThresholdPx).coerceIn(0f, 1f) * 32.dp.toPx())
-                shape = RoundedCornerShape(topStart = cornerPx, topEnd = cornerPx)
-                clip = cornerPx > 0.5f
-            }
             .then(if (playerHazeState != null) Modifier.hazeSource(playerHazeState) else Modifier),
     ) {
         val screenW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -294,12 +306,12 @@ fun NowPlayingSheet(
         val fontScale = density.fontScale.coerceAtLeast(1f)
         val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
         val navBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
-        val topStripHeightDp = maxOf(TOP_STRIP_HEIGHT, (48f + maxOf(48f, 24f * fontScale)).dp)
+        val topStripHeightDp = maxOf(TOP_STRIP_HEIGHT, (19f + 13f * fontScale).dp)
         val topStripHeightPx = with(density) { topStripHeightDp.toPx() }
         val horizontalPadPx = with(density) { 26.dp.toPx() }
         val collapsedThumbPx = with(density) { COLLAPSED_THUMB_SIZE.toPx() }
         val collapsedThumbX = horizontalPadPx
-        val collapsedThumbY = statusTopPx + topStripHeightPx
+        val collapsedThumbY = statusTopPx + topStripHeightPx + with(density) { 4.dp.toPx() }
         val creditsRowEstPx = if (measuredCreditsHeightPx > 0f) {
             measuredCreditsHeightPx
         } else {
@@ -341,13 +353,51 @@ fun NowPlayingSheet(
         val expCreditsY = rawExpCreditsY.coerceIn(minCreditsY, maxCreditsY)
 
         val collapseProgress: () -> Float = {
-            maxOf(collapseAnim.value, queuePullAnim.value).coerceIn(0f, 1f)
+            maxOf(collapseAnim.value, currentQueuePull()).coerceIn(0f, 1f)
+        }
+        val sheetSurfaceModifier = Modifier.graphicsLayer {
+            val openP = openFractionProvider()
+            val standaloneDy = if (sheetMotion == null) currentDismissY() else 0f
+            val flightDy = (1f - openP) * screenH
+            val dy = flightDy + standaloneDy
+            translationY = dy
+            alpha = if (sheetMotion != null && !reduceAnimation) {
+                ((openP - 0.02f) / 0.24f).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+            val cornerFactor = if (sheetMotion != null) {
+                ((1f - openP) * 3f).coerceIn(0f, 1f)
+            } else {
+                (standaloneDy / dismissThresholdPx).coerceIn(0f, 1f)
+            }
+            val cornerPx = cornerFactor * 32.dp.toPx()
+            shape = RoundedCornerShape(topStart = cornerPx, topEnd = cornerPx)
+            clip = cornerPx > 0.5f
+        }
+        val chromeFadeModifier = Modifier.graphicsLayer {
+            val openP = openFractionProvider()
+            val standaloneDy = if (sheetMotion == null) currentDismissY() else 0f
+            translationY = (1f - openP) * screenH + standaloneDy
+            alpha = if (sheetMotion != null && !reduceAnimation) {
+                ((openP - 0.16f) / 0.50f).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
         }
 
-        // 1. Seamless Backdrop
+        // 1. Seamless Backdrop + touch absorption while open (passes touches through while closing!)
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(sheetSurfaceModifier)
+                .then(
+                    if (isClosing) {
+                        Modifier
+                    } else {
+                        Modifier.pointerInput(Unit) { detectTapGestures {} }
+                    },
+                )
                 .drawWithContent {
                     if (activeTab == NowPlayingTab.LYRICS && lyricsPickingActive) {
                         backdropLayer.record { this@drawWithContent.drawContent() }
@@ -370,7 +420,7 @@ fun NowPlayingSheet(
 
         // 2. Subview Layer (Lyrics or Queue)
         val showingQueuePull by remember {
-            derivedStateOf { activeTab == NowPlayingTab.ARTWORK && queuePullAnim.value > 0.02f }
+            derivedStateOf { activeTab == NowPlayingTab.ARTWORK && currentQueuePull() > 0.02f }
         }
         val effectiveSubview = when {
             activeTab != NowPlayingTab.ARTWORK -> activeTab
@@ -409,6 +459,7 @@ fun NowPlayingSheet(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(chromeFadeModifier)
                     .layout { measurable, constraints ->
                         val topY = collapsedHeaderBottomPx.roundToInt()
                         val reservedBottom = (subviewDeckPx * deckVisibilityAnim).roundToInt()
@@ -464,13 +515,29 @@ fun NowPlayingSheet(
             }
         }
 
-        // 3. Shared-Element Artwork
-        val fullCoverUrl = remember(song.thumbnailUrl, fullBleedCoverArt) {
-            upsizeArtworkUrl(song.thumbnailUrl, if (fullBleedCoverArt) 960 else 800)
+        // 3. Shared-Element Artwork Portal (flies directly from MiniPlayer cover rect to full cover)
+        val coverCandidates = remember(song.thumbnailUrl, fullBleedCoverArt) {
+            buildList {
+                val upgraded = upsizeArtworkUrl(song.thumbnailUrl, if (fullBleedCoverArt) 1200 else 800)
+                if (!upgraded.isNullOrBlank()) {
+                    add(upgraded)
+                    var step = nextYouTubeThumbnailFallback(upgraded)
+                    while (step != null && step !in this) {
+                        add(step)
+                        step = nextYouTubeThumbnailFallback(step)
+                    }
+                }
+                val raw = song.thumbnailUrl?.takeIf { it.isNotBlank() }
+                if (raw != null && raw !in this) add(raw)
+            }
         }
-        val artworkRequest = remember(fullCoverUrl, lastLoadedArtworkKey, platformContext) {
+        var coverCandidateIndex by remember(song.thumbnailUrl, fullBleedCoverArt) { mutableIntStateOf(0) }
+        val fullCoverUrl = coverCandidates.getOrNull(coverCandidateIndex)
+        val artworkDecodePx = maxOf(expArtW, expArtH).roundToInt().coerceIn(720, 1200)
+        val artworkRequest = remember(fullCoverUrl, artworkDecodePx, lastLoadedArtworkKey, platformContext) {
             ImageRequest.Builder(platformContext)
                 .data(fullCoverUrl)
+                .size(artworkDecodePx)
                 .apply {
                     lastLoadedArtworkKey?.let { placeholderMemoryCacheKey(it) }
                 }
@@ -480,259 +547,363 @@ fun NowPlayingSheet(
         Box(
             modifier = Modifier
                 .layout { measurable, _ ->
-                    val p = collapseProgress()
-                    val w = (expArtW + (collapsedThumbPx - expArtW) * p).roundToInt().coerceAtLeast(1)
-                    val h = (expArtH + (collapsedThumbPx - expArtH) * p).roundToInt().coerceAtLeast(1)
-                    val x = (expArtX + (collapsedThumbX - expArtX) * p).roundToInt()
-                    val y = (expArtY + (collapsedThumbY - expArtY) * p).roundToInt()
+                    val collapseP = collapseProgress()
+                    val openP = openFractionProvider()
+                    val targetW = expArtW + (collapsedThumbPx - expArtW) * collapseP
+                    val targetH = expArtH + (collapsedThumbPx - expArtH) * collapseP
+                    val targetX = expArtX + (collapsedThumbX - expArtX) * collapseP
+                    val targetY = expArtY + (collapsedThumbY - expArtY) * collapseP
+
+                    val mini = if (openP < 0.999f && !reduceAnimation) dock?.miniArtInRoot() else null
+                    val wPx: Float
+                    val hPx: Float
+                    val xPx: Float
+                    val yPx: Float
+                    if (mini != null) {
+                        wPx = lerp(mini.width, targetW, openP)
+                        hPx = lerp(mini.height, targetH, openP)
+                        xPx = lerp(mini.left, targetX, openP)
+                        yPx = lerp(mini.top, targetY, openP)
+                    } else {
+                        val standaloneDy = if (sheetMotion == null) currentDismissY() else 0f
+                        wPx = targetW
+                        hPx = targetH
+                        xPx = targetX
+                        yPx = targetY + (1f - openP) * screenH + standaloneDy
+                    }
+                    val w = wPx.roundToInt().coerceAtLeast(1)
+                    val h = hPx.roundToInt().coerceAtLeast(1)
                     val placeable = measurable.measure(Constraints.fixed(w, h))
                     layout(w, h) {
-                        placeable.place(x, y)
+                        placeable.place(xPx.roundToInt(), yPx.roundToInt())
                     }
                 }
                 .graphicsLayer {
-                    val p = collapseProgress()
-                    val breath = if (!fullBleedCoverArt) {
-                        pauseBreathScale + (1f - pauseBreathScale) * p
-                    } else 1f
+                    val collapseP = collapseProgress()
+                    val openP = openFractionProvider()
+                    val restFactor = ((openP - 0.85f) / 0.15f).coerceIn(0f, 1f) * (1f - collapseP)
+                    val breath = 1f + (pauseBreathScale - 1f) * restFactor
                     scaleX = breath
                     scaleY = breath
-                    translationX = artSwipeX.value * (1f - p)
-                    val cornerStart = if (fullBleedCoverArt) 0f else 12.dp.toPx()
+                    translationX = currentArtSwipeX() * (1f - collapseP) * openP
+                    val fullBleedPauseCorner = if (fullBleedCoverArt && breath < 0.999f) {
+                        ((1f - breath) / 0.015f).coerceIn(0f, 1f) * 10.dp.toPx()
+                    } else 0f
+                    val cornerStart = if (fullBleedCoverArt) fullBleedPauseCorner else 12.dp.toPx()
                     val cornerEnd = 10.dp.toPx()
-                    val radius = cornerStart + (cornerEnd - cornerStart) * p
-                    shape = RoundedCornerShape(radius)
-                    clip = radius > 0.5f || !fullBleedCoverArt || p > 0.01f
-                    shadowElevation = if (!fullBleedCoverArt) {
-                        ((if (playerState.isPlaying) 24.dp else 10.dp).toPx()) * (1f - p)
+                    val targetRadius = cornerStart + (cornerEnd - cornerStart) * collapseP
+                    val miniCornerPx = dock?.miniArtCorner()?.toPx() ?: 6.dp.toPx()
+                    val radius = if (openP < 0.999f && dock?.hasMiniArt() == true && !reduceAnimation) {
+                        lerp(miniCornerPx, targetRadius, openP)
                     } else {
-                        (10.dp.toPx()) * p
+                        targetRadius
+                    }
+                    shape = RoundedCornerShape(radius)
+                    clip = radius > 0.5f || !fullBleedCoverArt || collapseP > 0.01f || openP < 0.999f
+                    shadowElevation = if (!fullBleedCoverArt) {
+                        ((if (playerState.isPlaying) 24.dp else 10.dp).toPx()) * (1f - collapseP) * openP
+                    } else {
+                        (10.dp.toPx()) * collapseP * openP
                     }
                 }
                 .then(
-                    if (!fullBleedCoverArt) Modifier.thumbnailBorder(RoundedCornerShape(12.dp)) else Modifier,
+                    if (!fullBleedCoverArt) Modifier.thumbnailBorder(ContinuousCornerShape(12.dp)) else Modifier,
                 )
                 .artworkBottomFade(
                     enabled = fullBleedCoverArt,
-                    collapseProgress = collapseProgress,
+                    collapseProgress = {
+                        val flightSuppress = ((1f - openFractionProvider()) * 2.2f).coerceIn(0f, 1f)
+                        maxOf(collapseProgress(), flightSuppress).coerceIn(0f, 1f)
+                    },
                 )
-                .pointerInput(activeTab, reduceAnimation) {
-                    if (activeTab != NowPlayingTab.ARTWORK) {
-                        detectTapGestures(onTap = { activeTab = NowPlayingTab.ARTWORK })
+                .then(
+                    if (isClosing) {
+                        Modifier
                     } else {
-                        var accumX = 0f
-                        var accumY = 0f
-                        var lockedAxis = 0
-                        try {
-                            detectDragGestures(
-                                onDragStart = {
-                                    accumX = 0f
-                                    accumY = 0f
-                                    lockedAxis = 0
-                                },
-                                onDragEnd = {
-                                    val dx = artSwipeX.value
-                                    val dy = dismissOffsetY.value
-                                    val qPull = queuePullAnim.value
-                                    var dismissed = false
-                                    var openedQueue = false
-                                    when {
-                                        lockedAxis == 1 && abs(dx) >= skipThresholdPx -> {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            lastSwipeDirection = if (dx < 0f) -1 else 1
-                                            if (dx < 0f) currentOnSkipNext() else currentOnSkipPrevious()
-                                        }
-                                        lockedAxis == 2 && dy >= dismissThresholdPx -> {
-                                            dismissed = true
-                                            currentOnDismiss()
-                                        }
-                                        lockedAxis == 2 && qPull >= 0.34f -> {
-                                            openedQueue = true
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            activeTab = NowPlayingTab.QUEUE
-                                        }
-                                    }
-                                    scope.launch {
-                                        if (reduceAnimation) {
-                                            artSwipeX.snapTo(0f)
-                                        } else {
-                                            artSwipeX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
-                                        }
-                                    }
-                                    if (!dismissed) {
-                                        scope.launch {
-                                            if (reduceAnimation) {
-                                                dismissOffsetY.snapTo(0f)
-                                            } else {
-                                                dismissOffsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
+                        Modifier.pointerInput(activeTab, reduceAnimation) {
+                            if (activeTab != NowPlayingTab.ARTWORK) {
+                                detectTapGestures(onTap = { activeTab = NowPlayingTab.ARTWORK })
+                            } else {
+                                val velocityTracker = VelocityTracker()
+                                var accumX = 0f
+                                var accumY = 0f
+                                var lockedAxis = 0
+                                var draggingSheetDown = false
+                                try {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            velocityTracker.resetTracking()
+                                            accumX = 0f
+                                            accumY = 0f
+                                            lockedAxis = 0
+                                            draggingSheetDown = false
+                                            liveArtSwipeX = artSwipeX.value
+                                            liveDismissY = dismissOffsetY.value
+                                            liveQueuePull = queuePullAnim.value
+                                            draggingArt = true
+                                        },
+                                        onDragEnd = {
+                                            val dx = liveArtSwipeX
+                                            val dy = liveDismissY
+                                            val qPull = liveQueuePull
+                                            val velocity = velocityTracker.calculateVelocity()
+                                            draggingArt = false
+                                            liveArtSwipeX = 0f
+                                            liveDismissY = 0f
+                                            liveQueuePull = 0f
+                                            var dismissed = false
+                                            var openedQueue = false
+                                            val motion = currentSheetMotion
+                                            when {
+                                                draggingSheetDown && motion != null -> {
+                                                    draggingSheetDown = false
+                                                    motion.endSheetDrag(velocity.y, dismissThresholdPx)
+                                                }
+                                                lockedAxis == 1 && (abs(dx) >= skipThresholdPx || abs(velocity.x) >= skipFlingVelocityPx) -> {
+                                                    val forward = if (abs(dx) > 4f) dx < 0f else velocity.x < 0f
+                                                    haptics.play(if (forward) MusicaHaptic.SkipNext else MusicaHaptic.SkipPrevious)
+                                                    lastSwipeDirection = if (forward) -1 else 1
+                                                    if (forward) currentOnSkipNext() else currentOnSkipPrevious()
+                                                }
+                                                lockedAxis == 2 && motion == null && (dy >= dismissThresholdPx || (dy > 24f && velocity.y >= dismissFlingVelocityPx)) -> {
+                                                    dismissed = true
+                                                    scope.launch { dismissOffsetY.snapTo(dy) }
+                                                    currentOnDismiss()
+                                                }
+                                                lockedAxis == 2 && (qPull >= 0.34f || (qPull > 0.08f && velocity.y <= -queueFlingVelocityPx)) -> {
+                                                    openedQueue = true
+                                                    haptics.play(MusicaHaptic.Select)
+                                                    scope.launch { queuePullAnim.snapTo(qPull) }
+                                                    activeTab = NowPlayingTab.QUEUE
+                                                }
                                             }
-                                        }
-                                    }
-                                    if (!openedQueue && activeTab == NowPlayingTab.ARTWORK) {
-                                        scope.launch {
-                                            if (reduceAnimation) {
-                                                queuePullAnim.snapTo(0f)
-                                            } else {
-                                                queuePullAnim.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 380f))
+                                            scope.launch {
+                                                artSwipeX.snapTo(dx)
+                                                if (reduceAnimation) {
+                                                    artSwipeX.snapTo(0f)
+                                                } else {
+                                                    artSwipeX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
+                                                }
                                             }
-                                        }
+                                            if (!dismissed && motion == null) {
+                                                scope.launch {
+                                                    dismissOffsetY.snapTo(dy)
+                                                    if (reduceAnimation) {
+                                                        dismissOffsetY.snapTo(0f)
+                                                    } else {
+                                                        dismissOffsetY.animateTo(
+                                                            0f,
+                                                            initialVelocity = velocity.y.coerceAtMost(0f),
+                                                            animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (!openedQueue && activeTab == NowPlayingTab.ARTWORK) {
+                                                scope.launch {
+                                                    queuePullAnim.snapTo(qPull)
+                                                    if (reduceAnimation) {
+                                                        queuePullAnim.snapTo(0f)
+                                                    } else {
+                                                        queuePullAnim.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 380f))
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            val dx = liveArtSwipeX
+                                            val dy = liveDismissY
+                                            val qPull = liveQueuePull
+                                            draggingArt = false
+                                            liveArtSwipeX = 0f
+                                            liveDismissY = 0f
+                                            liveQueuePull = 0f
+                                            if (draggingSheetDown) {
+                                                draggingSheetDown = false
+                                                currentSheetMotion?.cancelSheetDrag()
+                                            }
+                                            scope.launch {
+                                                artSwipeX.snapTo(dx)
+                                                if (reduceAnimation) artSwipeX.snapTo(0f) else artSwipeX.animateTo(0f, spring())
+                                            }
+                                            if (currentSheetMotion == null) {
+                                                scope.launch {
+                                                    dismissOffsetY.snapTo(dy)
+                                                    if (reduceAnimation) dismissOffsetY.snapTo(0f) else dismissOffsetY.animateTo(0f, spring())
+                                                }
+                                            }
+                                            scope.launch {
+                                                queuePullAnim.snapTo(qPull)
+                                                if (reduceAnimation) queuePullAnim.snapTo(0f) else queuePullAnim.animateTo(0f, spring())
+                                            }
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                            accumX += dragAmount.x
+                                            accumY += dragAmount.y
+                                            if (lockedAxis == 0 && (abs(accumX) > 10f || abs(accumY) > 10f)) {
+                                                lockedAxis = if (abs(accumX) > abs(accumY)) 1 else 2
+                                            }
+                                            if (lockedAxis == 1) {
+                                                liveArtSwipeX = (liveArtSwipeX + dragAmount.x * 0.75f)
+                                                    .coerceIn(-skipThresholdPx * 1.6f, skipThresholdPx * 1.6f)
+                                            } else if (lockedAxis == 2) {
+                                                val motion = currentSheetMotion
+                                                if (accumY > 0f && liveQueuePull <= 0.01f) {
+                                                    if (motion != null) {
+                                                        if (!draggingSheetDown) {
+                                                            draggingSheetDown = true
+                                                            motion.beginSheetDrag()
+                                                        }
+                                                        motion.dragSheetBy(dragAmount.y)
+                                                    } else {
+                                                        liveDismissY = (liveDismissY + dragAmount.y).coerceAtLeast(0f)
+                                                    }
+                                                } else if (accumY < 0f && !draggingSheetDown && liveDismissY <= 1f) {
+                                                    liveQueuePull = (-accumY / queuePullRangePx).coerceIn(0f, 1f)
+                                                } else if (draggingSheetDown && motion != null) {
+                                                    motion.dragSheetBy(dragAmount.y)
+                                                }
+                                            }
+                                        },
+                                    )
+                                } finally {
+                                    draggingArt = false
+                                    liveArtSwipeX = 0f
+                                    liveDismissY = 0f
+                                    liveQueuePull = 0f
+                                    if (draggingSheetDown) {
+                                        currentSheetMotion?.cancelSheetDrag()
                                     }
-                                },
-                                onDragCancel = {
-                                    scope.launch {
-                                        if (reduceAnimation) artSwipeX.snapTo(0f) else artSwipeX.animateTo(0f, spring())
-                                    }
-                                    scope.launch {
-                                        if (reduceAnimation) dismissOffsetY.snapTo(0f) else dismissOffsetY.animateTo(0f, spring())
-                                    }
-                                    scope.launch {
-                                        if (reduceAnimation) queuePullAnim.snapTo(0f) else queuePullAnim.animateTo(0f, spring())
-                                    }
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    accumX += dragAmount.x
-                                    accumY += dragAmount.y
-                                    if (lockedAxis == 0 && (abs(accumX) > 10f || abs(accumY) > 10f)) {
-                                        lockedAxis = if (abs(accumX) > abs(accumY)) 1 else 2
-                                    }
-                                    if (lockedAxis == 1) {
-                                        val next = (artSwipeX.value + dragAmount.x * 0.75f)
-                                            .coerceIn(-skipThresholdPx * 1.6f, skipThresholdPx * 1.6f)
-                                        scope.launch { artSwipeX.snapTo(next) }
-                                    } else if (lockedAxis == 2) {
-                                        if (accumY > 0f && queuePullAnim.value <= 0.01f) {
-                                            val nextY = (dismissOffsetY.value + dragAmount.y).coerceAtLeast(0f)
-                                            scope.launch { dismissOffsetY.snapTo(nextY) }
-                                        } else if (accumY < 0f && dismissOffsetY.value <= 1f) {
-                                            val pull = (-accumY / queuePullRangePx).coerceIn(0f, 1f)
-                                            scope.launch { queuePullAnim.snapTo(pull) }
-                                        }
-                                    }
-                                },
-                            )
-                        } finally {
-                            scope.launch { artSwipeX.snapTo(0f) }
-                            scope.launch { dismissOffsetY.snapTo(0f) }
-                            if (activeTab == NowPlayingTab.ARTWORK) {
-                                scope.launch { queuePullAnim.snapTo(0f) }
+                                }
                             }
                         }
-                    }
-                },
+                    },
+                ),
         ) {
             AsyncImage(
                 model = artworkRequest,
                 contentDescription = song.title,
                 contentScale = ContentScale.Crop,
                 onSuccess = { state -> lastLoadedArtworkKey = state.result.memoryCacheKey },
+                onError = {
+                    if (coverCandidateIndex + 1 < coverCandidates.size) {
+                        coverCandidateIndex++
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }
 
-        // 4. Adaptive Top Status-Bar Scrim + Dismiss Strip
-        NowPlayingTopHeader(
-            song = song,
-            playerState = playerState,
-            activeTab = activeTab,
-            topBandLuminance = topBandLuminance,
-            statusTopPx = statusTopPx,
-            topStripHeightDp = topStripHeightDp,
-            topStripHeightPx = topStripHeightPx,
-            dismissOffsetY = dismissOffsetY,
-            dismissThresholdPx = dismissThresholdPx,
-            reduceAnimation = reduceAnimation,
-            onDismiss = onDismiss,
-            onOpenSourceBrowse = onOpenSourceBrowse,
-            onToggleQueueTab = {
-                activeTab = if (activeTab == NowPlayingTab.QUEUE) NowPlayingTab.ARTWORK else NowPlayingTab.QUEUE
-            },
-        )
+        // 4. Adaptive Top Status-Bar Scrim + Dismiss Strip + Credits + Lower Deck (fade cleanly with sheet flight)
+        Box(modifier = Modifier.fillMaxSize().then(chromeFadeModifier)) {
+            NowPlayingTopHeader(
+                song = song,
+                playerState = playerState,
+                activeTab = activeTab,
+                topBandLuminance = topBandLuminance,
+                statusTopPx = statusTopPx,
+                topStripHeightDp = topStripHeightDp,
+                topStripHeightPx = topStripHeightPx,
+                collapseProgress = collapseProgress,
+                dismissOffsetY = dismissOffsetY,
+                dismissThresholdPx = dismissThresholdPx,
+                reduceAnimation = reduceAnimation,
+                onDismiss = onDismiss,
+                onOpenSourceBrowse = onOpenSourceBrowse,
+                onToggleQueueTab = {
+                    activeTab = if (activeTab == NowPlayingTab.QUEUE) NowPlayingTab.ARTWORK else NowPlayingTab.QUEUE
+                },
+                sheetMotion = sheetMotion,
+            )
 
-        // 5. Shared Credits Row
-        NowPlayingCreditsRow(
-            song = song,
-            isLiked = isLiked,
-            activeTab = activeTab,
-            lyricsPickingActive = lyricsPickingActive,
-            reduceAnimation = reduceAnimation,
-            lastSwipeDirection = lastSwipeDirection,
-            expCreditsY = expCreditsY,
-            collapsedThumbY = collapsedThumbY,
-            collapsedThumbSize = COLLAPSED_THUMB_SIZE,
-            collapsedInsetPx = with(density) { CREDITS_COLLAPSED_INSET.toPx() },
-            collapseProgress = collapseProgress,
-            artSwipeXProvider = { artSwipeX.value },
-            onMeasuredHeight = { measuredCreditsHeightPx = it },
-            onCollapseToArtwork = { activeTab = NowPlayingTab.ARTWORK },
-            onDismiss = onDismiss,
-            onGoToAlbum = onGoToAlbum,
-            onGoToArtist = onGoToArtist,
-            onToggleLike = onToggleLike,
-            onLyricsPickingChange = onLyricsPickingChange,
-            onOpenMoreActions = onOpenMoreActions,
-        )
+            // 5. Shared Credits Row
+            NowPlayingCreditsRow(
+                song = song,
+                isLiked = isLiked,
+                activeTab = activeTab,
+                lyricsPickingActive = lyricsPickingActive,
+                reduceAnimation = reduceAnimation,
+                lastSwipeDirection = lastSwipeDirection,
+                expCreditsY = expCreditsY,
+                collapsedThumbY = collapsedThumbY,
+                collapsedThumbSize = COLLAPSED_THUMB_SIZE,
+                collapsedInsetPx = with(density) { CREDITS_COLLAPSED_INSET.toPx() },
+                collapseProgress = collapseProgress,
+                artSwipeXProvider = currentArtSwipeX,
+                onMeasuredHeight = { measuredCreditsHeightPx = it },
+                onCollapseToArtwork = { activeTab = NowPlayingTab.ARTWORK },
+                onDismiss = onDismiss,
+                onGoToAlbum = onGoToAlbum,
+                onGoToArtist = onGoToArtist,
+                onToggleLike = onToggleLike,
+                onLyricsPickingChange = onLyricsPickingChange,
+                onOpenMoreActions = onOpenMoreActions,
+            )
 
-        // 6. Sliding Lower Player Deck
-        NowPlayingLowerDeck(
-            song = song,
-            playerState = playerState,
-            progressProvider = progressProvider,
-            activeTab = activeTab,
-            lyricsState = lyricsState,
-            lyricsTranslationNotice = lyricsTranslationNotice,
-            activeAudioOutput = activeAudioOutput,
-            showVolumeSlider = showVolumeSlider,
-            showRemainingTime = showRemainingTime,
-            showLyricsPreviewStrip = showLyricsPreviewStrip,
-            reduceAnimation = reduceAnimation,
-            previewClock = previewClock,
-            scrubbing = scrubbing,
-            scrubValue = scrubValue,
-            deckVisibilityAnim = deckVisibilityAnim,
-            fullDeckPx = fullDeckPx,
-            navBottomPx = navBottomPx,
-            onMeasuredHeight = { h ->
-                if (activeTab == NowPlayingTab.ARTWORK) {
-                    if (h > measuredDeckHeightPx) measuredDeckHeightPx = h
-                } else if (measuredSubviewDeckHeightPx <= 0f || h < measuredSubviewDeckHeightPx) {
-                    measuredSubviewDeckHeightPx = h
-                }
-            },
-            onScrubChange = { next ->
-                scrubbing = true
-                scrubValue = next
-                lyricsDeckInteractionTick++
-            },
-            onScrubFinish = { seekMs ->
-                onSeekTo(seekMs)
-                scrubbing = false
-                lyricsDeckInteractionTick++
-            },
-            onScrubCancel = { scrubbing = false },
-            onToggleRemainingTime = onToggleRemainingTime,
-            onTogglePlayPause = onTogglePlayPause,
-            onSkipPrevious = {
-                lastSwipeDirection = 1
-                onSkipPrevious()
-            },
-            onSkipNext = {
-                lastSwipeDirection = -1
-                onSkipNext()
-            },
-            onToggleShuffle = onToggleShuffle,
-            onCycleRepeat = onCycleRepeat,
-            onToggleAutoplay = onToggleAutoplay,
-            onToggleLyricsTab = {
-                activeTab = if (activeTab == NowPlayingTab.LYRICS) NowPlayingTab.ARTWORK else NowPlayingTab.LYRICS
-            },
-            onToggleQueueTab = {
-                activeTab = if (activeTab == NowPlayingTab.QUEUE) NowPlayingTab.ARTWORK else NowPlayingTab.QUEUE
-            },
-            onOpenLyricsProviders = onOpenLyricsProviders,
-            onOpenAudioOutput = onOpenAudioOutput,
-            onDeckInteraction = { lyricsDeckInteractionTick++ },
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
+            // 6. Sliding Lower Player Deck
+            NowPlayingLowerDeck(
+                song = song,
+                playerState = playerState,
+                progressProvider = progressProvider,
+                activeTab = activeTab,
+                lyricsState = lyricsState,
+                lyricsTranslationNotice = lyricsTranslationNotice,
+                activeAudioOutput = activeAudioOutput,
+                showVolumeSlider = showVolumeSlider,
+                showRemainingTime = showRemainingTime,
+                showLyricsPreviewStrip = showLyricsPreviewStrip,
+                reduceAnimation = reduceAnimation,
+                previewClock = previewClock,
+                scrubbing = scrubbing,
+                scrubValue = scrubValue,
+                deckVisibilityAnim = deckVisibilityAnim,
+                fullDeckPx = fullDeckPx,
+                navBottomPx = navBottomPx,
+                onMeasuredHeight = { h ->
+                    if (activeTab == NowPlayingTab.ARTWORK) {
+                        if (h > measuredDeckHeightPx) measuredDeckHeightPx = h
+                    } else if (measuredSubviewDeckHeightPx <= 0f || h < measuredSubviewDeckHeightPx) {
+                        measuredSubviewDeckHeightPx = h
+                    }
+                },
+                onScrubChange = { next ->
+                    scrubbing = true
+                    scrubValue = next
+                    lyricsDeckInteractionTick++
+                },
+                onScrubFinish = { seekMs ->
+                    onSeekTo(seekMs)
+                    scrubbing = false
+                    lyricsDeckInteractionTick++
+                },
+                onScrubCancel = { scrubbing = false },
+                onToggleRemainingTime = onToggleRemainingTime,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipPrevious = {
+                    lastSwipeDirection = 1
+                    onSkipPrevious()
+                },
+                onSkipNext = {
+                    lastSwipeDirection = -1
+                    onSkipNext()
+                },
+                onToggleShuffle = onToggleShuffle,
+                onCycleRepeat = onCycleRepeat,
+                onToggleAutoplay = onToggleAutoplay,
+                onToggleLyricsTab = {
+                    activeTab = if (activeTab == NowPlayingTab.LYRICS) NowPlayingTab.ARTWORK else NowPlayingTab.LYRICS
+                },
+                onToggleQueueTab = {
+                    activeTab = if (activeTab == NowPlayingTab.QUEUE) NowPlayingTab.ARTWORK else NowPlayingTab.QUEUE
+                },
+                onOpenLyricsProviders = onOpenLyricsProviders,
+                onOpenAudioOutput = onOpenAudioOutput,
+                onDeckInteraction = { lyricsDeckInteractionTick++ },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+    }
     }
 }

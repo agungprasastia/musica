@@ -34,9 +34,11 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
@@ -190,8 +192,9 @@ internal fun SweptLyricLine(
                 },
         )
 
-        // 2. Bloom glow layer clipped onto active GrowingWord bounding boxes (API 31+)
+        // 2. Bloom glow layer scaled by each held word's live bloom envelope (API 31+)
         if (glowAlpha > 0.01f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val bloomPaint = remember { Paint() }
             Text(
                 text = line.text,
                 style = textStyle,
@@ -218,13 +221,24 @@ internal fun SweptLyricLine(
                             val lastIdx = gw.textRange.last.coerceIn(firstIdx, line.text.lastIndex)
                             val firstBox = runCatching { layout.getBoundingBox(firstIdx) }.getOrNull() ?: continue
                             val lastBox = runCatching { layout.getBoundingBox(lastIdx) }.getOrNull() ?: continue
-                            clipRect(
+                            val wordBounds = Rect(
                                 left = minOf(firstBox.left, lastBox.left) - pad,
                                 top = minOf(firstBox.top, lastBox.top) - pad,
                                 right = maxOf(firstBox.right, lastBox.right) + pad,
                                 bottom = maxOf(firstBox.bottom, lastBox.bottom) + pad,
-                            ) {
-                                this@drawWithContent.drawContent()
+                            )
+                            bloomPaint.alpha = maxBloom.coerceIn(0f, 1f)
+                            drawIntoCanvas { canvas ->
+                                canvas.saveLayer(wordBounds, bloomPaint)
+                                clipRect(
+                                    left = wordBounds.left,
+                                    top = wordBounds.top,
+                                    right = wordBounds.right,
+                                    bottom = wordBounds.bottom,
+                                ) {
+                                    this@drawWithContent.drawContent()
+                                }
+                                canvas.restore()
                             }
                         }
                     },

@@ -85,6 +85,7 @@ object PlayabilityStatusParser {
                 isGeoReason(lower) -> StreamError.GeoBlocked(reason.ifBlank { status })
                 isAgeReason(lower) -> StreamError.AgeRestricted(reason.ifBlank { status })
                 isLoginOrPremiumReason(lower) -> StreamError.LoginRequired(reason.ifBlank { status })
+                isClientRestrictionReason(lower) -> StreamError.Expired(reason.ifBlank { status })
                 else -> StreamError.NotFound(reason.ifBlank { status })
             }
 
@@ -186,4 +187,12 @@ object PlayabilityStatusParser {
         "this is a private video" in lower ||
             "video is private" in lower ||
             "video is unavailable" in lower
+
+    private fun isClientRestrictionReason(lower: String): Boolean =
+        "not available on this app" in lower ||
+            "latest version of youtube" in lower ||
+            "watch on youtube" in lower ||
+            "update your app" in lower ||
+            "content isn't available" in lower ||
+            "content is not available" in lower
 }

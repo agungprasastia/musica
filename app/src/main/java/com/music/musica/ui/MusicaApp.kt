@@ -2,14 +2,27 @@ package com.music.musica.ui
 
 import android.Manifest
 import android.os.Build
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,12 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -34,21 +42,29 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -69,20 +85,37 @@ import com.music.musica.playback.rememberAudioOutputSnapshot
 import com.music.musica.ui.components.BrowseActionTarget
 import com.music.musica.ui.components.FloatingGlassNavRail
 import com.music.musica.ui.components.LiquidGlassSnackbarHost
+import com.music.musica.ui.components.LocalHeldMenuHost
 import com.music.musica.ui.components.LocalLiquidGlassEnabled
 import com.music.musica.ui.components.LocalReduceAnimation
 import com.music.musica.ui.components.NavTabItem
+import com.music.musica.ui.components.backdrop.LocalAppBackdrop
+import com.music.musica.ui.components.backdrop.LocalGlassPerformanceMode
+import com.music.musica.ui.components.backdrop.isRenderEffectGlassSupported
+import com.music.musica.ui.components.backdrop.recordAppBackdrop
+import com.music.musica.ui.components.backdrop.rememberAppBackdropLayer
+import com.music.musica.ui.components.rememberFoldingTabBarScrollConnection
+import com.music.musica.ui.haptics.LocalMusicaHaptics
+import com.music.musica.ui.haptics.rememberMusicaHaptics
+import com.music.musica.ui.icons.MusicaIcons
+import com.music.musica.ui.motion.rememberIosOverscrollFactory
+import com.music.musica.ui.navigation.AppDestination
 import com.music.musica.ui.navigation.AppRoute
 import com.music.musica.ui.onboarding.YtMusicLoginWebView
-import com.music.musica.ui.screens.DetailScreen
+import com.music.musica.ui.player.LocalPlayerDock
+import com.music.musica.ui.player.PlayerDock
+import com.music.musica.ui.player.PlayerSheetMotion
 import com.music.musica.ui.screens.EqualizerPresetScreen
 import com.music.musica.ui.screens.EqualizerScreen
 import com.music.musica.ui.theme.DarkStatusBarEffect
 import com.music.musica.ui.theme.rememberSystemReduceAnimation
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+private val IOS_ROUTE_EASING = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 @Composable
 internal fun MusicaAppRoot(
@@ -126,6 +159,17 @@ internal fun MusicaAppRoot(
     val overlay = rememberMusicaOverlayState()
     val systemReduceAnimation = rememberSystemReduceAnimation(refreshKey = resumeTick)
     val effectiveReduceAnimation = settings.reduceAnimation || systemReduceAnimation
+    val reduceAnimationState by rememberUpdatedState(effectiveReduceAnimation)
+
+    val playerDock = remember { PlayerDock() }
+    val playerSheetMotion = remember(scope, playerDock) {
+        PlayerSheetMotion(
+            scope = scope,
+            dock = playerDock,
+            reduceMotion = { reduceAnimationState },
+            onExpandedChanged = { expanded -> nowPlayingExpanded = expanded },
+        )
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     var activeSnackbarJob by remember { mutableStateOf<Job?>(null) }
@@ -156,7 +200,11 @@ internal fun MusicaAppRoot(
     }
 
     LaunchedEffect(playerState.currentSong) {
-        if (playerState.currentSong == null) nowPlayingExpanded = false
+        if (playerState.currentSong == null) {
+            playerSheetMotion.snapClosed()
+        } else if (nowPlayingExpanded && !playerSheetMotion.isVisible) {
+            playerSheetMotion.syncRestoredExpanded(true)
+        }
     }
     LaunchedEffect(settings.onboardingCompleted, playerState.isPlaying) {
         if (settings.onboardingCompleted && playerState.isPlaying) requestNotificationsOnce()
@@ -340,13 +388,9 @@ internal fun MusicaAppRoot(
         if (currentRoute == AppRoute.Settings) vm.refreshAudioCacheSize()
     }
 
-    BackHandler(enabled = nowPlayingExpanded || hasActiveOverlay || selectedTab != 0) {
-        when {
-            nowPlayingExpanded -> nowPlayingExpanded = false
-            navigator.pop() -> Unit
-            selectedTab != 0 -> selectedTab = 0
-        }
-    }
+    val predictiveBackProgress = remember { Animatable(0f) }
+    var predictiveBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    var skipNextPopAnim by remember { mutableStateOf(false) }
 
     val hasModalOverlay = overlay.hasModalOverlay(
         showUpdateDialog = showUpdateDialog,
@@ -354,6 +398,39 @@ internal fun MusicaAppRoot(
     )
     val hasMiniPlayer = playerState.currentSong != null
     val nowPlayingOpen = nowPlayingExpanded && playerState.currentSong != null
+    val nowPlayingMounted = playerSheetMotion.isVisible && playerState.currentSong != null
+
+    PredictiveBackHandler(
+        enabled = !nowPlayingOpen && !hasModalOverlay && hasActiveOverlay && !effectiveReduceAnimation,
+    ) { progressFlow ->
+        var sawGesture = false
+        try {
+            progressFlow.collect { backEvent ->
+                sawGesture = true
+                predictiveBackEdge = backEvent.swipeEdge
+                predictiveBackProgress.snapTo(backEvent.progress.coerceIn(0f, 1f))
+            }
+            if (sawGesture && predictiveBackProgress.value > 0.05f) {
+                skipNextPopAnim = true
+            }
+            predictiveBackProgress.snapTo(0f)
+            navigator.pop()
+        } catch (cancel: CancellationException) {
+            predictiveBackProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 420f),
+            )
+            throw cancel
+        }
+    }
+
+    BackHandler(enabled = nowPlayingOpen || (hasActiveOverlay && effectiveReduceAnimation) || (!hasActiveOverlay && selectedTab != 0)) {
+        when {
+            nowPlayingOpen -> playerSheetMotion.close()
+            navigator.pop() -> Unit
+            selectedTab != 0 -> selectedTab = 0
+        }
+    }
     val hideBehindOverlay = if (nowPlayingOpen || hasModalOverlay) {
         Modifier.clearAndSetSemantics { hideFromAccessibility() }
     } else {
@@ -374,25 +451,58 @@ internal fun MusicaAppRoot(
     val tabSearchLabel = stringResource(R.string.tab_search)
     val tabs = remember(tabHomeLabel, tabExploreLabel, tabMixesLabel, tabLibraryLabel, tabSearchLabel) {
         listOf(
-            NavTabItem(tabHomeLabel, Icons.Rounded.Home),
-            NavTabItem(tabExploreLabel, Icons.Rounded.GridView),
-            NavTabItem(tabMixesLabel, Icons.Rounded.Sensors),
-            NavTabItem(tabLibraryLabel, Icons.Rounded.LibraryMusic),
-            NavTabItem(tabSearchLabel, Icons.Rounded.Search),
+            NavTabItem(tabHomeLabel, MusicaIcons.Home),
+            NavTabItem(tabExploreLabel, MusicaIcons.Explore),
+            NavTabItem(tabMixesLabel, MusicaIcons.Mixes),
+            NavTabItem(tabLibraryLabel, MusicaIcons.Library),
+            NavTabItem(tabSearchLabel, MusicaIcons.Search),
         )
     }
 
     val appHazeSourceActive = settings.frostedGlassEnabled &&
         currentRoute != AppRoute.YtLogin &&
         !nowPlayingOpen
+    val musicaHaptics = rememberMusicaHaptics()
+    val iosOverscrollFactory = rememberIosOverscrollFactory(enabled = !effectiveReduceAnimation)
+    val appBackdrop = rememberAppBackdropLayer()
+    val foldingScrollConnection = rememberFoldingTabBarScrollConnection()
+
+    val density = LocalDensity.current
+    val flingVelocityPx = with(density) { 900.dp.toPx() }
+
+    LaunchedEffect(selectedTab, currentRoute) {
+        foldingScrollConnection.expand()
+    }
 
     CompositionLocalProvider(
         LocalLiquidGlassEnabled provides settings.frostedGlassEnabled,
+        LocalGlassPerformanceMode provides settings.glassPerformanceMode,
+        LocalAppBackdrop provides appBackdrop,
         LocalReduceAnimation provides effectiveReduceAnimation,
+        LocalMusicaHaptics provides musicaHaptics,
+        LocalOverscrollFactory provides iosOverscrollFactory,
+        LocalPlayerDock provides playerDock,
+        LocalHeldMenuHost provides overlay.heldMenu,
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .drawBehind {
+                    if (!effectiveReduceAnimation && playerDock.openFraction() > 0.002f) {
+                        drawRect(Color.Black)
+                    }
+                },
+        ) {
+            val containerHeightPx = constraints.maxHeight.toFloat()
             val isWideWindow = maxWidth >= 600.dp && maxHeight >= 480.dp
             val showWideRail = isWideWindow && currentRoute != AppRoute.YtLogin
+            SideEffect {
+                playerSheetMotion.travelPx = containerHeightPx
+                playerSheetMotion.flingVelocityPx = flingVelocityPx
+                foldingScrollConnection.foldingEnabled =
+                    !showWideRail && hasMiniPlayer && !effectiveReduceAnimation && currentRoute != AppRoute.YtLogin
+            }
             val chromeBottomPadding = navInset.coerceAtLeast(15.dp) + when {
                 showWideRail && hasMiniPlayer -> 78.dp
                 showWideRail -> 16.dp
@@ -424,6 +534,28 @@ internal fun MusicaAppRoot(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        if (!effectiveReduceAnimation) {
+                            val p = playerDock.openFraction()
+                            if (p > 0.002f && p < 0.999f) {
+                                val scale = 1f - 0.06f * p
+                                scaleX = scale
+                                scaleY = scale
+                                val cornerPx = 24.dp.toPx() * p
+                                shape = RoundedCornerShape(topStart = cornerPx, topEnd = cornerPx)
+                                clip = true
+                            }
+                        }
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        if (!effectiveReduceAnimation) {
+                            val p = playerDock.openFraction()
+                            if (p > 0.002f && p < 0.999f) {
+                                drawRect(Color.Black.copy(alpha = 0.28f * p))
+                            }
+                        }
+                    }
                     .background(
                         if (showWideRail && darkBottomChrome) Color.Black else MaterialTheme.colorScheme.background,
                     ),
@@ -442,13 +574,13 @@ internal fun MusicaAppRoot(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(hideBehindOverlay)
-                            .then(if (appHazeSourceActive) Modifier.hazeSource(state = hazeState) else Modifier),
-                    ) {
-                        when (val route = currentRoute) {
+                    val activeDestination = navigator.currentDestination(selectedTab)
+                    val previousDestination = navigator.previousDestination(selectedTab)
+
+                    @Composable
+                    fun DestinationSurface(destination: AppDestination) {
+                        val route = (destination as? AppDestination.Route)?.entry?.route
+                        when (route) {
                             AppRoute.YtLogin -> YtMusicLoginWebView(
                                 onCookieCaptured = { cookie ->
                                     vm.onGoogleCookieCaptured(cookie)
@@ -558,7 +690,7 @@ internal fun MusicaAppRoot(
                                 onShowSnackbar = showSnackbar,
                             )
 
-                            null -> when (selectedTab) {
+                            null -> when ((destination as? AppDestination.Tab)?.index ?: selectedTab) {
                                 0 -> HomeTabHost(
                                     vm = vm,
                                     authSession = authSession,
@@ -666,6 +798,103 @@ internal fun MusicaAppRoot(
                         }
                     }
 
+                    val opticalBackdropActive = appHazeSourceActive && isRenderEffectGlassSupported()
+                    val backdropFloor = if (darkBottomChrome) Color.Black else MaterialTheme.colorScheme.background
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(hideBehindOverlay)
+                            .nestedScroll(foldingScrollConnection)
+                            .recordAppBackdrop(
+                                backdrop = appBackdrop,
+                                enabled = opticalBackdropActive,
+                                opaqueFloorColor = backdropFloor,
+                            )
+                            .then(if (appHazeSourceActive) Modifier.hazeSource(state = hazeState) else Modifier),
+                    ) {
+                        if (predictiveBackProgress.value > 0.002f && previousDestination != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val p = predictiveBackProgress.value
+                                        val dir = if (predictiveBackEdge == BackEventCompat.EDGE_RIGHT) 1f else -1f
+                                        translationX = dir * size.width * 0.22f * (1f - p)
+                                    },
+                            ) {
+                                DestinationSurface(previousDestination)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .drawBehind {
+                                            val dim = 0.24f * (1f - predictiveBackProgress.value).coerceIn(0f, 1f)
+                                            if (dim > 0.002f) drawRect(Color.Black.copy(alpha = dim))
+                                        },
+                                )
+                            }
+                        }
+
+                        AnimatedContent(
+                            targetState = activeDestination,
+                            contentKey = { it.key },
+                            transitionSpec = {
+                                val tabSwap = initialState is AppDestination.Tab && targetState is AppDestination.Tab
+                                val instantPop = skipNextPopAnim && targetState.depth < initialState.depth
+                                if (instantPop) skipNextPopAnim = false
+                                when {
+                                    effectiveReduceAnimation || tabSwap || instantPop -> {
+                                        EnterTransition.None togetherWith ExitTransition.None
+                                    }
+                                    targetState.depth > initialState.depth -> {
+                                        val slideSpec = tween<IntOffset>(durationMillis = 300, easing = IOS_ROUTE_EASING)
+                                        val fadeSpec = tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
+                                        ContentTransform(
+                                            targetContentEnter = slideInHorizontally(slideSpec) { it } + fadeIn(tween(150)),
+                                            initialContentExit = slideOutHorizontally(slideSpec) { -it / 4 } +
+                                                fadeOut(fadeSpec, targetAlpha = 0.72f),
+                                            targetContentZIndex = 1f,
+                                        )
+                                    }
+                                    targetState.depth < initialState.depth -> {
+                                        val slideSpec = tween<IntOffset>(durationMillis = 280, easing = IOS_ROUTE_EASING)
+                                        val fadeSpec = tween<Float>(durationMillis = 200, easing = FastOutSlowInEasing)
+                                        ContentTransform(
+                                            targetContentEnter = slideInHorizontally(slideSpec) { -it / 4 } +
+                                                fadeIn(fadeSpec, initialAlpha = 0.72f),
+                                            initialContentExit = slideOutHorizontally(slideSpec) { it },
+                                            targetContentZIndex = 0f,
+                                        )
+                                    }
+                                    else -> {
+                                        fadeIn(tween(180)) togetherWith fadeOut(tween(180))
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val p = predictiveBackProgress.value
+                                    if (p > 0.002f) {
+                                        val dir = if (predictiveBackEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                                        translationX = dir * size.width * 0.85f * p
+                                        val corner = (20.dp.toPx() * p).coerceAtLeast(0f)
+                                        shape = RoundedCornerShape(corner)
+                                        clip = true
+                                        shadowElevation = 18.dp.toPx() * p
+                                    }
+                                },
+                            label = "app_destination_transition",
+                        ) { destination ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.background),
+                            ) {
+                                DestinationSurface(destination)
+                            }
+                        }
+                    }
+
                     if (currentRoute != AppRoute.YtLogin) {
                         MusicaBottomChrome(
                             showWideRail = showWideRail,
@@ -677,13 +906,15 @@ internal fun MusicaAppRoot(
                             selectedTab = selectedTab,
                             hazeState = hazeState,
                             navInset = navInset,
-                            hideBehindOverlay = hideBehindOverlay,
-                            onExpandNowPlaying = { nowPlayingExpanded = true },
+                            onExpandNowPlaying = { playerSheetMotion.open() },
                             onTogglePlayPause = { vm.player.togglePlayPause() },
                             onSkipNext = { vm.player.skipNext() },
                             onSkipPrevious = { vm.player.skipPrevious() },
                             onSelectNavTab = onSelectNavTab,
                             onActiveNavTabTap = onActiveNavTabTap,
+                            modifier = hideBehindOverlay,
+                            miniPlayerPull = playerSheetMotion,
+                            foldingScrollConnection = foldingScrollConnection,
                         )
                     }
                 }
@@ -691,45 +922,43 @@ internal fun MusicaAppRoot(
 
             val activeOverlayHazeState = if (nowPlayingOpen) playerHazeState else hazeState
 
-            AnimatedVisibility(
-                visible = nowPlayingOpen,
-                enter = if (effectiveReduceAnimation) EnterTransition.None else slideInVertically(initialOffsetY = { it }),
-                exit = if (effectiveReduceAnimation) ExitTransition.None else slideOutVertically(targetOffsetY = { it }),
-                modifier = hideBehindModal,
-            ) {
-                NowPlayingOverlayHost(
-                    vm = vm,
-                    playerState = playerState,
-                    likedIds = likedIds,
-                    settings = settings,
-                    effectiveReduceAnimation = effectiveReduceAnimation,
-                    audioOutputSnapshot = audioOutputSnapshot,
-                    playerHazeState = if (
-                        settings.frostedGlassEnabled &&
-                        (hasModalOverlay || snackbarHostState.currentSnackbarData != null)
-                    ) {
-                        playerHazeState
-                    } else {
-                        null
-                    },
-                    onDismiss = { nowPlayingExpanded = false },
-                    onOpenMoreActions = onOpenPlayerSongMore,
-                    onOpenLyricsProviders = { overlay.showLyricsProviderSheet = true },
-                    onOpenLyricsOffset = { overlay.showLyricsOffsetSheet = true },
-                    onOpenLyricsShare = { song, lines, bmp ->
-                        overlay.lyricsShareRequest = LyricsShareRequest(song, lines, bmp)
-                    },
-                    onOpenAudioOutput = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                            AudioOutputRouter.needsBluetoothConnectPermission(context) &&
-                            !btPermissionRequestedOnce
+            if (nowPlayingMounted) {
+                Box(modifier = Modifier.fillMaxSize().then(hideBehindModal)) {
+                    NowPlayingOverlayHost(
+                        vm = vm,
+                        playerState = playerState,
+                        likedIds = likedIds,
+                        settings = settings,
+                        effectiveReduceAnimation = effectiveReduceAnimation,
+                        audioOutputSnapshot = audioOutputSnapshot,
+                        playerHazeState = if (
+                            settings.frostedGlassEnabled &&
+                            (hasModalOverlay || snackbarHostState.currentSnackbarData != null)
                         ) {
-                            btPermissionRequestedOnce = true
-                            btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                        }
-                        overlay.showAudioOutputSheet = true
-                    },
-                )
+                            playerHazeState
+                        } else {
+                            null
+                        },
+                        onDismiss = { playerSheetMotion.close() },
+                        onOpenMoreActions = onOpenPlayerSongMore,
+                        onOpenLyricsProviders = { overlay.showLyricsProviderSheet = true },
+                        onOpenLyricsOffset = { overlay.showLyricsOffsetSheet = true },
+                        onOpenLyricsShare = { song, lines, bmp ->
+                            overlay.lyricsShareRequest = LyricsShareRequest(song, lines, bmp)
+                        },
+                        onOpenAudioOutput = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                AudioOutputRouter.needsBluetoothConnectPermission(context) &&
+                                !btPermissionRequestedOnce
+                            ) {
+                                btPermissionRequestedOnce = true
+                                btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                            }
+                            overlay.showAudioOutputSheet = true
+                        },
+                        sheetMotion = playerSheetMotion,
+                    )
+                }
             }
 
             MusicaModalSheetsHost(
@@ -748,7 +977,7 @@ internal fun MusicaAppRoot(
                 audioOutputSnapshot = audioOutputSnapshot,
                 btPermissionRequestedOnce = btPermissionRequestedOnce,
                 activeOverlayHazeState = activeOverlayHazeState,
-                onCollapseNowPlaying = { nowPlayingExpanded = false },
+                onCollapseNowPlaying = { playerSheetMotion.close() },
                 onRequestNotificationsOnce = requestNotificationsOnce,
                 onRequestBtPermission = {
                     btPermissionRequestedOnce = true

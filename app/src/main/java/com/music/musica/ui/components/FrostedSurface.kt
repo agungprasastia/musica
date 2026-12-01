@@ -1,8 +1,10 @@
 package com.music.musica.ui.components
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInCubic
+import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -29,7 +31,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -51,21 +52,31 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -75,19 +86,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.music.musica.R
+import com.music.musica.ui.components.backdrop.LocalGlassPerformanceMode
 import com.music.musica.ui.theme.MusicaAccentRed
 import com.music.musica.ui.theme.MusicaAccentRedLight
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 private val GESTURE_BAR_FLOOR = 15.dp
 private const val SCRIM_STOPS = 16
@@ -349,6 +360,7 @@ fun Modifier.frostedOverlayPanel(
  * In-hierarchy iOS 26-style Floating Detached Liquid Glass Sheet.
  * Rendered directly over the app/player [hazeState] so live artwork and pages refract
  * visibly behind the sheet instead of opening an opaque Material 3 popup window.
+ * Supports enter/exit springs, velocity-tracked flick-to-dismiss, and zero-allocation drag tracking.
  */
 @Composable
 fun LiquidGlassSheet(
@@ -357,39 +369,91 @@ fun LiquidGlassSheet(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    BackHandler(onBack = onDismiss)
     val reduceAnimation = LocalReduceAnimation.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 88.dp.toPx() }
-    val enterOffset = remember { Animatable(if (reduceAnimation) 0f else 240f) }
-    val dragOffsetY = remember { Animatable(0f) }
+    val dismissFlingVelocityPx = with(density) { 900.dp.toPx() }
+    val fallbackTravelPx = with(density) { 320.dp.toPx() }
+
+    val progress = remember { Animatable(if (reduceAnimation) 1f else 0f) }
+    val settleDrag = remember { Animatable(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var sheetHeightPx by remember { mutableFloatStateOf(fallbackTravelPx) }
+    var dismissing by remember { mutableStateOf(false) }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
     LaunchedEffect(Unit) {
         if (reduceAnimation) {
-            enterOffset.snapTo(0f)
+            progress.snapTo(1f)
         } else {
-            enterOffset.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f),
             )
         }
     }
 
-    val shape = RoundedCornerShape(28.dp)
+    val requestDismiss: (Float) -> Unit = remember(reduceAnimation, scope) {
+        { initialVelocityPx ->
+            if (!dismissing) {
+                dismissing = true
+                if (reduceAnimation) {
+                    currentOnDismiss()
+                } else {
+                    val startDrag = if (isDragging) dragOffsetPx else settleDrag.value
+                    isDragging = false
+                    dragOffsetPx = 0f
+                    val travel = sheetHeightPx.coerceAtLeast(fallbackTravelPx)
+                    scope.launch {
+                        settleDrag.snapTo(startDrag)
+                        val scrimJob = launch {
+                            progress.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            )
+                        }
+                        if (startDrag > 0.5f || initialVelocityPx > 100f) {
+                            settleDrag.animateTo(
+                                targetValue = travel,
+                                initialVelocity = initialVelocityPx.coerceAtLeast(0f),
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = 320f,
+                                ),
+                            )
+                        }
+                        scrimJob.join()
+                        currentOnDismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = !dismissing) { requestDismiss(0f) }
+
+    val shape = remember { ContinuousCornerShape(28.dp) }
     val grabberColor = glassContentColor().copy(alpha = 0.28f)
     val closeLabel = stringResource(R.string.action_close)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.44f))
+            .drawBehind {
+                val activeDrag = if (isDragging) dragOffsetPx else settleDrag.value
+                val dragFade = (1f - activeDrag / sheetHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                val scrimAlpha = 0.44f * progress.value.coerceIn(0f, 1f) * dragFade
+                if (scrimAlpha > 0.002f) {
+                    drawRect(Color.Black.copy(alpha = scrimAlpha))
+                }
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClickLabel = closeLabel,
-                onClick = onDismiss,
+                onClick = { requestDismiss(0f) },
             ),
         contentAlignment = Alignment.BottomCenter,
     ) {
@@ -401,7 +465,12 @@ fun LiquidGlassSheet(
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 12.dp, vertical = 12.dp)
-                .offset { IntOffset(0, (enterOffset.value + dragOffsetY.value).roundToInt()) }
+                .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height.toFloat() }
+                .graphicsLayer {
+                    val activeDrag = if (isDragging) dragOffsetPx else settleDrag.value
+                    val enterShift = (1f - progress.value) * sheetHeightPx.coerceAtLeast(fallbackTravelPx)
+                    translationY = (enterShift + activeDrag).coerceAtLeast(0f)
+                }
                 .frostedOverlayPanel(hazeState = hazeState, shape = shape)
                 .semantics { isTraversalGroup = true }
                 .clickable(
@@ -411,46 +480,62 @@ fun LiquidGlassSheet(
                 ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Drag handle zone for smooth finger-following dismiss
+            // Drag handle zone for smooth finger-following & flick-to-dismiss
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 34.dp)
                     .pointerInput(reduceAnimation) {
+                        val velocityTracker = VelocityTracker()
                         try {
                             detectVerticalDragGestures(
+                                onDragStart = {
+                                    velocityTracker.resetTracking()
+                                    dragOffsetPx = settleDrag.value
+                                    isDragging = true
+                                },
                                 onDragEnd = {
-                                    if (dragOffsetY.value >= dismissThresholdPx) {
-                                        currentOnDismiss()
+                                    val releasedOffset = dragOffsetPx
+                                    val velocityY = velocityTracker.calculateVelocity().y
+                                    if (releasedOffset >= dismissThresholdPx || velocityY >= dismissFlingVelocityPx) {
+                                        requestDismiss(velocityY)
                                     } else {
+                                        isDragging = false
+                                        dragOffsetPx = 0f
                                         scope.launch {
+                                            settleDrag.snapTo(releasedOffset)
                                             if (reduceAnimation) {
-                                                dragOffsetY.snapTo(0f)
+                                                settleDrag.snapTo(0f)
                                             } else {
-                                                dragOffsetY.animateTo(
-                                                    0f,
-                                                    spring(dampingRatio = 0.78f, stiffness = 420f),
+                                                settleDrag.animateTo(
+                                                    targetValue = 0f,
+                                                    initialVelocity = velocityY.coerceAtMost(0f),
+                                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
                                                 )
                                             }
                                         }
                                     }
                                 },
                                 onDragCancel = {
+                                    val releasedOffset = dragOffsetPx
+                                    isDragging = false
+                                    dragOffsetPx = 0f
                                     scope.launch {
+                                        settleDrag.snapTo(releasedOffset)
                                         if (reduceAnimation) {
-                                            dragOffsetY.snapTo(0f)
+                                            settleDrag.snapTo(0f)
                                         } else {
-                                            dragOffsetY.animateTo(0f, spring())
+                                            settleDrag.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 420f))
                                         }
                                     }
                                 },
-                                onVerticalDrag = { _, dragAmount ->
-                                    val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
-                                    scope.launch { dragOffsetY.snapTo(next) }
+                                onVerticalDrag = { change, dragAmount ->
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
                                 },
                             )
                         } finally {
-                            scope.launch { dragOffsetY.snapTo(0f) }
+                            isDragging = false
                         }
                     }
                     .padding(top = 10.dp, bottom = 8.dp),
@@ -482,33 +567,60 @@ fun LiquidGlassDialog(
     actions: @Composable RowScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    BackHandler(onBack = onDismiss)
     val reduceAnimation = LocalReduceAnimation.current
-    val scale = remember { Animatable(if (reduceAnimation) 1f else 0.94f) }
+    val scope = rememberCoroutineScope()
+    val progress = remember { Animatable(if (reduceAnimation) 1f else 0f) }
+    var dismissing by remember { mutableStateOf(false) }
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
     LaunchedEffect(Unit) {
         if (reduceAnimation) {
-            scale.snapTo(1f)
+            progress.snapTo(1f)
         } else {
-            scale.animateTo(
+            progress.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
             )
         }
     }
 
-    val shape = RoundedCornerShape(28.dp)
+    val requestDismiss: () -> Unit = remember(reduceAnimation, scope) {
+        {
+            if (!dismissing) {
+                dismissing = true
+                if (reduceAnimation) {
+                    currentOnDismiss()
+                } else {
+                    scope.launch {
+                        progress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+                        )
+                        currentOnDismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = !dismissing) { requestDismiss() }
+
+    val shape = remember { ContinuousCornerShape(28.dp) }
     val fg = glassContentColor()
     val closeLabel = stringResource(R.string.action_close)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.46f))
+            .drawBehind {
+                val scrimAlpha = 0.46f * progress.value.coerceIn(0f, 1f)
+                if (scrimAlpha > 0.002f) drawRect(Color.Black.copy(alpha = scrimAlpha))
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClickLabel = closeLabel,
-                onClick = onDismiss,
+                onClick = requestDismiss,
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -519,8 +631,11 @@ fun LiquidGlassDialog(
                 .widthIn(max = 360.dp)
                 .imePadding()
                 .graphicsLayer {
-                    scaleX = scale.value
-                    scaleY = scale.value
+                    val p = progress.value.coerceIn(0f, 1.08f)
+                    val s = 0.92f + 0.08f * p
+                    scaleX = s
+                    scaleY = s
+                    alpha = progress.value.coerceIn(0f, 1f)
                 }
                 .frostedOverlayPanel(hazeState = hazeState, shape = shape)
                 .semantics { isTraversalGroup = true }
@@ -618,31 +733,60 @@ fun LiquidGlassPopoverMenu(
     endPadding: Dp = 14.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    BackHandler(onBack = onDismiss)
     val reduceAnimation = LocalReduceAnimation.current
-    val scale = remember { Animatable(if (reduceAnimation) 1f else 0.92f) }
+    val scope = rememberCoroutineScope()
+    val progress = remember { Animatable(if (reduceAnimation) 1f else 0f) }
+    var dismissing by remember { mutableStateOf(false) }
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
     LaunchedEffect(Unit) {
         if (reduceAnimation) {
-            scale.snapTo(1f)
+            progress.snapTo(1f)
         } else {
-            scale.animateTo(
+            progress.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
             )
         }
     }
 
-    val shape = RoundedCornerShape(22.dp)
+    val requestDismiss: () -> Unit = remember(reduceAnimation, scope) {
+        {
+            if (!dismissing) {
+                dismissing = true
+                if (reduceAnimation) {
+                    currentOnDismiss()
+                } else {
+                    scope.launch {
+                        progress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                        )
+                        currentOnDismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = !dismissing) { requestDismiss() }
+
+    val shape = remember { ContinuousCornerShape(22.dp) }
     val closeLabel = stringResource(R.string.action_close)
+    val pivotX = if (alignment == Alignment.TopEnd) 0.92f else if (alignment == Alignment.TopStart) 0.08f else 0.5f
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.24f))
+            .drawBehind {
+                val scrimAlpha = 0.24f * progress.value.coerceIn(0f, 1f)
+                if (scrimAlpha > 0.002f) drawRect(Color.Black.copy(alpha = scrimAlpha))
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClickLabel = closeLabel,
-                onClick = onDismiss,
+                onClick = requestDismiss,
             ),
         contentAlignment = alignment,
     ) {
@@ -652,8 +796,12 @@ fun LiquidGlassPopoverMenu(
                 .padding(top = topPadding, end = endPadding, start = 14.dp)
                 .widthIn(min = 200.dp, max = 260.dp)
                 .graphicsLayer {
-                    scaleX = scale.value
-                    scaleY = scale.value
+                    val p = progress.value.coerceIn(0f, 1.08f)
+                    val s = 0.86f + 0.14f * p
+                    scaleX = s
+                    scaleY = s
+                    alpha = progress.value.coerceIn(0f, 1f)
+                    transformOrigin = TransformOrigin(pivotX, 0.06f)
                 }
                 .frostedOverlayPanel(hazeState = hazeState, shape = shape)
                 .semantics { isTraversalGroup = true }
@@ -735,7 +883,7 @@ fun LiquidGlassSnackbarHost(
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val fg = glassContentColor()
     val actionAccent = if (isDark) MusicaAccentRed else MusicaAccentRedLight
-    val shape = RoundedCornerShape(20.dp)
+    val shape = remember { ContinuousCornerShape(20.dp) }
 
     SnackbarHost(
         hostState = hostState,
@@ -852,38 +1000,81 @@ fun FloatingBarsTapGuard(
     )
 }
 
+private val TopFadeFootMask: Brush = Brush.verticalGradient(
+    colorStops = Array(9) { idx ->
+        val t = idx / 8f
+        val pos = 0.6f + 0.4f * t
+        pos to Color.Black.copy(alpha = 1f - EaseInOut.transform(t))
+    },
+)
+
 /**
- * Zero-blur smooth top status-bar scrim so scrolled cards dissolve softly beneath the system clock
- * without paying for an extra live Haze blur pass on every scroll frame.
+ * Apple iOS 26 progressive scroll-edge status-bar blur:
+ * - On API 31+ when Frosted Glass is enabled and Glass Performance Mode is off, applies a pure
+ *   tint-free progressive vertical Haze blur (`22.dp` at `0.33f` scale) with an 8-stop `DstIn`
+ *   foot fade so scrolling content frosts seamlessly beneath the status bar without any hard line.
+ * - Falls back to a clean zero-blur vertical gradient scrim on API 26–30 or Performance Mode.
  */
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 fun TopFadeBlur(
-    @Suppress("UNUSED_PARAMETER") hazeState: HazeState,
-    @Suppress("UNUSED_PARAMETER") frostedGlassEnabled: Boolean,
+    hazeState: HazeState,
+    frostedGlassEnabled: Boolean,
     modifier: Modifier = Modifier,
     extraHeight: Dp = 22.dp,
 ) {
     val bg = MaterialTheme.colorScheme.background
-    val gradient = remember(bg) {
-        Brush.verticalGradient(
-            0.00f to bg.copy(alpha = 0.94f),
-            0.55f to bg.copy(alpha = 0.42f),
-            1.00f to Color.Transparent,
-        )
-    }
-    Box(modifier = modifier.fillMaxWidth()) {
+    val performanceMode = LocalGlassPerformanceMode.current
+    val useProgressiveBlur = frostedGlassEnabled &&
+        !performanceMode &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    if (useProgressiveBlur) {
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         Box(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .height(extraHeight)
-                .background(gradient),
+                .height(statusTop + extraHeight + 16.dp)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    drawRect(brush = TopFadeFootMask, blendMode = BlendMode.DstIn)
+                }
+                .hazeEffect(state = hazeState) {
+                    backgroundColor = bg
+                    tints = emptyList()
+                    blurRadius = 22.dp
+                    noiseFactor = 0f
+                    inputScale = HazeInputScale.Fixed(0.33f)
+                    progressive = HazeProgressive.verticalGradient(
+                        easing = EaseInOut,
+                        startIntensity = 1f,
+                        endIntensity = 0f,
+                    )
+                },
         )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsTopHeight(WindowInsets.statusBars)
-                .background(bg.copy(alpha = 0.96f)),
-        )
+    } else {
+        val gradient = remember(bg) {
+            Brush.verticalGradient(
+                0.00f to bg.copy(alpha = 0.94f),
+                0.55f to bg.copy(alpha = 0.42f),
+                1.00f to Color.Transparent,
+            )
+        }
+        Box(modifier = modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .height(extraHeight)
+                    .background(gradient),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsTopHeight(WindowInsets.statusBars)
+                    .background(bg.copy(alpha = 0.96f)),
+            )
+        }
     }
 }

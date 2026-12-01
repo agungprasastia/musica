@@ -83,6 +83,7 @@ class SettingsAndUpdatesController(
     }
 
     fun setFrostedGlass(enabled: Boolean) = scope.launch { port.setFrostedGlass(enabled) }
+    fun setGlassPerformanceMode(enabled: Boolean) = scope.launch { port.setGlassPerformanceMode(enabled) }
     fun setReduceAnimation(enabled: Boolean) = scope.launch { port.setReduceAnimation(enabled) }
     fun setHideTopPicks(hidden: Boolean) = scope.launch { port.setHideTopPicks(hidden) }
     fun setSyncPlaybackHistoryToYtm(enabled: Boolean) = scope.launch { port.setSyncPlaybackHistoryToYtm(enabled) }

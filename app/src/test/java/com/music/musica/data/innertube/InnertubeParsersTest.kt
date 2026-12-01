@@ -512,6 +512,28 @@ class InnertubeParsersTest {
         assertEquals(signedQuery, com.music.musica.core.model.upsizeArtworkUrl(signedQuery, 544))
         val signedDashS = "https://lh3.googleusercontent.com/xyz=w226-h226-s-l90-rj"
         assertEquals(signedDashS, com.music.musica.core.model.upsizeArtworkUrl(signedDashS, 72))
+
+        // YouTube i.ytimg.com thumbnails strip signed crop query (?sqp=...) and upgrade rendition cleanly
+        val ytCropped = "https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg?sqp=-oaymwEWCJADEOEBIAQqCghqEJQEGHgg6AJIWg&rs=AMzJL3"
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg",
+            com.music.musica.core.model.upsizeArtworkUrl(ytCropped, 1200),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg",
+            com.music.musica.core.model.upsizeArtworkUrl(ytCropped, 320),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg",
+            com.music.musica.core.model.nextYouTubeThumbnailFallback("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg"),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            com.music.musica.core.model.nextYouTubeThumbnailFallback("https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg"),
+        )
+        assertNull(
+            com.music.musica.core.model.nextYouTubeThumbnailFallback("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"),
+        )
     }
 
     @Test
