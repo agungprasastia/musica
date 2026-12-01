@@ -1,7 +1,13 @@
 package com.music.musica.data.stream
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -142,5 +148,100 @@ class StreamResolverTest {
         val retried = resolver.resolve("vidFast", forceRefresh = true).getOrThrow()
         assertEquals("https://fallback/alive", retried.url)
         assertEquals(2, probeCalls)
+    }
+
+    @Test
+    fun resolve_timesOutAndReturnsTypedNetworkError() = runTest {
+        val slowPrimary = FakeSource("SlowITX") { id, _ ->
+            delay(5_000L)
+            ResolvedStream(videoId = id, url = "https://too-late", sourceClient = "SlowITX")
+        }
+        val resolver = StreamResolver(
+            primary = slowPrimary,
+            fallback = null,
+            prober = object : StreamProber { override suspend fun isPlayable(stream: ResolvedStream) = true },
+            resolveTimeoutMs = 200L,
+        )
+
+        val result = resolver.resolve("vidSlow")
+        assertTrue(result.isFailure)
+        val streamError = PlayabilityStatusParser.findStreamError(result.exceptionOrNull())
+        assertTrue("Expected StreamError.Network, got $streamError", streamError is StreamError.Network)
+        assertNull(resolver.peekCached("vidSlow"))
+    }
+
+    @Test
+    fun resolve_propagatesCancellationAndAllowsSubsequentResolve() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var attempts = 0
+        val source = FakeSource("CancellableITX") { id, _ ->
+            attempts++
+            if (attempts == 1) gate.await()
+            ResolvedStream(videoId = id, url = "https://alive/$attempts", sourceClient = "CancellableITX")
+        }
+        val resolver = StreamResolver(
+            primary = source,
+            prober = object : StreamProber { override suspend fun isPlayable(stream: ResolvedStream) = true },
+            resolveTimeoutMs = 5_000L,
+        )
+
+        val job = async { resolver.resolve("vidCancel") }
+        testScheduler.runCurrent()
+        job.cancel(CancellationException("user skipped"))
+        val caught = runCatching { job.await() }.exceptionOrNull()
+        assertTrue(caught is CancellationException)
+
+        // Subsequent call must not hang on the cancelled in-flight Deferred
+        val fresh = resolver.resolve("vidCancel").getOrThrow()
+        assertEquals("https://alive/2", fresh.url)
+        assertNotNull(resolver.peekCached("vidCancel"))
+    }
+
+    @Test
+    fun resolve_reProbesCachedUrlOlderThanStaleThreshold() = runTest {
+        var now = 1_000L
+        var callCount = 0
+        var probeCalls = 0
+        val source = FakeSource("ITX") { id, _ ->
+            callCount++
+            ResolvedStream(
+                videoId = id,
+                url = "https://cdn/$id-v$callCount",
+                sourceClient = "ITX",
+                resolvedAtMs = now,
+            )
+        }
+        val prober = object : StreamProber {
+            override suspend fun isPlayable(stream: ResolvedStream): Boolean {
+                probeCalls++
+                // v1 becomes dead after 10 minutes
+                return !stream.url.endsWith("-v1")
+            }
+        }
+        val resolver = StreamResolver(
+            primary = source,
+            prober = prober,
+            clockMs = { now },
+            cacheTtlMs = 45 * 60 * 1000L,
+            probeOnFirstResolve = false,
+            staleProbeThresholdMs = 10 * 60 * 1000L,
+        )
+
+        val first = resolver.resolve("vidStale").getOrThrow()
+        assertEquals("https://cdn/vidStale-v1", first.url)
+        assertEquals(0, probeCalls)
+
+        // 5 minutes later: still fresh, zero probe
+        now += 5 * 60 * 1000L
+        val warm = resolver.resolve("vidStale").getOrThrow()
+        assertEquals("https://cdn/vidStale-v1", warm.url)
+        assertEquals(0, probeCalls)
+
+        // 11 minutes after initial resolve: stale (>10m), triggers probe -> rejects v1 -> resolves v2
+        now += 6 * 60 * 1000L
+        val refreshed = resolver.resolve("vidStale").getOrThrow()
+        assertEquals("https://cdn/vidStale-v2", refreshed.url)
+        assertEquals(1, probeCalls)
+        assertEquals(2, callCount)
     }
 }

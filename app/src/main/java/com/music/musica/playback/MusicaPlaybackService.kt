@@ -50,6 +50,8 @@ import com.music.musica.core.model.RepeatMode
 import com.music.musica.core.model.Song
 import com.music.musica.core.network.toFriendlyMessage
 import com.music.musica.data.stream.ResolvedStream
+import com.music.musica.data.stream.StreamError
+import com.music.musica.data.stream.StreamException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,7 +65,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
@@ -127,9 +129,11 @@ class MusicaPlaybackService : MediaSessionService() {
     private var crossfadeJob: Job? = null
     private var autoplayJob: Job? = null
     private var retryJob: Job? = null
+    private var resolveJob: Job? = null
     private var sleepFadeJob: Job? = null
     private var prefetchJob: Job? = null
     private var saveLastPlayedJob: Job? = null
+    private var isResolvingCurrent: Boolean = false
 
     // Accurate listening-time tracker (counts only actual playing time, not paused intervals)
     private var accumulatedPlayMs: Long = 0L
@@ -272,6 +276,7 @@ class MusicaPlaybackService : MediaSessionService() {
         positionJob?.cancel()
         autoplayJob?.cancel()
         retryJob?.cancel()
+        resolveJob?.cancel()
         prefetchJob?.cancel()
         saveLastPlayedJob?.cancel()
         mediaSession?.release()
@@ -867,13 +872,14 @@ class MusicaPlaybackService : MediaSessionService() {
                             .build()
                     }
 
-                    val resolved = runBlocking {
-                        container.streamResolver.resolve(videoId)
-                    }.getOrElse { err ->
+                    // Non-blocking O(1) cache lookup on ExoPlayer's data-loading thread.
+                    // Tracks are pre-resolved asynchronously before setMediaItems() or via prefetch.
+                    val resolved = container.streamResolver.peekCached(videoId) ?: run {
                         lastResolveFailedVideoId = videoId
                         lastResolveFailedAtMs = System.currentTimeMillis()
-                        throw (err as? com.music.musica.data.stream.StreamException)
-                            ?: IOException("Failed to resolve stream for $videoId", err)
+                        throw StreamException(
+                            StreamError.Expired("Stream not yet pre-resolved for $videoId"),
+                        )
                     }
 
                     if (lastResolveFailedVideoId == videoId) lastResolveFailedVideoId = null
@@ -1213,6 +1219,8 @@ class MusicaPlaybackService : MediaSessionService() {
         resetRetry: Boolean = true,
     ) {
         cancelSleepFade()
+        resolveJob?.cancel()
+        resolveJob = null
         val song = queueManager.currentSong ?: return
         if (resetRetry) {
             accumulatedPlayMs = 0L
@@ -1225,6 +1233,40 @@ class MusicaPlaybackService : MediaSessionService() {
         }
         _uiState.update { it.copy(errorMessage = null) }
 
+        val readyLocally = container.audioCacheProvider.isDownloadCompleted(song.videoId) ||
+            container.streamResolver.isCacheFresh(song.videoId)
+        if (readyLocally) {
+            isResolvingCurrent = false
+            applyPreparedTimeline(song, autoPlay, resumeAtMs)
+            return
+        }
+
+        // Pre-resolve asynchronously before setMediaItems() so ExoPlayer's loader thread never blocks.
+        isResolvingCurrent = true
+        activePlayer.pause()
+        syncUiState()
+        resolveJob = serviceScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                container.streamResolver.resolve(song.videoId)
+            }
+            if (!isActive || queueManager.currentSong?.videoId != song.videoId) return@launch
+            isResolvingCurrent = false
+            result.onSuccess { resolved ->
+                resolvedMetadata[song.videoId] = resolved
+                applyPreparedTimeline(song, autoPlay, resumeAtMs)
+            }.onFailure { err ->
+                lastResolveFailedVideoId = song.videoId
+                lastResolveFailedAtMs = System.currentTimeMillis()
+                handleAsyncResolveFailure(song, err, autoPlay, resumeAtMs)
+            }
+        }
+    }
+
+    private fun applyPreparedTimeline(
+        song: Song,
+        autoPlay: Boolean,
+        resumeAtMs: Long,
+    ) {
         val timelineItems = buildTimelineWindowFromCurrent()
         activePlayer.volume = 1f
         activePlayer.setMediaItems(timelineItems, /* startIndex = */ 0, resumeAtMs)
@@ -1232,14 +1274,69 @@ class MusicaPlaybackService : MediaSessionService() {
         activePlayer.prepare()
         activePlayer.playWhenReady = autoPlay
         updateNerdStatsBase(song.videoId)
+        syncUiState()
         prefetchNextTrack()
+    }
+
+    private fun handleAsyncResolveFailure(
+        song: Song,
+        error: Throwable,
+        autoPlay: Boolean,
+        resumeAtMs: Long,
+    ) {
+        val currentTrackRetries = if (lastRetriedVideoId == song.videoId) retryCountForCurrent else 0
+        val nextIdx = queueManager.nextIndex(manualSkip = false)
+        val hasDifferentNext = nextIdx != null && nextIdx != queueManager.currentIndex
+        val decision = PlaybackErrorPolicy.evaluate(
+            error = error,
+            isDownloaded = container.audioCacheProvider.isDownloadCompleted(song.videoId),
+            retryCountForTrack = currentTrackRetries,
+            maxRetriesPerTrack = MAX_RETRIES_PER_TRACK,
+            consecutiveAutoSkips = consecutiveAutoSkips,
+            maxConsecutiveAutoSkips = MAX_CONSECUTIVE_AUTO_SKIPS,
+            hasDifferentNext = hasDifferentNext,
+        )
+        when (decision) {
+            PlaybackErrorDecision.Retry -> {
+                val isSameTrack = lastRetriedVideoId == song.videoId
+                lastRetriedVideoId = song.videoId
+                retryCountForCurrent = if (isSameTrack) retryCountForCurrent + 1 else 1
+                retryJob?.cancel()
+                retryJob = serviceScope.launch {
+                    container.streamResolver.invalidate(song.videoId)
+                    container.audioCacheProvider.evictStreamTrack(song.videoId)
+                    val refreshed = withContext(Dispatchers.IO) {
+                        container.streamResolver.resolve(song.videoId, forceRefresh = true)
+                    }
+                    if (!isActive || queueManager.currentSong?.videoId != song.videoId) return@launch
+                    refreshed.onSuccess { resolved ->
+                        resolvedMetadata[song.videoId] = resolved
+                        applyPreparedTimeline(song, autoPlay, resumeAtMs)
+                    }.onFailure { retryErr ->
+                        handleUnrecoverableTrackError(song, retryErr)
+                    }
+                }
+            }
+            is PlaybackErrorDecision.AutoSkip -> {
+                consecutiveAutoSkips++
+                val reasonText = decision.streamError?.toUserMessage(this)
+                    ?: "Skipped unavailable track: ${song.title}"
+                _uiState.update { it.copy(errorMessage = reasonText, isBuffering = false) }
+                skipNext(manual = false, resetAutoSkip = false)
+            }
+            is PlaybackErrorDecision.StopWithError -> {
+                val reasonText = decision.streamError?.toUserMessage(this) ?: error.toFriendlyMessage(this)
+                _uiState.update { it.copy(errorMessage = reasonText, isBuffering = false) }
+            }
+        }
     }
 
     private fun shouldIsolateSingleTrackTimeline(): Boolean =
         _uiState.value.sleepAfterTrack || _uiState.value.crossfadeSeconds > 0
 
     private fun canPreloadUpcomingTrack(song: Song): Boolean =
-        container.networkMonitor.isOnline || container.audioCacheProvider.isDownloadCompleted(song.videoId)
+        container.audioCacheProvider.isDownloadCompleted(song.videoId) ||
+            (container.networkMonitor.isOnline && container.streamResolver.peekCached(song.videoId) != null)
 
     private fun buildTimelineWindowFromCurrent(): List<MediaItem> {
         val queue = queueManager.queue
@@ -1322,25 +1419,50 @@ class MusicaPlaybackService : MediaSessionService() {
     }
 
     /**
-     * Proactively resolves the upcoming track's stream URL in the background so gapless
-     * ExoPlayer transitions and crossfade standby preparation hit memory cache with 0ms latency.
+     * Proactively resolves upcoming queue tracks (+1..+PREFETCH_AHEAD_COUNT) asynchronously
+     * so gapless ExoPlayer transitions and crossfade standby preparation hit memory cache
+     * without blocking the loader thread.
      */
     private fun prefetchNextTrack() {
-        val nextIdx = queueManager.nextIndex(manualSkip = false) ?: return
-        if (nextIdx == queueManager.currentIndex) return
-        val nextSong = queueManager.queue.getOrNull(nextIdx) ?: return
-        if (container.audioCacheProvider.isDownloadCompleted(nextSong.videoId)) return
+        val upcoming = collectUpcomingSongsForPrefetch(PREFETCH_AHEAD_COUNT)
+        if (upcoming.isEmpty()) return
 
         prefetchJob?.cancel()
         prefetchJob = serviceScope.launch(Dispatchers.IO) {
-            runCatching {
-                container.streamResolver.resolve(nextSong.videoId)
-            }.onSuccess { result ->
-                result.getOrNull()?.let { resolved ->
-                    resolvedMetadata[nextSong.videoId] = resolved
+            for (song in upcoming) {
+                if (!isActive) break
+                if (container.audioCacheProvider.isDownloadCompleted(song.videoId)) continue
+                if (container.streamResolver.isCacheFresh(song.videoId)) continue
+                val result = container.streamResolver.resolve(song.videoId)
+                val resolved = result.getOrNull() ?: continue
+                resolvedMetadata[song.videoId] = resolved
+                withContext(Dispatchers.Main) {
+                    if (isActive && !isResolvingCurrent) {
+                        syncUpcomingTimelineItems()
+                    }
                 }
             }
         }
+    }
+
+    private fun collectUpcomingSongsForPrefetch(limit: Int): List<Song> {
+        val queue = queueManager.queue
+        val cur = queueManager.currentIndex
+        if (cur !in queue.indices || queue.size <= 1) return emptyList()
+        val result = ArrayList<Song>(limit)
+        val seen = HashSet<String>(limit + 1).apply { add(queue[cur].videoId) }
+        for (offset in 1..limit) {
+            val idx = cur + offset
+            val candidate = when {
+                idx < queue.size -> queue[idx]
+                queueManager.repeatMode == RepeatMode.ALL -> queue[idx % queue.size]
+                else -> null
+            } ?: break
+            if (seen.add(candidate.videoId)) {
+                result += candidate
+            }
+        }
+        return result
     }
 
     private fun startPositionTicker() {
@@ -1428,12 +1550,26 @@ class MusicaPlaybackService : MediaSessionService() {
     ) {
         crossfadeStateMachine.begin(nextIdx)
         standby.volume = 0f
-        standby.setMediaItem(nextSong.toMediaItem())
-        standby.prepare()
-        standby.playWhenReady = true
 
         crossfadeJob?.cancel()
         crossfadeJob = serviceScope.launch {
+            if (!container.audioCacheProvider.isDownloadCompleted(nextSong.videoId) &&
+                container.streamResolver.peekCached(nextSong.videoId) == null
+            ) {
+                val prefetched = withContext(Dispatchers.IO) {
+                    container.streamResolver.resolve(nextSong.videoId)
+                }
+                if (!isActive || prefetched.isFailure) {
+                    cancelCrossfade()
+                    return@launch
+                }
+                prefetched.getOrNull()?.let { resolvedMetadata[nextSong.videoId] = it }
+            }
+
+            standby.setMediaItem(nextSong.toMediaItem())
+            standby.prepare()
+            standby.playWhenReady = true
+
             var waitedMs = 0L
             while (isActive && standby.playbackState != Player.STATE_READY && waitedMs < 2_500L) {
                 if (standby.playerError != null) {
@@ -1738,7 +1874,7 @@ class MusicaPlaybackService : MediaSessionService() {
                 queue = queueManager.queue,
                 currentIndex = queueManager.currentIndex,
                 isPlaying = activePlayer.isPlaying,
-                isBuffering = activePlayer.playbackState == Player.STATE_BUFFERING,
+                isBuffering = isResolvingCurrent || activePlayer.playbackState == Player.STATE_BUFFERING,
                 shuffleEnabled = queueManager.shuffleEnabled,
                 repeatMode = queueManager.repeatMode,
                 audioSessionId = resolvedSessionId,
@@ -1770,6 +1906,7 @@ class MusicaPlaybackService : MediaSessionService() {
         private const val MAX_CONSECUTIVE_AUTO_SKIPS = 3
         private const val SLEEP_FADE_DURATION_MS = 3_000L
         private const val UPCOMING_TIMELINE_COUNT = 25
+        private const val PREFETCH_AHEAD_COUNT = 3
         private const val TIMELINE_TOP_UP_THRESHOLD = 5
         private const val MAX_PAST_TIMELINE_ITEMS = 3
         private const val HISTORY_CHECKPOINT_INTERVAL_MS = 5_000L

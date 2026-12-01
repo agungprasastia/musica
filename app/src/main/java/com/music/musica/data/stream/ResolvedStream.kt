@@ -4,7 +4,9 @@ import com.music.musica.core.network.HttpClients
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -69,12 +71,33 @@ class StreamResolver(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
     private val probeOnFirstResolve: Boolean = true,
+    private val resolveTimeoutMs: Long = DEFAULT_RESOLVE_TIMEOUT_MS,
+    private val staleProbeThresholdMs: Long = DEFAULT_STALE_PROBE_THRESHOLD_MS,
 ) {
     private data class CacheKey(val videoId: String, val maxKbps: Int)
     private data class CacheEntry(val stream: ResolvedStream, val expiresAtMs: Long)
 
     private val cache = ConcurrentHashMap<CacheKey, CacheEntry>()
     private val inFlight = ConcurrentHashMap<CacheKey, CompletableDeferred<Result<ResolvedStream>>>()
+
+    /**
+     * Non-blocking O(1) memory cache lookup for ExoPlayer's data-loading thread.
+     */
+    fun peekCached(videoId: String, overrideMaxKbps: Int? = null): ResolvedStream? {
+        val ceilingKbps = overrideMaxKbps ?: qualityKbpsProvider()
+        val now = clockMs()
+        return cache[CacheKey(videoId, ceilingKbps)]
+            ?.takeIf { it.expiresAtMs > now }
+            ?.stream
+    }
+
+    /**
+     * Returns true when a cached stream exists and is fresh enough to skip stale-URL re-probing.
+     */
+    fun isCacheFresh(videoId: String, overrideMaxKbps: Int? = null): Boolean {
+        val cached = peekCached(videoId, overrideMaxKbps) ?: return false
+        return (clockMs() - cached.resolvedAtMs) < staleProbeThresholdMs
+    }
 
     suspend fun resolve(
         videoId: String,
@@ -87,7 +110,20 @@ class StreamResolver(
 
         if (!forceRefresh) {
             cache[key]?.takeIf { it.expiresAtMs > now }?.let { cached ->
-                return Result.success(cached.stream)
+                val ageMs = now - cached.stream.resolvedAtMs
+                if (ageMs < staleProbeThresholdMs) {
+                    return Result.success(cached.stream)
+                }
+                // Re-probe cached URLs older than staleProbeThresholdMs (default 10 min)
+                val stillPlayable = runCatching {
+                    withTimeout(resolveTimeoutMs) { prober.isPlayable(cached.stream) }
+                }.getOrDefault(false)
+                if (stillPlayable) {
+                    val refreshed = cached.stream.copy(resolvedAtMs = now)
+                    cache[key] = CacheEntry(refreshed, now + cacheTtlMs)
+                    return Result.success(refreshed)
+                }
+                cache.remove(key, cached)
             }
             inFlight[key]?.let { existing ->
                 return existing.await()
@@ -107,42 +143,53 @@ class StreamResolver(
         var lastError: Throwable? = null
 
         return try {
-            for (source in candidates) {
-                val resolved = try {
-                    source.resolve(videoId, ceilingKbps)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (se: StreamException) {
-                    if (se.streamError.isPermanent) {
-                        val permanentFailure = Result.failure<ResolvedStream>(se)
-                        mine.complete(permanentFailure)
-                        return permanentFailure
+            withTimeout(resolveTimeoutMs) {
+                for (source in candidates) {
+                    val resolved = try {
+                        source.resolve(videoId, ceilingKbps)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (se: StreamException) {
+                        if (se.streamError.isPermanent) {
+                            val permanentFailure = Result.failure<ResolvedStream>(se)
+                            mine.complete(permanentFailure)
+                            return@withTimeout permanentFailure
+                        }
+                        lastError = se
+                        null
+                    } catch (e: Throwable) {
+                        lastError = e
+                        null
+                    } ?: continue
+
+                    if (!shouldProbe || prober.isPlayable(resolved)) {
+                        val stamped = resolved.copy(resolvedAtMs = clockMs())
+                        cache[key] = CacheEntry(stamped, stamped.resolvedAtMs + cacheTtlMs)
+                        val ok = Result.success(stamped)
+                        mine.complete(ok)
+                        return@withTimeout ok
+                    } else {
+                        lastError = StreamException(
+                            StreamError.Expired("Probe rejected stream from ${source.name} for $videoId"),
+                        )
                     }
-                    lastError = se
-                    null
-                } catch (e: Throwable) {
-                    lastError = e
-                    null
-                } ?: continue
-
-                if (!shouldProbe || prober.isPlayable(resolved)) {
-                    val stamped = resolved.copy(resolvedAtMs = now)
-                    cache[key] = CacheEntry(stamped, now + cacheTtlMs)
-                    val ok = Result.success(stamped)
-                    mine.complete(ok)
-                    return ok
-                } else {
-                    lastError = StreamException(
-                        StreamError.Expired("Probe rejected stream from ${source.name} for $videoId"),
-                    )
                 }
-            }
 
-            val failure = Result.failure<ResolvedStream>(
-                lastError ?: IOException("Unable to resolve playable audio stream for $videoId"),
+                val failure = Result.failure<ResolvedStream>(
+                    lastError ?: IOException("Unable to resolve playable audio stream for $videoId"),
+                )
+                mine.complete(failure)
+                failure
+            }
+        } catch (tce: TimeoutCancellationException) {
+            val timeoutFailure = Result.failure<ResolvedStream>(
+                StreamException(
+                    StreamError.Network("Stream resolution timed out for $videoId"),
+                    cause = tce,
+                ),
             )
-            mine.complete(failure)
-            failure
+            mine.complete(timeoutFailure)
+            timeoutFailure
         } catch (ce: CancellationException) {
             mine.cancel(ce)
             throw ce
@@ -161,5 +208,7 @@ class StreamResolver(
 
     companion object {
         const val DEFAULT_CACHE_TTL_MS = 45 * 60 * 1000L
+        const val DEFAULT_STALE_PROBE_THRESHOLD_MS = 10 * 60 * 1000L
+        const val DEFAULT_RESOLVE_TIMEOUT_MS = 12_000L
     }
 }
