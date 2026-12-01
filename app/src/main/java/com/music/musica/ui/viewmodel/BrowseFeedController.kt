@@ -79,13 +79,29 @@ class BrowseFeedController(
     val mixesRefreshing: StateFlow<Boolean> = _mixesRefreshing.asStateFlow()
     private var mixesJob: Job? = null
 
+    private val _homeLoadMoreError = MutableStateFlow<String?>(null)
+    val homeLoadMoreError: StateFlow<String?> = _homeLoadMoreError.asStateFlow()
+    private var consecutiveEmptyHomePages = 0
+
     private var exploreLoaded = false
     private var mixesLoaded = false
 
     fun onNetworkRecovered() {
-        if (_homeState.value is UiState.Error) loadHome(isRefresh = false)
-        if (exploreLoaded && _exploreState.value is UiState.Error) loadExplore(isRefresh = false)
-        if (mixesLoaded && _mixesState.value is UiState.Error) loadMixes(isRefresh = false)
+        val homeNeedsRecovery = _homeState.value is UiState.Error ||
+            (_homeState.value as? UiState.Success)?.data?.isEmpty() == true
+        if (homeNeedsRecovery) loadHome(isRefresh = false)
+
+        val exploreNeedsRecovery = exploreLoaded && (
+            _exploreState.value is UiState.Error ||
+                (_exploreState.value as? UiState.Success)?.data?.categories?.isEmpty() == true
+            )
+        if (exploreNeedsRecovery) loadExplore(isRefresh = false)
+
+        val mixesNeedsRecovery = mixesLoaded && (
+            _mixesState.value is UiState.Error ||
+                (_mixesState.value as? UiState.Success)?.data?.isEmpty == true
+            )
+        if (mixesNeedsRecovery) loadMixes(isRefresh = false)
     }
 
     fun ensureExploreLoaded() {
@@ -105,6 +121,8 @@ class BrowseFeedController(
         homeJob?.cancel()
         homeLoadMoreJob?.cancel()
         loadingMoreHome = false
+        _homeLoadMoreError.value = null
+        consecutiveEmptyHomePages = 0
         homeJob = scope.launch {
             if (isRefresh && _homeState.value is UiState.Success) {
                 _homeRefreshing.value = true
@@ -139,23 +157,37 @@ class BrowseFeedController(
         val token = homeContinuation ?: return
         if (loadingMoreHome) return
         loadingMoreHome = true
+        _homeLoadMoreError.value = null
         homeLoadMoreJob?.cancel()
         homeLoadMoreJob = scope.launch {
             try {
                 port.loadHome(token)
                     .onSuccess { page ->
-                        homeContinuation = page.continuation
                         val existing = (_homeState.value as? UiState.Success)?.data.orEmpty()
                         val seenTitles = existing.map { it.title }.toSet()
                         val added = page.shelves.filter { it.title.isBlank() || it.title !in seenTitles }
                         if (added.isNotEmpty()) {
+                            consecutiveEmptyHomePages = 0
                             _homeState.value = UiState.Success(existing + added)
+                        } else {
+                            consecutiveEmptyHomePages++
                         }
+                        homeContinuation = page.continuation?.takeIf {
+                            it.isNotBlank() && it != token && consecutiveEmptyHomePages < MAX_CONSECUTIVE_EMPTY_PAGES
+                        }
+                    }
+                    .onFailure { err ->
+                        // Preserve homeContinuation intact so the next scroll/retry can resume cleanly.
+                        _homeLoadMoreError.value = formatError(err)
                     }
             } finally {
                 loadingMoreHome = false
             }
         }
+    }
+
+    companion object {
+        private const val MAX_CONSECUTIVE_EMPTY_PAGES = 3
     }
 
     private fun topPicksLanguageTag(): String =

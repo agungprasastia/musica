@@ -24,6 +24,11 @@ import kotlinx.serialization.encodeToString
 import java.util.Calendar
 import java.util.UUID
 
+data class PlaylistCreateResult(
+    val playlist: UserPlaylist,
+    val fellBackToLocal: Boolean = false,
+)
+
 class LibraryRepository(
     private val db: MusicaDatabase,
     private val ytMusicRepository: YtMusicRepository,
@@ -106,8 +111,8 @@ class LibraryRepository(
     }
 
     suspend fun toggleArtistSubscribed(browseId: String, name: String, thumbnailUrl: String?): Boolean {
-        val currentlySubscribed = db.subscribedArtistDao().isSubscribed(browseId)
-        val next = !currentlySubscribed
+        val previous = db.subscribedArtistDao().getById(browseId)
+        val next = previous == null
         if (next) {
             db.subscribedArtistDao().upsert(
                 SubscribedArtistEntity(
@@ -121,9 +126,17 @@ class LibraryRepository(
             db.subscribedArtistDao().delete(browseId)
         }
         if (isSignedIn()) {
-            ytMusicRepository.setSubscribed(browseId, next)
+            val remoteOk = ytMusicRepository.setSubscribed(browseId, next)
+            if (!remoteOk) {
+                if (previous != null) {
+                    db.subscribedArtistDao().upsert(previous)
+                } else {
+                    db.subscribedArtistDao().delete(browseId)
+                }
+                return false
+            }
         }
-        return next
+        return true
     }
 
     suspend fun toggleSaveCollection(
@@ -133,8 +146,8 @@ class LibraryRepository(
         subtitle: String?,
         thumbnailUrl: String?,
     ): Boolean {
-        val currentlySaved = db.savedCollectionDao().isSaved(browseId)
-        val next = !currentlySaved
+        val previous = db.savedCollectionDao().getById(browseId)
+        val next = previous == null
         if (next) {
             db.savedCollectionDao().upsert(
                 SavedCollectionEntity(
@@ -155,30 +168,50 @@ class LibraryRepository(
                     ytMusicRepository.loadDetail(browseId).getOrNull()?.audioPlaylistId
                 else -> browseId
             }
-            if (!remotePlaylistId.isNullOrBlank()) {
+            val remoteOk = if (!remotePlaylistId.isNullOrBlank()) {
                 ytMusicRepository.ratePlaylist(remotePlaylistId, like = next)
+            } else {
+                false
+            }
+            if (!remoteOk) {
+                if (previous != null) {
+                    db.savedCollectionDao().upsert(previous)
+                } else {
+                    db.savedCollectionDao().delete(browseId)
+                }
+                return false
             }
         }
-        return next
+        return true
     }
 
     suspend fun toggleDislike(song: Song): Boolean {
         upsertSongMetadata(song)
         val existing = db.songDao().getById(song.videoId)
-        val nowDisliked = !(existing?.isDisliked ?: false)
+        val prevDisliked = existing?.isDisliked ?: false
+        val prevLiked = existing?.isLiked ?: false
+        val prevLikedAtMs = existing?.likedAtMs ?: 0L
+        val nowDisliked = !prevDisliked
         db.songDao().setDisliked(song.videoId, nowDisliked)
         if (isSignedIn()) {
-            ytMusicRepository.setLike(
+            val remoteOk = ytMusicRepository.setLike(
                 song.videoId,
                 if (nowDisliked) LikeStatus.DISLIKE else LikeStatus.INDIFFERENT,
             )
+            if (!remoteOk) {
+                db.songDao().setDisliked(song.videoId, prevDisliked)
+                if (prevLiked) {
+                    db.songDao().setLiked(song.videoId, true, prevLikedAtMs)
+                }
+                return false
+            }
         }
-        return nowDisliked
+        return true
     }
 
-    suspend fun renamePlaylist(playlistId: String, newTitle: String, description: String? = null) {
+    suspend fun renamePlaylist(playlistId: String, newTitle: String, description: String? = null): Boolean {
         val cleanTitle = newTitle.trim()
-        if (cleanTitle.isEmpty()) return
+        if (cleanTitle.isEmpty()) return false
         val cleanId = playlistId.removePrefix("VL")
         val existing = db.playlistDao().getPlaylist(playlistId) ?: db.playlistDao().getPlaylist(cleanId)
         val targetId = existing?.playlistId ?: playlistId
@@ -190,18 +223,36 @@ class LibraryRepository(
             updatedAtMs = System.currentTimeMillis(),
         )
         if (existing?.isRemoteYtm == true && isSignedIn()) {
-            ytMusicRepository.renameRemotePlaylist(targetId, cleanTitle, nextDescription)
+            val remoteOk = ytMusicRepository.renameRemotePlaylist(targetId, cleanTitle, nextDescription)
+            if (!remoteOk) {
+                db.playlistDao().renamePlaylist(
+                    playlistId = targetId,
+                    title = existing.title,
+                    description = existing.description,
+                    updatedAtMs = existing.updatedAtMs,
+                )
+                return false
+            }
         }
+        return true
     }
 
-    suspend fun removeSongFromPlaylist(playlistId: String, song: Song) {
+    suspend fun removeSongFromPlaylist(playlistId: String, song: Song): Boolean {
         val cleanId = playlistId.removePrefix("VL")
         val existing = db.playlistDao().getPlaylist(playlistId) ?: db.playlistDao().getPlaylist(cleanId)
         val targetId = existing?.playlistId ?: cleanId
+        val previousRef = db.playlistDao().getCrossRef(targetId, song.videoId)
         db.playlistDao().removeSongFromPlaylist(targetId, song.videoId)
         if (existing?.isRemoteYtm == true && isSignedIn()) {
-            ytMusicRepository.removeSongFromRemotePlaylist(targetId, song.videoId, song.setVideoId)
+            val remoteOk = ytMusicRepository.removeSongFromRemotePlaylist(targetId, song.videoId, song.setVideoId)
+            if (!remoteOk) {
+                if (previousRef != null) {
+                    db.playlistDao().addSongToPlaylist(previousRef)
+                }
+                return false
+            }
         }
+        return true
     }
 
     /**
@@ -339,20 +390,39 @@ class LibraryRepository(
     suspend fun toggleLike(song: Song): Boolean {
         upsertSongMetadata(song)
         val existing = db.songDao().getById(song.videoId)
-        val nowLiked = !(existing?.isLiked ?: false)
+        val prevLiked = existing?.isLiked ?: false
+        val prevLikedAtMs = existing?.likedAtMs ?: 0L
+        val prevDisliked = existing?.isDisliked ?: false
+        val nowLiked = !prevLiked
         db.songDao().setLiked(
             videoId = song.videoId,
             liked = nowLiked,
             likedAtMs = if (nowLiked) System.currentTimeMillis() else 0L,
         )
         if (isSignedIn()) {
-            ytMusicRepository.setLike(song.videoId, if (nowLiked) LikeStatus.LIKE else LikeStatus.INDIFFERENT)
+            val remoteOk = ytMusicRepository.setLike(
+                song.videoId,
+                if (nowLiked) LikeStatus.LIKE else LikeStatus.INDIFFERENT,
+            )
+            if (!remoteOk) {
+                db.songDao().setLiked(
+                    videoId = song.videoId,
+                    liked = prevLiked,
+                    likedAtMs = prevLikedAtMs,
+                )
+                if (prevDisliked) {
+                    db.songDao().setDisliked(song.videoId, true)
+                }
+                return false
+            }
+            ytMusicRepository.invalidateDetail("VLLM")
         }
-        return nowLiked
+        return true
     }
 
-    suspend fun createPlaylist(title: String, description: String = ""): UserPlaylist {
-        val remoteId = if (isSignedIn()) ytMusicRepository.createRemotePlaylist(title, description) else null
+    suspend fun createPlaylistWithStatus(title: String, description: String = ""): PlaylistCreateResult {
+        val signedIn = isSignedIn()
+        val remoteId = if (signedIn) ytMusicRepository.createRemotePlaylist(title, description) else null
         val id = remoteId ?: "local_${UUID.randomUUID().toString().take(8)}"
         val entity = PlaylistEntity(
             playlistId = id,
@@ -361,20 +431,39 @@ class LibraryRepository(
             isRemoteYtm = remoteId != null,
         )
         db.playlistDao().upsertPlaylist(entity)
-        return entity.toUserPlaylist(0)
+        return PlaylistCreateResult(
+            playlist = entity.toUserPlaylist(0),
+            fellBackToLocal = signedIn && remoteId == null,
+        )
     }
 
-    suspend fun deletePlaylist(playlistId: String) {
+    suspend fun createPlaylist(title: String, description: String = ""): UserPlaylist =
+        createPlaylistWithStatus(title, description).playlist
+
+    suspend fun deletePlaylist(playlistId: String): Boolean {
         val existing = db.playlistDao().getPlaylist(playlistId)
+        val existingRefs = if (existing != null) db.playlistDao().getCrossRefsForPlaylist(playlistId) else emptyList()
         db.playlistDao().deletePlaylist(playlistId)
         if (existing?.isRemoteYtm == true && isSignedIn()) {
-            ytMusicRepository.deleteRemotePlaylist(playlistId)
+            val remoteOk = ytMusicRepository.deleteRemotePlaylist(playlistId)
+            if (!remoteOk) {
+                db.withTransaction {
+                    db.playlistDao().upsertPlaylist(existing)
+                    existingRefs.forEach { ref -> db.playlistDao().addSongToPlaylist(ref) }
+                }
+                return false
+            }
         }
+        return true
     }
 
-    suspend fun addSongToPlaylist(playlistId: String, song: Song) {
+    suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean {
+        var previousPlaylist: PlaylistEntity? = null
+        var previousRef: PlaylistSongCrossRef? = null
         val remoteTarget = db.withTransaction {
             val playlist = db.playlistDao().getPlaylist(playlistId) ?: return@withTransaction null
+            previousPlaylist = playlist
+            previousRef = db.playlistDao().getCrossRef(playlistId, song.videoId)
             upsertSongMetadata(song)
             val nextPos = db.playlistDao().nextPosition(playlistId)
             db.playlistDao().addSongToPlaylist(
@@ -393,8 +482,21 @@ class LibraryRepository(
             playlist.takeIf { it.isRemoteYtm }
         }
         if (remoteTarget != null && isSignedIn()) {
-            ytMusicRepository.addSongToRemotePlaylist(playlistId, song.videoId)
+            val remoteOk = ytMusicRepository.addSongToRemotePlaylist(playlistId, song.videoId)
+            if (!remoteOk) {
+                db.withTransaction {
+                    val prevRef = previousRef
+                    if (prevRef != null) {
+                        db.playlistDao().addSongToPlaylist(prevRef)
+                    } else {
+                        db.playlistDao().removeSongFromPlaylist(playlistId, song.videoId)
+                    }
+                    previousPlaylist?.let { db.playlistDao().upsertPlaylist(it) }
+                }
+                return false
+            }
         }
+        return true
     }
 
     suspend fun loadLocalPlaylistDetail(playlistId: String): DetailPage? {

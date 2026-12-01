@@ -136,6 +136,7 @@ internal fun MusicaAppRoot(
     val settings = loadedSettings ?: initialSettings
     val authSession by vm.authSession.collectAsStateWithLifecycle()
     val authNotice by vm.authNotice.collectAsStateWithLifecycle()
+    val libraryNotice by vm.libraryNotice.collectAsStateWithLifecycle()
     val playerState by vm.playerState.collectAsStateWithLifecycle()
     val likedIds by vm.likedIds.collectAsStateWithLifecycle()
     val dislikedIds by vm.dislikedIds.collectAsStateWithLifecycle()
@@ -220,6 +221,11 @@ internal fun MusicaAppRoot(
         }
         showSnackbar(message, null, null)
         vm.consumeAuthNotice()
+    }
+    LaunchedEffect(libraryNotice) {
+        val msg = libraryNotice ?: return@LaunchedEffect
+        showSnackbar(msg, null, null)
+        vm.consumeLibraryNotice()
     }
     LaunchedEffect(playerState.errorMessage) {
         val msg = playerState.errorMessage

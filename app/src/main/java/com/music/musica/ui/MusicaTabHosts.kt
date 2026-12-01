@@ -283,6 +283,7 @@ internal fun SearchTabHost(
     val searchResults by vm.searchResults.collectAsStateWithLifecycle()
     val searchHasMore by vm.searchHasMore.collectAsStateWithLifecycle()
     val searchLoadingMore by vm.searchLoadingMore.collectAsStateWithLifecycle()
+    val searchLoadMoreError by vm.searchLoadMoreError.collectAsStateWithLifecycle()
     SearchScreen(
         query = searchQuery,
         filter = searchFilter,
@@ -292,6 +293,7 @@ internal fun SearchTabHost(
         results = searchResults,
         hasMore = searchHasMore,
         isLoadingMore = searchLoadingMore,
+        loadMoreError = searchLoadMoreError,
         activeVideoId = activeVideoId,
         isPlaying = isPlaying,
         downloadedIds = downloadedIds,

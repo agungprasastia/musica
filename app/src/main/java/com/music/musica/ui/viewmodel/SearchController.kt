@@ -52,8 +52,11 @@ class SearchController(
     private val _searchLoadingMore = MutableStateFlow(false)
     val searchLoadingMore: StateFlow<Boolean> = _searchLoadingMore.asStateFlow()
 
+    private val _searchLoadMoreError = MutableStateFlow<String?>(null)
+    val searchLoadMoreError: StateFlow<String?> = _searchLoadMoreError.asStateFlow()
+
     private var searchContinuation: String? = null
-    private var failedSearchContinuation: String? = null
+    private var consecutiveEmptyPages = 0
     private var searchJob: Job? = null
     private var searchLoadMoreJob: Job? = null
 
@@ -104,9 +107,10 @@ class SearchController(
             searchJob?.cancel()
             searchLoadMoreJob?.cancel()
             searchContinuation = null
-            failedSearchContinuation = null
+            consecutiveEmptyPages = 0
             _searchHasMore.value = false
             _searchLoadingMore.value = false
+            _searchLoadMoreError.value = null
             _searchResults.value = null
         }
     }
@@ -120,9 +124,10 @@ class SearchController(
         _searchTypeaheadItems.value = emptyList()
         _searchResults.value = UiState.Loading
         searchContinuation = null
-        failedSearchContinuation = null
+        consecutiveEmptyPages = 0
         _searchHasMore.value = false
         _searchLoadingMore.value = false
+        _searchLoadMoreError.value = null
         searchJob?.cancel()
         searchLoadMoreJob?.cancel()
         searchJob = scope.launch {
@@ -139,11 +144,12 @@ class SearchController(
     }
 
     fun loadMore() {
-        val token = searchContinuation?.takeIf { it.isNotBlank() && it != failedSearchContinuation } ?: return
+        val token = searchContinuation?.takeIf { it.isNotBlank() } ?: return
         if (_searchLoadingMore.value) return
         val currentQuery = _searchQuery.value
         val currentFilter = _searchFilter.value
         _searchLoadingMore.value = true
+        _searchLoadMoreError.value = null
         searchLoadMoreJob?.cancel()
         searchLoadMoreJob = scope.launch {
             try {
@@ -154,20 +160,29 @@ class SearchController(
                         val seen = existing.map { it.id + it::class.simpleName }.toHashSet()
                         val fresh = page.items.filter { seen.add(it.id + it::class.simpleName) }
                         if (fresh.isNotEmpty()) {
+                            consecutiveEmptyPages = 0
                             _searchResults.value = UiState.Success(existing + fresh)
+                        } else {
+                            consecutiveEmptyPages++
                         }
-                        val nextToken = page.continuation?.takeIf { it.isNotBlank() && it != token && fresh.isNotEmpty() }
+                        val nextToken = page.continuation?.takeIf {
+                            it.isNotBlank() && it != token && consecutiveEmptyPages < MAX_CONSECUTIVE_EMPTY_PAGES
+                        }
                         searchContinuation = nextToken
                         _searchHasMore.value = nextToken != null
                     }
-                    .onFailure {
-                        failedSearchContinuation = token
-                        _searchHasMore.value = false
+                    .onFailure { err ->
+                        // Preserve searchContinuation and hasMore so the user can retry cleanly.
+                        _searchLoadMoreError.value = formatError(err)
                     }
             } finally {
                 _searchLoadingMore.value = false
             }
         }
+    }
+
+    companion object {
+        private const val MAX_CONSECUTIVE_EMPTY_PAGES = 3
     }
 
     fun selectFilter(filter: SearchFilter) {

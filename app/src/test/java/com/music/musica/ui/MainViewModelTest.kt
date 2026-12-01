@@ -72,6 +72,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -409,6 +410,128 @@ class MainViewModelTest {
         val success = vm.lyricsState.value as UiState.Success
         assertEquals("Back online", success.data?.lines?.first()?.text)
     }
+
+    @Test
+    fun libraryMutations_surfaceRollbackNoticeAndPlaylistLocalFallbackNotice() = runTest(testDispatcher) {
+        val song = sampleSong("mut_1", "Sync Track")
+        val deps = FakeMainViewModelDeps().apply {
+            library.failMutations = true
+            library.fellBackToLocalOnCreate = true
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.toggleLike(song)
+        advanceUntilIdle()
+        assertEquals("res_${com.music.musica.R.string.library_sync_action_failed}", vm.libraryNotice.value)
+        vm.consumeLibraryNotice()
+        assertNull(vm.libraryNotice.value)
+
+        vm.createPlaylist("Roadtrip")
+        advanceUntilIdle()
+        assertEquals("res_${com.music.musica.R.string.library_playlist_created_local_only}", vm.libraryNotice.value)
+    }
+
+    @Test
+    fun paginationFailure_preservesContinuationTokenForRetryAndSurvivesDuplicateOnlyPage() = runTest(testDispatcher) {
+        val song1 = sampleSong("p1", "Track 1")
+        val song2 = sampleSong("p2", "Track 2")
+        val deps = FakeMainViewModelDeps().apply {
+            library.detailPages["VL_LONG"] = Result.success(
+                DetailPage(
+                    browseId = "VL_LONG",
+                    type = BrowseType.PLAYLIST,
+                    title = "Long Playlist",
+                    tracks = listOf(song1),
+                    continuation = "TOK_2",
+                ),
+            )
+            // First attempt at TOK_2 fails; second attempt returns duplicate-only page pointing to TOK_3; TOK_3 returns song2
+            library.detailContinuationResults["TOK_2"] = ArrayDeque(
+                listOf(
+                    Result.failure(java.io.IOException("transient timeout")),
+                    Result.success(listOf(song1) to "TOK_3"),
+                ),
+            )
+            library.detailContinuationResults["TOK_3"] = ArrayDeque(
+                listOf(Result.success(listOf(song2) to null)),
+            )
+
+            search.pages[Triple("muse", SearchFilter.ALL, null)] = Result.success(
+                SearchPage(items = listOf(ShelfItem.Track(song1)), continuation = "STOK_2"),
+            )
+            search.continuationQueue["STOK_2"] = ArrayDeque(
+                listOf(
+                    Result.failure(java.io.IOException("search timeout")),
+                    Result.success(SearchPage(items = listOf(ShelfItem.Track(song2)), continuation = null)),
+                ),
+            )
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        // 1. Detail pagination: failure must NOT burn TOK_2
+        vm.openDetail("VL_LONG")
+        advanceUntilIdle()
+        val entryId = (vm.navigator.currentRoute() as AppRoute.Detail).entryId
+
+        vm.loadMoreDetail()
+        advanceUntilIdle()
+        assertNotNull("Expected load-more error banner after failure", vm.detailLoadMoreError.value)
+        assertEquals(
+            "TOK_2",
+            (vm.detailStates.value[entryId] as UiState.Success).data.continuation,
+        )
+
+        // Retry TOK_2 -> duplicate-only page must NOT stop pagination (advances to TOK_3)
+        vm.loadMoreDetail()
+        advanceUntilIdle()
+        assertNull(vm.detailLoadMoreError.value)
+        assertEquals(
+            "TOK_3",
+            (vm.detailStates.value[entryId] as UiState.Success).data.continuation,
+        )
+
+        // Load TOK_3 -> appends song2 cleanly
+        vm.loadMoreDetail()
+        advanceUntilIdle()
+        assertEquals(
+            listOf(song1, song2),
+            (vm.detailStates.value[entryId] as UiState.Success).data.tracks,
+        )
+
+        // 2. Search pagination: failure must preserve hasMore + STOK_2 for retry
+        vm.submitSearch("muse")
+        advanceUntilIdle()
+        vm.loadMoreSearch()
+        advanceUntilIdle()
+        assertNotNull(vm.searchLoadMoreError.value)
+        assertTrue("Search hasMore must remain true so user can retry", vm.searchHasMore.value)
+
+        vm.loadMoreSearch()
+        advanceUntilIdle()
+        assertNull(vm.searchLoadMoreError.value)
+        val items = (vm.searchResults.value as UiState.Success).data
+        assertEquals(2, items.size)
+    }
+
+    @Test
+    fun networkRecovery_reloadsEmptyHomeSuccessAsWellAsError() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.networkTypeFlow.value = NetworkType.OFFLINE
+            browse.homePages[null] = Result.success(BrowsePage(emptyList()))
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+        assertEquals(emptyList<HomeShelf>(), (vm.homeState.value as UiState.Success).data)
+
+        val recoveredShelf = HomeShelf(title = "Fresh Picks", items = listOf(ShelfItem.Track(sampleSong("r1", "Recovered"))))
+        deps.browse.homePages[null] = Result.success(BrowsePage(listOf(recoveredShelf)))
+        deps.settingsPort.networkTypeFlow.value = NetworkType.WIFI
+        advanceUntilIdle()
+
+        assertEquals(listOf(recoveredShelf), (vm.homeState.value as UiState.Success).data)
+    }
 }
 
 private class FakeMainViewModelDeps : MainViewModelDeps {
@@ -455,9 +578,14 @@ private class FakeBrowseFeedPort : BrowseFeedPort {
 private class FakeSearchPort : SearchPort {
     var suggestionResult = InnertubeParsers.SearchSuggestionBundle(emptyList(), emptyList())
     val pages = mutableMapOf<Triple<String, SearchFilter, String?>, Result<SearchPage>>()
+    val continuationQueue = mutableMapOf<String, ArrayDeque<Result<SearchPage>>>()
 
-    override suspend fun search(query: String, filter: SearchFilter, continuation: String?): Result<SearchPage> =
-        pages[Triple(query, filter, continuation)] ?: Result.success(SearchPage(emptyList()))
+    override suspend fun search(query: String, filter: SearchFilter, continuation: String?): Result<SearchPage> {
+        if (continuation != null) {
+            continuationQueue[continuation]?.removeFirstOrNull()?.let { return it }
+        }
+        return pages[Triple(query, filter, continuation)] ?: Result.success(SearchPage(emptyList()))
+    }
     override suspend fun suggestionBundle(query: String): InnertubeParsers.SearchSuggestionBundle = suggestionResult
     override suspend fun recordSearchEntity(item: ShelfItem) = Unit
     override suspend fun recordSearchEntity(entity: SearchHistoryEntity) = Unit
@@ -481,9 +609,12 @@ private class FakeLibraryPort : LibraryPort {
     val downloadedIdsFlow = MutableStateFlow<Set<String>>(emptySet())
 
     val detailPages = mutableMapOf<String, Result<DetailPage>>()
+    val detailContinuationResults = mutableMapOf<String, ArrayDeque<Result<Pair<List<Song>, String?>>>>()
     val localPlaylistDetails = mutableMapOf<String, DetailPage>()
     var syncCount = 0
     var clearRemotePlaylistsCount = 0
+    var failMutations = false
+    var fellBackToLocalOnCreate = false
 
     override val likedSongs: Flow<List<Song>> = likedSongsFlow
     override val likedIds: Flow<Set<String>> = likedIdsFlow
@@ -507,28 +638,38 @@ private class FakeLibraryPort : LibraryPort {
         fallbackCover: String?,
         fallbackAlbum: AlbumRef?,
         fallbackArtist: ArtistRef?,
-    ): Result<Pair<List<Song>, String?>> = Result.success(emptyList<Song>() to null)
+    ): Result<Pair<List<Song>, String?>> =
+        detailContinuationResults[continuation]?.removeFirstOrNull()
+            ?: Result.success(emptyList<Song>() to null)
     override suspend fun loadLocalPlaylistDetail(playlistId: String): DetailPage? = localPlaylistDetails[playlistId]
     override suspend fun loadRemoteLibrary(): Result<List<HomeShelf>> = Result.success(emptyList())
     override fun invalidateDetail(browseId: String) = Unit
-    override suspend fun toggleLike(song: Song) = Unit
-    override suspend fun toggleDislike(song: Song) = Unit
+    override suspend fun toggleLike(song: Song): Boolean = !failMutations
+    override suspend fun toggleDislike(song: Song): Boolean = !failMutations
     override suspend fun upNext(videoId: String, playlistId: String?): List<Song> = emptyList()
-    override suspend fun createPlaylist(title: String): UserPlaylist = UserPlaylist(playlistId = "pl_new", title = title, songCount = 0)
-    override suspend fun renamePlaylist(playlistId: String, newTitle: String) = Unit
-    override suspend fun deletePlaylist(playlistId: String) {
+    override suspend fun createPlaylist(title: String): UserPlaylist =
+        UserPlaylist(playlistId = "pl_new", title = title, songCount = 0)
+    override suspend fun createPlaylistWithStatus(title: String): com.music.musica.data.repository.PlaylistCreateResult =
+        com.music.musica.data.repository.PlaylistCreateResult(
+            playlist = createPlaylist(title),
+            fellBackToLocal = fellBackToLocalOnCreate,
+        )
+    override suspend fun renamePlaylist(playlistId: String, newTitle: String): Boolean = !failMutations
+    override suspend fun deletePlaylist(playlistId: String): Boolean {
+        if (failMutations) return false
         localPlaylistDetails.remove(playlistId)
+        return true
     }
     override suspend fun togglePlaylistPin(playlistId: String) = Unit
-    override suspend fun toggleArtistSubscribed(browseId: String, name: String, thumbnailUrl: String?) = Unit
+    override suspend fun toggleArtistSubscribed(browseId: String, name: String, thumbnailUrl: String?): Boolean = !failMutations
     override suspend fun toggleSaveCollection(
         browseId: String,
         type: BrowseType,
         title: String,
         subtitle: String?,
         thumbnailUrl: String?,
-    ) = Unit
-    override suspend fun addSongToPlaylist(playlistId: String, song: Song) = Unit
+    ): Boolean = !failMutations
+    override suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean = !failMutations
     override suspend fun syncFromYouTubeMusic() { syncCount++ }
     override suspend fun clearRemoteYtmPlaylists() { clearRemotePlaylistsCount++ }
     override suspend fun clearHistory() = Unit

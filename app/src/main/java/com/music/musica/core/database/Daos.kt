@@ -144,6 +144,12 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlist_songs ORDER BY playlistId ASC, position ASC")
     suspend fun getAllCrossRefs(): List<PlaylistSongCrossRef>
 
+    @Query("SELECT * FROM playlist_songs WHERE playlistId = :playlistId ORDER BY position ASC")
+    suspend fun getCrossRefsForPlaylist(playlistId: String): List<PlaylistSongCrossRef>
+
+    @Query("SELECT * FROM playlist_songs WHERE playlistId = :playlistId AND videoId = :videoId LIMIT 1")
+    suspend fun getCrossRef(playlistId: String, videoId: String): PlaylistSongCrossRef?
+
     @Query("DELETE FROM playlist_songs")
     suspend fun clearAllCrossRefs()
 
@@ -250,6 +256,9 @@ interface SubscribedArtistDao {
     @Query("SELECT EXISTS(SELECT 1 FROM subscribed_artists WHERE browseId = :browseId)")
     suspend fun isSubscribed(browseId: String): Boolean
 
+    @Query("SELECT * FROM subscribed_artists WHERE browseId = :browseId LIMIT 1")
+    suspend fun getById(browseId: String): SubscribedArtistEntity?
+
     @Query("SELECT * FROM subscribed_artists ORDER BY subscribedAtMs DESC")
     suspend fun getAll(): List<SubscribedArtistEntity>
 
@@ -273,6 +282,9 @@ interface SavedCollectionDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM saved_collections WHERE browseId = :browseId)")
     suspend fun isSaved(browseId: String): Boolean
+
+    @Query("SELECT * FROM saved_collections WHERE browseId = :browseId LIMIT 1")
+    suspend fun getById(browseId: String): SavedCollectionEntity?
 
     @Query("SELECT * FROM saved_collections ORDER BY savedAtMs DESC")
     suspend fun getAll(): List<SavedCollectionEntity>

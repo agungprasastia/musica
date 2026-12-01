@@ -405,7 +405,11 @@
     <string name="backup_import_mode_replace">Replace</string>
     <string name="backup_import_success_detail">Restored %1$d songs, %2$d playlists, and %3$d history entries.</string>
     <string name="backup_import_unsupported_version">Backup v%1$d is newer than supported (max v%2$d). Please update Musica.</string>
+    <string name="backup_import_file_too_large">Backup file is too large (max %1$d MB).</string>
     <string name="backup_import_failed_detail">Import failed: %1$s</string>
+    <string name="library_sync_action_failed">Couldn\'t sync change with YouTube Music. Reverted locally.</string>
+    <string name="library_playlist_created_local_only">Saved locally — couldn\'t sync playlist to YouTube Music.</string>
+    <string name="pagination_load_more_failed">Couldn\'t load more items.</string>
 
     <!-- Extended Player & UI Strings -->
     <string name="player_autoplay_off_hint">Autoplay is turned off</string>

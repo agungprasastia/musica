@@ -44,6 +44,7 @@ import com.music.musica.data.lyrics.LyricsQuery
 import com.music.musica.data.lyrics.LyricsResult
 import com.music.musica.data.lyrics.LyricsTranslationOutcome
 import com.music.musica.data.repository.PlayEvent
+import com.music.musica.data.repository.PlaylistCreateResult
 import com.music.musica.data.repository.ReplaySummary
 import com.music.musica.data.repository.StoredTopPicks
 import com.music.musica.data.repository.TopPicksEngine
@@ -172,30 +173,30 @@ internal class AppContainerViewModelDeps(
             container.ytMusicRepository.loadRemoteLibrary()
 
         override fun invalidateDetail(browseId: String) = container.ytMusicRepository.invalidateDetail(browseId)
-        override suspend fun toggleLike(song: Song) { container.libraryRepository.toggleLike(song) }
-        override suspend fun toggleDislike(song: Song) { container.libraryRepository.toggleDislike(song) }
+        override suspend fun toggleLike(song: Song): Boolean = container.libraryRepository.toggleLike(song)
+        override suspend fun toggleDislike(song: Song): Boolean = container.libraryRepository.toggleDislike(song)
         override suspend fun upNext(videoId: String, playlistId: String?): List<Song> =
             container.ytMusicRepository.upNext(videoId, playlistId)
         override suspend fun createPlaylist(title: String): UserPlaylist =
             container.libraryRepository.createPlaylist(title)
-        override suspend fun renamePlaylist(playlistId: String, newTitle: String) =
+        override suspend fun createPlaylistWithStatus(title: String): PlaylistCreateResult =
+            container.libraryRepository.createPlaylistWithStatus(title)
+        override suspend fun renamePlaylist(playlistId: String, newTitle: String): Boolean =
             container.libraryRepository.renamePlaylist(playlistId, newTitle)
-        override suspend fun deletePlaylist(playlistId: String) = container.libraryRepository.deletePlaylist(playlistId)
+        override suspend fun deletePlaylist(playlistId: String): Boolean =
+            container.libraryRepository.deletePlaylist(playlistId)
         override suspend fun togglePlaylistPin(playlistId: String) =
             container.libraryRepository.togglePlaylistPin(playlistId)
-        override suspend fun toggleArtistSubscribed(browseId: String, name: String, thumbnailUrl: String?) {
+        override suspend fun toggleArtistSubscribed(browseId: String, name: String, thumbnailUrl: String?): Boolean =
             container.libraryRepository.toggleArtistSubscribed(browseId, name, thumbnailUrl)
-        }
         override suspend fun toggleSaveCollection(
             browseId: String,
             type: BrowseType,
             title: String,
             subtitle: String?,
             thumbnailUrl: String?,
-        ) {
-            container.libraryRepository.toggleSaveCollection(browseId, type, title, subtitle, thumbnailUrl)
-        }
-        override suspend fun addSongToPlaylist(playlistId: String, song: Song) =
+        ): Boolean = container.libraryRepository.toggleSaveCollection(browseId, type, title, subtitle, thumbnailUrl)
+        override suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean =
             container.libraryRepository.addSongToPlaylist(playlistId, song)
         override suspend fun syncFromYouTubeMusic() = container.libraryRepository.syncFromYouTubeMusic()
         override suspend fun clearRemoteYtmPlaylists() = container.libraryRepository.clearRemoteYtmPlaylists()

@@ -186,4 +186,43 @@ class MusicaInnertubeClientTest {
 
         assertNull(client.createPlaylist("Bad"))
     }
+
+    @Test
+    fun browseHomeSearchAndDetail_throwIoExceptionOnHttpFailureOrErrorBodyInsteadOfEmptySuccess() = runTest {
+        server.enqueue(MockResponse().setResponseCode(503).setBody("Service Unavailable"))
+        server.enqueue(MockResponse().setResponseCode(429).setBody("Too Many Requests"))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"error":{"code":500,"message":"Internal backend error"}}"""),
+        )
+        val client = MusicaInnertubeClient(
+            baseUrl = server.url("/youtubei/v1").toString(),
+        )
+
+        var homeThrew = false
+        try {
+            client.browseHome()
+        } catch (_: java.io.IOException) {
+            homeThrew = true
+        }
+        assertTrue("browseHome must throw IOException on HTTP 503 instead of empty BrowsePage", homeThrew)
+
+        var searchThrew = false
+        try {
+            client.search("radiohead")
+        } catch (_: java.io.IOException) {
+            searchThrew = true
+        }
+        assertTrue("search must throw IOException on HTTP 429 instead of empty SearchPage", searchThrew)
+
+        var detailThrew = false
+        try {
+            client.browseDetail("MPREb_test")
+        } catch (_: java.io.IOException) {
+            detailThrew = true
+        }
+        assertTrue("browseDetail must throw IOException on HTTP 200 error payload", detailThrew)
+    }
 }

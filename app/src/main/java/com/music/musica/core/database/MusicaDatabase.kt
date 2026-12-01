@@ -1,11 +1,16 @@
 package com.music.musica.core.database
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
+import android.util.Log
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import java.io.File
 
 @Database(
     entities = [
@@ -110,12 +115,99 @@ abstract class MusicaDatabase : RoomDatabase() {
             }
         }
 
-        fun build(context: Context): MusicaDatabase = Room.databaseBuilder(
-            context.applicationContext,
-            MusicaDatabase::class.java,
-            "musica.db",
+        const val DB_NAME = "musica.db"
+        private const val TAG = "MusicaDatabase"
+
+        @Volatile
+        var recoveredFromMigrationFailure: Boolean = false
+            internal set
+
+        fun build(context: Context): MusicaDatabase {
+            val appCtx = context.applicationContext
+            return Room.databaseBuilder(
+                appCtx,
+                MusicaDatabase::class.java,
+                DB_NAME,
+            )
+                .openHelperFactory(
+                    SafeMigrationOpenHelperFactory(
+                        delegateFactory = FrameworkSQLiteOpenHelperFactory(),
+                        dbFileProvider = { name -> appCtx.getDatabasePath(name) },
+                        onRecovered = { recoveredFromMigrationFailure = true },
+                    ),
+                )
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .fallbackToDestructiveMigration(dropAllTables = true)
+                .build()
+        }
+    }
+}
+
+/**
+ * Safety net around SQLite open/migration: if an unexpected schema mismatch, corrupt DB file,
+ * or mid-migration [SQLiteException] occurs on launch, backs up the existing database file to
+ * `<db>.corrupt.bak`, clears the broken files, and retries cleanly on a fresh database instead
+ * of trapping the user in an unrecoverable startup crash loop.
+ */
+internal class SafeMigrationOpenHelperFactory(
+    private val delegateFactory: SupportSQLiteOpenHelper.Factory,
+    private val dbFileProvider: (String) -> File,
+    private val onRecovered: () -> Unit = {},
+    private val onError: (String, Throwable) -> Unit = { msg, err -> Log.e("MusicaDatabase", msg, err) },
+) : SupportSQLiteOpenHelper.Factory {
+
+    override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
+        val delegate = delegateFactory.create(configuration)
+        val name = configuration.name ?: return delegate
+        return SafeMigrationOpenHelper(
+            delegate = delegate,
+            dbFileProvider = { dbFileProvider(name) },
+            onRecovered = onRecovered,
+            onError = onError,
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-            .build()
+    }
+}
+
+internal class SafeMigrationOpenHelper(
+    private val delegate: SupportSQLiteOpenHelper,
+    private val dbFileProvider: () -> File,
+    private val onRecovered: () -> Unit = {},
+    private val onError: (String, Throwable) -> Unit = { msg, err -> Log.e("MusicaDatabase", msg, err) },
+) : SupportSQLiteOpenHelper by delegate {
+
+    override val writableDatabase: SupportSQLiteDatabase
+        get() = openSafely { delegate.writableDatabase }
+
+    override val readableDatabase: SupportSQLiteDatabase
+        get() = openSafely { delegate.readableDatabase }
+
+    private fun openSafely(open: () -> SupportSQLiteDatabase): SupportSQLiteDatabase {
+        return try {
+            open()
+        } catch (err: Throwable) {
+            if (err !is SQLiteException && err !is IllegalStateException) throw err
+            onError("Room database open/migration failed; backing up and resetting database", err)
+            runCatching { delegate.close() }
+            backupAndResetFiles(dbFileProvider())
+            onRecovered()
+            open()
+        }
+    }
+
+    private fun backupAndResetFiles(dbFile: File) {
+        runCatching {
+            if (dbFile.isFile && dbFile.length() > 0L) {
+                val backupFile = File(dbFile.parentFile, "${dbFile.name}.corrupt.bak")
+                dbFile.copyTo(backupFile, overwrite = true)
+            }
+        }
+        listOf(
+            dbFile,
+            File("${dbFile.path}-wal"),
+            File("${dbFile.path}-shm"),
+            File("${dbFile.path}-journal"),
+        ).forEach { file ->
+            runCatching { if (file.exists()) file.delete() }
+        }
     }
 }

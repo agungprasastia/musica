@@ -344,6 +344,7 @@ internal fun DetailOverlayHost(
     val resources = LocalResources.current
     val detailStates by vm.detailStates.collectAsStateWithLifecycle()
     val detailLoadingMore by vm.detailLoadingMore.collectAsStateWithLifecycle()
+    val detailLoadMoreError by vm.detailLoadMoreError.collectAsStateWithLifecycle()
     val detailState = detailStates[route.entryId] ?: UiState.Loading
     DetailScreen(
         state = detailState,
@@ -353,6 +354,7 @@ internal fun DetailOverlayHost(
         subscribedArtistIds = subscribedArtistIds,
         savedCollectionIds = savedCollectionIds,
         isLoadingMore = detailLoadingMore,
+        loadMoreError = detailLoadMoreError,
         hazeState = hazeState,
         frostedGlassEnabled = settings.frostedGlassEnabled,
         fullBleedCoverArt = settings.fullBleedCoverArt,

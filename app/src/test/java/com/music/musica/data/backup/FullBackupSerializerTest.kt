@@ -467,4 +467,61 @@ class FullBackupSerializerTest {
         assertTrue(backupNewer.isLiked)
         assertEquals(8_000L, backupNewer.likedAtMs)
     }
+
+    @Test
+    fun readBoundedUtf8AndParse_rejectOversizedPayloadWithBackupTooLargeException() = runTest {
+        val oversized = ByteArray(2048) { 'a'.code.toByte() }
+        var threw = false
+        try {
+            FullBackupSerializer.readBoundedUtf8(oversized.inputStream(), maxBytes = 1024L)
+        } catch (e: BackupTooLargeException) {
+            threw = true
+            assertEquals(1024L, e.maxBytes)
+        }
+        assertTrue("readBoundedUtf8 must abort stream exceeding maxBytes", threw)
+
+        var parseThrew = false
+        try {
+            FullBackupSerializer.parse("{\"schemaVersion\":2,\"songs\":[]}", maxBytes = 10L)
+        } catch (_: BackupTooLargeException) {
+            parseThrew = true
+        }
+        assertTrue("parse must also enforce maxBytes guard", parseThrew)
+    }
+
+    @Test
+    fun parseAndImport_skipsMalformedItemInsteadOfAbortingEntireRestore() = runTest {
+        val jsonWithCorruptSong = """
+            {
+              "schemaVersion": 2,
+              "exportedAtMs": 1750000000000,
+              "settings": {},
+              "songs": [
+                { "videoId": "valid_1", "title": "Intact Song", "isLiked": true, "likedAtMs": 5000 },
+                { "videoId": "broken_missing_title" },
+                { "videoId": "", "title": "Blank ID" }
+              ],
+              "playlists": [
+                { "playlistId": "pl_good", "title": "Good Playlist", "trackVideoIds": ["valid_1"] },
+                { "playlistId": "pl_bad" }
+              ]
+            }
+        """.trimIndent()
+
+        val db = FakeDbGateway()
+        val result = FullBackupSerializer.importWithGateways(
+            db = db,
+            settings = FakeSettingsGateway(),
+            rawJson = jsonWithCorruptSong,
+            mode = BackupImportMode.MERGE,
+        )
+
+        assertTrue("Expected Success skipping corrupt entries, got $result", result is BackupImportResult.Success)
+        val ok = result as BackupImportResult.Success
+        assertEquals(1, ok.songsImported)
+        assertEquals(1, ok.playlistsImported)
+        assertEquals(3, ok.skippedEntries)
+        assertTrue("valid_1" in db.songs)
+        assertTrue("pl_good" in db.playlists)
+    }
 }

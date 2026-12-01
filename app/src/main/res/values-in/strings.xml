@@ -399,7 +399,11 @@
     <string name="backup_import_mode_replace">Ganti</string>
     <string name="backup_import_success_detail">Berhasil memulihkan %1$d lagu, %2$d playlist, dan %3$d riwayat putar.</string>
     <string name="backup_import_unsupported_version">Format cadangan v%1$d lebih baru dari batas aplikasi (maks v%2$d). Perbarui Musica terlebih dahulu.</string>
+    <string name="backup_import_file_too_large">Ukuran file cadangan terlalu besar (maks %1$d MB).</string>
     <string name="backup_import_failed_detail">Impor gagal: %1$s</string>
+    <string name="library_sync_action_failed">Gagal menyinkronkan ke YouTube Music. Perubahan dibatalkan.</string>
+    <string name="library_playlist_created_local_only">Disimpan secara lokal — gagal menyinkronkan playlist ke YouTube Music.</string>
+    <string name="pagination_load_more_failed">Gagal memuat item berikutnya.</string>
 
     <!-- Extended Player & UI Strings -->
     <string name="player_autoplay_off_hint">Putar otomatis dimatikan</string>

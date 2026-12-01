@@ -126,6 +126,8 @@ class MainViewModel internal constructor(
     val navigator: AppNavigator get() = detailAndLibrary.navigator
     val detailStates get() = detailAndLibrary.detailStates
     val detailLoadingMore get() = detailAndLibrary.detailLoadingMore
+    val detailLoadMoreError get() = detailAndLibrary.detailLoadMoreError
+    val libraryNotice get() = detailAndLibrary.libraryNotice
 
     val availableUpdate get() = settingsAndUpdates.availableUpdate
     val updateDownloadState get() = settingsAndUpdates.updateDownloadState
@@ -171,6 +173,8 @@ class MainViewModel internal constructor(
     val searchResults get() = search.searchResults
     val searchHasMore get() = search.searchHasMore
     val searchLoadingMore get() = search.searchLoadingMore
+    val searchLoadMoreError get() = search.searchLoadMoreError
+    val homeLoadMoreError get() = browseFeed.homeLoadMoreError
 
     val lyricsState get() = lyrics.lyricsState
     val lyricsProviderStatuses get() = lyrics.providerStatuses
@@ -219,6 +223,7 @@ class MainViewModel internal constructor(
 
     fun completeOnboarding() = settingsAndUpdates.completeOnboarding()
     fun consumeAuthNotice() = deps.settingsAndUpdates.consumeAuthNotice()
+    fun consumeLibraryNotice() = detailAndLibrary.consumeLibraryNotice()
 
     fun onGoogleCookieCaptured(cookie: String) {
         if (!deps.settingsAndUpdates.saveSession(GoogleSession(cookie = cookie))) return
