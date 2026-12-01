@@ -39,7 +39,7 @@ jobs:
             fi
             echo "version=$TAG_VERSION" >> "$GITHUB_OUTPUT"
           else
-            echo "Manual dispatch — using versionName: $GRADLE_VERSION"
+            echo "Manual dispatch: using versionName $GRADLE_VERSION"
             echo "version=$GRADLE_VERSION" >> "$GITHUB_OUTPUT"
           fi
 
@@ -52,6 +52,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v6
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -85,8 +88,8 @@ jobs:
           echo "RELEASE_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
           echo "Configured release signing keystore."
 
-      - name: Run unit tests and Android Lint
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug --console=plain
+      - name: Verify JitPack checksums, run unit tests and Android Lint
+        run: ./gradlew :app:verifyJitPackChecksums :app:testDebugUnitTest :app:lintDebug --console=plain
 
       - name: Build R8 Release APK
         run: ./gradlew :app:assembleRelease --console=plain
@@ -94,6 +97,17 @@ jobs:
       - name: Clean up temporary keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/musica-release.jks"
+
+      - name: Upload unit test and Lint reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-test-and-lint-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest
+            app/build/test-results/testDebugUnitTest
+            app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
 
       - name: Package and verify release APK
         run: |
@@ -131,9 +145,61 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  instrumentation:
+    name: Instrumentation Tests (Emulator)
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v6
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Enable KVM group permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run connectedDebugAndroidTest on Android Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 2048M
+          heap-size: 512M
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: ./gradlew :app:connectedDebugAndroidTest --console=plain
+
+      - name: Upload instrumentation test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-android-test-results-debug
+          path: |
+            app/build/reports/androidTests/connected
+            app/build/outputs/androidTest-results/connected
+          if-no-files-found: ignore
+
   publish-release:
     name: Publish GitHub Release
-    needs: [validate, build]
+    needs: [validate, build, instrumentation]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
