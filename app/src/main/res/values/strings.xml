@@ -177,6 +177,7 @@
 
     <!-- Lyrics -->
     <string name="lyrics_unavailable">No lyrics available for this track</string>
+    <string name="lyrics_load_error">Couldn\'t load lyrics. Check your connection and try again.</string>
     <string name="lyrics_source_label">Source: %1$s</string>
     <string name="lyrics_offset_title">Lyrics Timing Offset</string>
     <string name="lyrics_offset_reset">Reset</string>

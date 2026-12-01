@@ -28,6 +28,12 @@ import java.util.concurrent.ConcurrentHashMap
  * - Live per-provider status callbacks (`FETCHING`, `FOUND`, `NOT_FOUND`, `NOT_FETCHED`)
  * - Local Room cache read/write + offset persistence
  */
+data class LyricsFetchOutcome(
+    val result: LyricsResult?,
+    val allFailedDueToTransport: Boolean = false,
+    val lastError: Throwable? = null,
+)
+
 class LyricsRepository(
     private val providers: List<LyricsProvider>,
     private val cacheRead: suspend (String) -> LyricsResult? = { null },
@@ -59,6 +65,7 @@ class LyricsRepository(
     private data class ProviderOutcome(
         val result: LyricsResult?,
         val hadTransportFailure: Boolean,
+        val error: Throwable? = null,
     )
 
     private data class RunningProvider(
@@ -81,12 +88,29 @@ class LyricsRepository(
         preferWordSynced: Boolean = true,
         forceSource: LyricsSourceId? = null,
         onProviderStatus: ((LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit)? = null,
-    ): LyricsResult? {
+    ): LyricsResult? = fetchLyricsDetailed(
+        query = query,
+        enabledSources = enabledSources,
+        priorityOrder = priorityOrder,
+        preferWordSynced = preferWordSynced,
+        forceSource = forceSource,
+        onProviderStatus = onProviderStatus,
+    ).result
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    suspend fun fetchLyricsDetailed(
+        query: LyricsQuery,
+        enabledSources: Set<LyricsSourceId> = LyricsSourceId.entries.toSet(),
+        priorityOrder: List<LyricsSourceId> = LyricsSourceId.entries.toList(),
+        preferWordSynced: Boolean = true,
+        forceSource: LyricsSourceId? = null,
+        onProviderStatus: ((LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit)? = null,
+    ): LyricsFetchOutcome {
         if (forceSource == null) {
             cacheRead(query.videoId)?.let { cached ->
                 if (cached.source in enabledSources && cached.lines.isNotEmpty()) {
                     onProviderStatus?.invoke(cached.source, LyricsProviderStatus.FOUND, cached)
-                    return cached
+                    return LyricsFetchOutcome(result = cached)
                 }
             }
         }
@@ -103,15 +127,22 @@ class LyricsRepository(
             LyricsSourceId.mergeOrder(priorityOrder).filter { it in enabledSources }
         }
         val nowMs = clockMs()
+        var skippedByCircuit = 0
         val activeProviders = orderedIds.mapNotNull { id ->
             val provider = byId[id] ?: return@mapNotNull null
             if (forceSource == null && isCircuitOpen(id, nowMs)) {
+                skippedByCircuit++
                 onProviderStatus?.invoke(id, LyricsProviderStatus.NOT_FETCHED, null)
                 return@mapNotNull null
             }
             provider
         }
-        if (activeProviders.isEmpty()) return null
+        if (activeProviders.isEmpty()) {
+            return LyricsFetchOutcome(
+                result = null,
+                allFailedDueToTransport = skippedByCircuit > 0,
+            )
+        }
 
         val sharedDocs = SharedDocuments(documentFetcher)
 
@@ -129,6 +160,10 @@ class LyricsRepository(
             isrcCache[query.videoId] = resolvedIsrc
         }
         val enrichedQuery = cleanedQuery.copy(isrc = resolvedIsrc)
+
+        var attemptedProviders = 0
+        var transportFailures = 0
+        var lastTransportError: Throwable? = null
 
         val chosen = coroutineScope {
             var nonLazyWaveIndex = 0
@@ -166,7 +201,7 @@ class LyricsRepository(
                         if (validResult != null) LyricsProviderStatus.FOUND else LyricsProviderStatus.NOT_FOUND,
                         validResult,
                     )
-                    ProviderOutcome(validResult, outcome.hadTransportFailure)
+                    ProviderOutcome(validResult, outcome.hadTransportFailure, outcome.error)
                 }
                 RunningProvider(provider.sourceId, priorityIndex, isLazy, deferred)
             }
@@ -218,6 +253,11 @@ class LyricsRepository(
 
                     val (running, outcome) = completed
                     eagerPending.remove(running)
+                    attemptedProviders++
+                    if (outcome.hadTransportFailure) {
+                        transportFailures++
+                        if (outcome.error != null) lastTransportError = outcome.error
+                    }
                     val res = outcome.result ?: continue
                     if (res.lines.isEmpty()) continue
 
@@ -252,7 +292,13 @@ class LyricsRepository(
                 } else {
                     var lazyWinner: LyricsResult? = null
                     for (lazy in lazyJobs) {
-                        val res = lazy.deferred.await().result
+                        val outcome = lazy.deferred.await()
+                        attemptedProviders++
+                        if (outcome.hadTransportFailure) {
+                            transportFailures++
+                            if (outcome.error != null) lastTransportError = outcome.error
+                        }
+                        val res = outcome.result
                         if (res != null && res.lines.isNotEmpty()) {
                             lazyWinner = res
                             break
@@ -275,8 +321,15 @@ class LyricsRepository(
 
         if (chosen != null) {
             runCatching { cacheWrite(query.videoId, chosen) }
+            return LyricsFetchOutcome(result = chosen, allFailedDueToTransport = false)
         }
-        return chosen
+        val allTransportFailed = (attemptedProviders > 0 && transportFailures == attemptedProviders) ||
+            (attemptedProviders == 0 && skippedByCircuit > 0)
+        return LyricsFetchOutcome(
+            result = null,
+            allFailedDueToTransport = allTransportFailed,
+            lastError = if (allTransportFailed) lastTransportError else null,
+        )
     }
 
     private suspend fun executeProvider(
@@ -295,12 +348,12 @@ class LyricsRepository(
         ProviderOutcome(result = result, hadTransportFailure = false)
     } catch (ce: CancellationException) {
         if (ce is kotlinx.coroutines.TimeoutCancellationException) {
-            ProviderOutcome(result = null, hadTransportFailure = true)
+            ProviderOutcome(result = null, hadTransportFailure = true, error = ce)
         } else {
             throw ce
         }
-    } catch (_: Throwable) {
-        ProviderOutcome(result = null, hadTransportFailure = true)
+    } catch (err: Throwable) {
+        ProviderOutcome(result = null, hadTransportFailure = true, error = err)
     }
 
     internal fun isCircuitOpen(sourceId: LyricsSourceId, nowMs: Long = clockMs()): Boolean {

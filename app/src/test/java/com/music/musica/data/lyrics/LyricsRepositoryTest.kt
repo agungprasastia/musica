@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -282,5 +283,91 @@ class LyricsRepositoryTest {
         }
         assertEquals(0, shared.inFlightSize())
         assertTrue(shared.cachedSize() <= 8)
+    }
+
+    @Test
+    fun geniusProvider_rejectsWrongArtistAndTranslationPagesAndPicksBestMatch() {
+        val provider = GeniusProvider(httpFetch = { null })
+        val searchJson = """
+            {
+              "response": {
+                "sections": [
+                  {
+                    "type": "song",
+                    "hits": [
+                      {
+                        "type": "song",
+                        "result": {
+                          "url": "https://genius.com/Other-band-starlight-lyrics",
+                          "title": "Starlight",
+                          "artist_names": "Other Band"
+                        }
+                      },
+                      {
+                        "type": "song",
+                        "result": {
+                          "url": "https://genius.com/Genius-english-translations-muse-starlight-english-translation-lyrics",
+                          "title": "Muse - Starlight (English Translation)",
+                          "artist_names": "Genius English Translations"
+                        }
+                      },
+                      {
+                        "type": "song",
+                        "result": {
+                          "url": "https://genius.com/Muse-starlight-lyrics",
+                          "title": "Starlight",
+                          "artist_names": "Muse"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val matched = provider.extractGeniusSongUrl(searchJson, LyricsQuery("v1", "Starlight", "Muse"))
+        assertEquals("https://genius.com/Muse-starlight-lyrics", matched)
+
+        val wrongArtistOnly = provider.extractGeniusSongUrl(searchJson, LyricsQuery("v2", "Starlight", "Taylor Swift"))
+        assertNull("Must reject Genius hits whose artist does not match the query", wrongArtistOnly)
+    }
+
+    @Test
+    fun fetchLyricsDetailed_distinguishesAllTransportFailureFromGenuineNotFound() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val fail1 = FakeLyricsProvider(LyricsSourceId.LRCLIB, result = null, throwOnFetch = IOException("offline 1"))
+        val fail2 = FakeLyricsProvider(LyricsSourceId.GENIUS, result = null, throwOnFetch = IOException("offline 2"))
+        val cleanMiss = FakeLyricsProvider(LyricsSourceId.BETTER_LYRICS, result = null)
+
+        val allFailedRepo = LyricsRepository(
+            providers = listOf(fail1, fail2),
+            ioDispatcher = dispatcher,
+            staggerStepMs = 0L,
+        )
+        val errOutcome = allFailedRepo.fetchLyricsDetailed(
+            query = LyricsQuery("vid_offline", "Song", "Artist"),
+            enabledSources = setOf(LyricsSourceId.LRCLIB, LyricsSourceId.GENIUS),
+            priorityOrder = listOf(LyricsSourceId.LRCLIB, LyricsSourceId.GENIUS),
+        )
+        assertNull(errOutcome.result)
+        assertTrue(errOutcome.allFailedDueToTransport)
+        assertNotNull(errOutcome.lastError)
+
+        val partialMissRepo = LyricsRepository(
+            providers = listOf(fail1, cleanMiss),
+            ioDispatcher = dispatcher,
+            staggerStepMs = 0L,
+        )
+        val notFoundOutcome = partialMissRepo.fetchLyricsDetailed(
+            query = LyricsQuery("vid_instrumental", "Song", "Artist"),
+            enabledSources = setOf(LyricsSourceId.LRCLIB, LyricsSourceId.BETTER_LYRICS),
+            priorityOrder = listOf(LyricsSourceId.LRCLIB, LyricsSourceId.BETTER_LYRICS),
+        )
+        assertNull(notFoundOutcome.result)
+        assertFalse(
+            "When at least one provider responded cleanly with no lyrics, treat as genuine not-found",
+            notFoundOutcome.allFailedDueToTransport,
+        )
     }
 }

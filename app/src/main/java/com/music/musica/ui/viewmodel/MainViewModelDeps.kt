@@ -32,6 +32,7 @@ import com.music.musica.data.backup.BackupImportResult
 import com.music.musica.data.download.DownloadedTrackItem
 import com.music.musica.data.innertube.InnertubeParsers
 import com.music.musica.data.lyrics.LyricLine
+import com.music.musica.data.lyrics.LyricsFetchOutcome
 import com.music.musica.data.lyrics.LyricsProviderStatus
 import com.music.musica.data.lyrics.LyricsQuery
 import com.music.musica.data.lyrics.LyricsResult
@@ -181,6 +182,23 @@ interface LyricsPort {
         forceSource: LyricsSourceId?,
         onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
     ): LyricsResult?
+    suspend fun fetchLyricsDetailed(
+        query: LyricsQuery,
+        enabledSources: Set<LyricsSourceId>,
+        priorityOrder: List<LyricsSourceId>,
+        preferWordSynced: Boolean,
+        forceSource: LyricsSourceId?,
+        onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
+    ): LyricsFetchOutcome = LyricsFetchOutcome(
+        result = fetchLyrics(
+            query = query,
+            enabledSources = enabledSources,
+            priorityOrder = priorityOrder,
+            preferWordSynced = preferWordSynced,
+            forceSource = forceSource,
+            onProviderStatus = onProviderStatus,
+        ),
+    )
     suspend fun fetchSingleProvider(query: LyricsQuery, source: LyricsSourceId): LyricsResult?
     suspend fun persistSelection(videoId: String, result: LyricsResult)
     suspend fun saveOffset(videoId: String, offsetMs: Long)

@@ -100,7 +100,7 @@ class LyricsController(
                 album = song.album?.name,
                 durationMs = song.durationMs,
             )
-            val result = port.fetchLyrics(
+            val outcome = port.fetchLyricsDetailed(
                 query = query,
                 enabledSources = s.enabledLyricsSources,
                 priorityOrder = s.lyricsSourceOrder,
@@ -114,13 +114,26 @@ class LyricsController(
                 },
             )
             if (activeVideoId == song.videoId) {
+                val result = outcome.result
                 if (result != null) {
                     providerResults[result.source] = result
                     _providerStatuses.update { it + (result.source to LyricsProviderStatus.FOUND) }
+                    _lyricsState.value = UiState.Success(result)
+                } else if (outcome.allFailedDueToTransport) {
+                    _lyricsState.value = UiState.Error(
+                        message = getString(R.string.lyrics_load_error, emptyArray()),
+                        cause = outcome.lastError,
+                    )
+                } else {
+                    _lyricsState.value = UiState.Success(null)
                 }
-                _lyricsState.value = UiState.Success(result)
             }
         }
+    }
+
+    fun retryLyrics() {
+        val currentSong = playerState.value.currentSong ?: return
+        loadLyricsFor(currentSong, forceSource = null)
     }
 
     fun selectOrFetchProvider(song: Song, source: LyricsSourceId) {

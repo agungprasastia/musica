@@ -174,6 +174,7 @@ fun SyncedLyricsPanel(
     onRequestOpenProviderSheet: (() -> Unit)? = null,
     onRequestOpenOffsetSheet: (() -> Unit)? = null,
     onRequestOpenShareSheet: ((Song, List<LyricsShareLine>, Bitmap?) -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -265,7 +266,9 @@ fun SyncedLyricsPanel(
                 }
 
                 is UiState.Error -> {
-                    EmptyLyricsNotice(
+                    LyricsErrorNotice(
+                        message = lyricsState.message,
+                        onRetry = onRetry,
                         onOpenProviders = {
                             if (onRequestOpenProviderSheet != null) onRequestOpenProviderSheet() else showProviderSheet = true
                         },

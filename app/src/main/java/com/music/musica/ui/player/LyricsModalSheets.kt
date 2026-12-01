@@ -158,6 +158,42 @@ internal fun LyricsPickBar(
 }
 
 @Composable
+internal fun LyricsErrorNotice(
+    message: String,
+    onRetry: (() -> Unit)?,
+    onOpenProviders: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = message.ifBlank { stringResource(R.string.lyrics_load_error) },
+            style = MaterialTheme.typography.titleMedium,
+            color = Color.White.copy(alpha = 0.84f),
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onRetry != null) {
+                GlassChip(
+                    label = stringResource(R.string.action_retry),
+                    onClick = onRetry,
+                )
+            }
+            GlassChip(
+                label = stringResource(R.string.lyrics_provider_title),
+                onClick = onOpenProviders,
+            )
+        }
+    }
+}
+
+@Composable
 internal fun EmptyLyricsNotice(
     onOpenProviders: () -> Unit,
     modifier: Modifier = Modifier,

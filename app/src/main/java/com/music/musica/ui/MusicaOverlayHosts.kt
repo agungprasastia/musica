@@ -288,6 +288,7 @@ internal fun NowPlayingOverlayHost(
                 onSelectProvider = { src ->
                     currentSong?.let { vm.selectOrFetchLyricsProvider(it, src) }
                 },
+                onRetry = vm::retryLyrics,
                 onToggleRomanize = vm::toggleLyricsRomanization,
                 onToggleTranslate = vm::toggleLyricsTranslation,
                 onSetShowLyricsCardLogo = vm::setShowLyricsCardLogo,

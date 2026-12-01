@@ -331,6 +331,7 @@ class MainViewModel internal constructor(
     fun prepareReplayLaunch(section: ReplayPassSection) = detailAndLibrary.prepareReplayLaunch(section)
 
     fun selectOrFetchLyricsProvider(song: Song, source: LyricsSourceId) = lyrics.selectOrFetchProvider(song, source)
+    fun retryLyrics() = lyrics.retryLyrics()
     fun toggleLyricsRomanization() = lyrics.toggleRomanization()
     fun toggleLyricsTranslation() = lyrics.toggleTranslation()
     fun updateLyricsOffset(offsetMs: Long) = lyrics.updateOffset(offsetMs)

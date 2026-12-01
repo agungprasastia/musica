@@ -38,6 +38,7 @@ import com.music.musica.data.backup.FullBackupSerializer
 import com.music.musica.data.download.DownloadedTrackItem
 import com.music.musica.data.innertube.InnertubeParsers
 import com.music.musica.data.lyrics.LyricLine
+import com.music.musica.data.lyrics.LyricsFetchOutcome
 import com.music.musica.data.lyrics.LyricsProviderStatus
 import com.music.musica.data.lyrics.LyricsQuery
 import com.music.musica.data.lyrics.LyricsResult
@@ -259,6 +260,22 @@ internal class AppContainerViewModelDeps(
             forceSource: LyricsSourceId?,
             onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
         ): LyricsResult? = container.lyricsRepository.fetchLyrics(
+            query = query,
+            enabledSources = enabledSources,
+            priorityOrder = priorityOrder,
+            preferWordSynced = preferWordSynced,
+            forceSource = forceSource,
+            onProviderStatus = onProviderStatus,
+        )
+
+        override suspend fun fetchLyricsDetailed(
+            query: LyricsQuery,
+            enabledSources: Set<LyricsSourceId>,
+            priorityOrder: List<LyricsSourceId>,
+            preferWordSynced: Boolean,
+            forceSource: LyricsSourceId?,
+            onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
+        ): LyricsFetchOutcome = container.lyricsRepository.fetchLyricsDetailed(
             query = query,
             enabledSources = enabledSources,
             priorityOrder = priorityOrder,

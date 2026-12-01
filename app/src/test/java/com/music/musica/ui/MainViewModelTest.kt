@@ -380,6 +380,35 @@ class MainViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf(true to false), deps.library.downloadRecoveryCalls)
     }
+
+    @Test
+    fun lyricsController_emitsErrorOnAllTransportFailuresAndRecoversOnRetry() = runTest(testDispatcher) {
+        val song = sampleSong("lyr_err_1", "Offline Track")
+        val recoveredLyrics = LyricsResult(
+            source = LyricsSourceId.LRCLIB,
+            lines = listOf(LyricLine(500L, 2_500L, "Back online")),
+            isSynced = true,
+            isWordSynced = false,
+        )
+        val deps = FakeMainViewModelDeps().apply {
+            lyricsPort.transportErrorVideoIds += "lyr_err_1"
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        deps.player.stateFlow.value = PlayerUiState(currentSong = song, isPlaying = true)
+        advanceUntilIdle()
+
+        assertTrue("Expected UiState.Error when all providers fail transport", vm.lyricsState.value is UiState.Error)
+
+        deps.lyricsPort.transportErrorVideoIds -= "lyr_err_1"
+        deps.lyricsPort.resultByVideoId["lyr_err_1"] = recoveredLyrics
+        vm.retryLyrics()
+        advanceUntilIdle()
+
+        val success = vm.lyricsState.value as UiState.Success
+        assertEquals("Back online", success.data?.lines?.first()?.text)
+    }
 }
 
 private class FakeMainViewModelDeps : MainViewModelDeps {
@@ -560,6 +589,7 @@ private class FakePlayerPort : PlayerPort {
 
 private class FakeLyricsPort : LyricsPort {
     val resultByVideoId = mutableMapOf<String, LyricsResult>()
+    val transportErrorVideoIds = mutableSetOf<String>()
     val savedOffsets = mutableMapOf<String, Long>()
 
     override suspend fun fetchLyrics(
@@ -575,6 +605,25 @@ private class FakeLyricsPort : LyricsPort {
             onProviderStatus(result.source, LyricsProviderStatus.FOUND, result)
         }
         return result
+    }
+
+    override suspend fun fetchLyricsDetailed(
+        query: LyricsQuery,
+        enabledSources: Set<LyricsSourceId>,
+        priorityOrder: List<LyricsSourceId>,
+        preferWordSynced: Boolean,
+        forceSource: LyricsSourceId?,
+        onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
+    ): com.music.musica.data.lyrics.LyricsFetchOutcome {
+        if (query.videoId in transportErrorVideoIds) {
+            return com.music.musica.data.lyrics.LyricsFetchOutcome(
+                result = null,
+                allFailedDueToTransport = true,
+                lastError = java.io.IOException("All lyrics providers unreachable"),
+            )
+        }
+        val res = fetchLyrics(query, enabledSources, priorityOrder, preferWordSynced, forceSource, onProviderStatus)
+        return com.music.musica.data.lyrics.LyricsFetchOutcome(result = res)
     }
 
     override suspend fun fetchSingleProvider(query: LyricsQuery, source: LyricsSourceId): LyricsResult? =

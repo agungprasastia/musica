@@ -175,6 +175,7 @@
 
     <!-- Lyrics -->
     <string name="lyrics_unavailable">Lirik tidak tersedia untuk lagu ini</string>
+    <string name="lyrics_load_error">Gagal memuat lirik. Periksa koneksi lalu coba lagi.</string>
     <string name="lyrics_source_label">Sumber: %1$s</string>
     <string name="lyrics_offset_title">Penyesuaian Waktu Lirik</string>
     <string name="lyrics_offset_reset">Reset</string>
