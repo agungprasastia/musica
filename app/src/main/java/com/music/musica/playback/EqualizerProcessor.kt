@@ -35,6 +35,16 @@ class EqualizerProcessor : BaseAudioProcessor() {
     @Volatile
     private var target: Tuning = Tuning.OFF
 
+    internal class GlideSnapshot(
+        val gainsDb: FloatArray,
+        val qs: FloatArray,
+        val preampDb: Float,
+        val balance: Float,
+    )
+
+    @Volatile
+    private var pendingSeed: GlideSnapshot? = null
+
     private var encoding: Int = C.ENCODING_INVALID
     private var channelCount: Int = 0
     private var sampleRate: Int = 0
@@ -72,6 +82,35 @@ class EqualizerProcessor : BaseAudioProcessor() {
     val isEnabled: Boolean
         get() = target !== Tuning.OFF
 
+    /**
+     * Captures the instantaneous smoothed parameter state of this processor so an incoming
+     * crossfade standby processor can glide continuously from the outgoing state instead of
+     * snapping cold on configure/flush.
+     */
+    internal fun captureGlideSnapshot(): GlideSnapshot = GlideSnapshot(
+        gainsDb = currentGainDb.copyOf(),
+        qs = currentQ.copyOf(),
+        preampDb = currentPreampDb,
+        balance = currentBalance,
+    )
+
+    /**
+     * Seeds this processor's starting glide parameters from [outgoing] so its next
+     * `onConfigure` / `onFlush` smoothly glides into [target] without a step discontinuity.
+     */
+    fun seedFrom(outgoing: EqualizerProcessor) {
+        val snap = outgoing.captureGlideSnapshot()
+        pendingSeed = snap
+        snap.gainsDb.copyInto(currentGainDb)
+        snap.qs.copyInto(currentQ)
+        currentPreampDb = snap.preampDb
+        currentBalance = snap.balance
+    }
+
+    internal fun currentGainDbSnapshot(): FloatArray = currentGainDb.copyOf()
+
+    internal fun currentBalanceSnapshot(): Float = currentBalance
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
             inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
@@ -89,7 +128,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
         running.fill(false)
         limiter.configure(sampleRate)
-        snapToTarget()
+        applySeedOrSnapToTarget()
         return inputAudioFormat
     }
 
@@ -97,7 +136,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
         state.fill(0f)
         running.fill(false)
         limiter.reset()
-        snapToTarget()
+        applySeedOrSnapToTarget()
     }
 
     override fun onReset() {
@@ -123,6 +162,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
         if (frameCount == 0) return
 
         val outputBuffer = replaceOutputBuffer(frameCount * bytesPerFrame)
+        pendingSeed = null
         val tuning = target
         if (isFlat(tuning) && isSettled(tuning)) {
             limiter.reset()
@@ -210,6 +250,18 @@ class EqualizerProcessor : BaseAudioProcessor() {
             }
             flushDenormals(active)
             remaining -= block
+        }
+    }
+
+    private fun applySeedOrSnapToTarget() {
+        val seed = pendingSeed
+        if (seed != null) {
+            seed.gainsDb.copyInto(currentGainDb)
+            seed.qs.copyInto(currentQ)
+            currentPreampDb = seed.preampDb
+            currentBalance = seed.balance
+        } else {
+            snapToTarget()
         }
     }
 

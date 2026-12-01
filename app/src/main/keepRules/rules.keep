@@ -1,7 +1,9 @@
 # Musica R8 / ProGuard Keep Rules
+# Media3, Room, and QuickJS ship their own official consumer rules inside their AARs;
+# keep rules here are scoped strictly to reflection, serialization, and JS bridge surfaces.
 
-# Keep serialization models and generated serializers
--keepattributes *Annotation*, InnerClasses
+# Keep serialization metadata and generated serializers for Musica and InnerTubeX models
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -14,27 +16,42 @@
     *** Companion;
 }
 
-# Keep Ktor / OkHttp / Coroutines reflection hooks
+# InnerTubeX: keep kotlinx.serialization models, generated serializers, and companions only
+-keep,includedescriptorclasses class com.metrolist.innertubex.models.**$$serializer { *; }
+-keepclassmembers class com.metrolist.innertubex.models.** {
+    *** Companion;
+}
+-keep @kotlinx.serialization.Serializable class com.metrolist.innertubex.models.** { *; }
+-dontwarn com.metrolist.innertubex.**
+
+# NewPipeExtractor: keep YouTube extractor entry points and localization types used at runtime
+-keep class org.schabi.newpipe.extractor.ServiceList { *; }
+-keep class org.schabi.newpipe.extractor.NewPipe { *; }
+-keep class org.schabi.newpipe.extractor.services.youtube.** { *; }
+-keep class org.schabi.newpipe.extractor.localization.** { *; }
+-keep class org.schabi.newpipe.extractor.utils.Utils { *; }
+-dontwarn org.schabi.newpipe.extractor.**
+
+# Rhino JS runtime (used by NewPipeExtractor for YouTube signature/n-param deciphering)
+-keep class org.mozilla.javascript.Context { *; }
+-keep class org.mozilla.javascript.ContextFactory { *; }
+-keep class org.mozilla.javascript.Scriptable { *; }
+-keep class org.mozilla.javascript.ScriptableObject { *; }
+-keep class org.mozilla.javascript.TopLevel { *; }
+-keep class org.mozilla.javascript.Function { *; }
+-keep class org.mozilla.javascript.Callable { *; }
+-keep class org.mozilla.javascript.ScriptRuntime { *; }
+-keep class org.mozilla.javascript.Interpreter { *; }
+-keep class org.mozilla.javascript.Native* { *; }
+-dontwarn org.mozilla.javascript.**
+
+# Suppress benign missing-optional warnings from Ktor / OkHttp / Coroutines / Jsoup
 -dontwarn io.ktor.**
 -dontwarn org.slf4j.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
-
-# Keep InnerTubeX, NewPipeExtractor, Rhino, QuickJS JNI & reflection
--keep class com.metrolist.innertubex.** { *; }
--dontwarn com.metrolist.innertubex.**
--keep class org.schabi.newpipe.extractor.** { *; }
--dontwarn org.schabi.newpipe.extractor.**
--keep class org.mozilla.javascript.** { *; }
--dontwarn org.mozilla.javascript.**
--keep class com.dokar.quickjs.** { *; }
--dontwarn com.dokar.quickjs.**
--keep class org.jsoup.** { *; }
 -dontwarn org.jsoup.**
-
-# Keep Media3 & Room
--keep class androidx.media3.** { *; }
--keep class com.music.musica.core.database.** { *; }
+-dontwarn com.dokar.quickjs.**
 
 # Keep JS WebView interface (BotGuard PoToken minter)
 -keepclassmembers class com.music.musica.data.stream.PoTokenWebViewProvider {

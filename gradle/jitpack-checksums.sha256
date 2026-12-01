@@ -1,0 +1,6 @@
+# Verified SHA-256 checksums for all JitPack-hosted YouTube extraction artifacts.
+# Enforced automatically by Gradle task `:app:verifyJitPackChecksums` before every build.
+# Update these hashes intentionally whenever bumping JitPack versions in gradle/libs.versions.toml.
+innertubex-android-v0.7.0.aar=ecd8ae839ff2cd9714c868e99dee27804cb6fa23dfaa94aa40a18ac4ff786ff7
+NewPipeExtractor-v0.26.3.jar=8c53b4b4fb25c8a2f5789ec00f0532fb337b91d6f0f384fd02efd1dc52e7fba9
+nanojson-e9d656ddb49a412a5a0a5d5ef20ca7ef09549996.jar=d495881a322b3c72e5d43284afd7d7021520028ca8b7c6ba861e3fd8d90614d5

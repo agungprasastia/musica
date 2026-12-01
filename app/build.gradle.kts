@@ -1,3 +1,4 @@
+import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -150,9 +151,99 @@ val newPipeExtractorRaw = configurations.create("newPipeExtractorRaw") {
     isCanBeConsumed = false
 }
 
+val jitPackPinnedArtifacts = configurations.create("jitPackPinnedArtifacts") {
+    isTransitive = false
+    isCanBeConsumed = false
+}
+
+/**
+ * Verifies SHA-256 digests of every JitPack-sourced extraction artifact against the checked-in
+ * `gradle/jitpack-checksums.sha256` manifest. Fails the build on any missing entry or digest mismatch.
+ */
+abstract class VerifyJitPackChecksumsTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val artifactFiles: ConfigurableFileCollection
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val checksumManifest: RegularFileProperty
+
+    @get:OutputFile
+    abstract val verificationStamp: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val manifestFile = checksumManifest.get().asFile
+        if (!manifestFile.isFile) {
+            throw GradleException("Missing JitPack checksum manifest: ${manifestFile.absolutePath}")
+        }
+        val expected = linkedMapOf<String, String>()
+        manifestFile.readLines().forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) return@forEach
+            val idx = line.indexOf('=')
+            if (idx <= 0) {
+                throw GradleException("Malformed line in ${manifestFile.name}: '$line'")
+            }
+            expected[line.substring(0, idx).trim()] = line.substring(idx + 1).trim().lowercase()
+        }
+
+        val resolvedFiles = artifactFiles.files.sortedBy { it.name }
+        if (resolvedFiles.size != expected.size) {
+            throw GradleException(
+                "JitPack artifact count mismatch: expected ${expected.size} (${expected.keys}), " +
+                    "resolved ${resolvedFiles.size} (${resolvedFiles.map { it.name }})",
+            )
+        }
+
+        val digestLines = mutableListOf<String>()
+        resolvedFiles.forEach { file ->
+            val expectedHash = expected[file.name]
+                ?: throw GradleException("Unpinned JitPack artifact '${file.name}'. Add its verified SHA-256 to gradle/jitpack-checksums.sha256.")
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { input ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+            if (actualHash != expectedHash) {
+                throw GradleException(
+                    "SHA-256 mismatch for JitPack artifact '${file.name}': " +
+                        "expected $expectedHash, got $actualHash",
+                )
+            }
+            digestLines += "${file.name}=$actualHash"
+        }
+
+        val stamp = verificationStamp.get().asFile
+        stamp.parentFile?.mkdirs()
+        stamp.writeText(digestLines.joinToString("\n") + "\n")
+    }
+}
+
+val verifyJitPackChecksums = tasks.register<VerifyJitPackChecksumsTask>("verifyJitPackChecksums") {
+    artifactFiles.from(jitPackPinnedArtifacts)
+    checksumManifest.set(rootProject.layout.projectDirectory.file("gradle/jitpack-checksums.sha256"))
+    verificationStamp.set(layout.buildDirectory.file("verification/jitpack-checksums.verified"))
+}
+
 val stripNewPipeExtractorUtils = tasks.register<StripNewPipeUtilsJarTask>("stripNewPipeExtractorUtils") {
+    dependsOn(verifyJitPackChecksums)
     inputJars.from(newPipeExtractorRaw)
     outputJar.set(layout.buildDirectory.file("stripped-libs/NewPipeExtractor-v0.26.3-noutils.jar"))
+}
+
+tasks.named("preBuild") {
+    dependsOn(verifyJitPackChecksums)
+}
+
+tasks.named("check") {
+    dependsOn(verifyJitPackChecksums)
 }
 
 dependencies {
@@ -194,7 +285,10 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.jsoup)
 
-    // YouTube Extraction
+    // YouTube Extraction (all JitPack artifacts are SHA-256 pinned in gradle/jitpack-checksums.sha256)
+    jitPackPinnedArtifacts(libs.innertubex.android)
+    jitPackPinnedArtifacts(libs.newpipe.extractor)
+    jitPackPinnedArtifacts(libs.newpipe.nanojson)
     newPipeExtractorRaw(libs.newpipe.extractor)
     implementation(libs.innertubex.android)
     implementation(files(stripNewPipeExtractorUtils.flatMap { it.outputJar }))
@@ -202,7 +296,6 @@ dependencies {
     implementation(libs.jsr305)
     implementation(libs.protobuf.javalite)
     implementation(libs.rhino)
-    implementation(libs.rhino.engine)
     implementation(libs.quickjs.android)
 
     // Images & Frosted Glass

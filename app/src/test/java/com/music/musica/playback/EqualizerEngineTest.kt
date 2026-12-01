@@ -160,4 +160,39 @@ class EqualizerEngineTest {
         }
         return sqrt(sumSq / count)
     }
+
+    @Test
+    fun processor_seedFromOutgoingGlidesSmoothlyInsteadOfSnapping() {
+        val fmt = AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT)
+        val outgoing = EqualizerProcessor()
+        outgoing.setTuning(enabled = true, curve = manualCurve(EqualizerPreset.BASS_BOOST.bands), balance = 0.6f)
+        outgoing.configure(fmt)
+        outgoing.flush(AudioProcessor.StreamMetadata.DEFAULT)
+
+        val incoming = EqualizerProcessor()
+        // Incoming targets flat/centered, but is seeded from outgoing Bass Boost + 0.6 balance
+        incoming.setTuning(enabled = false, curve = EqCurve.FLAT, balance = 0f)
+        incoming.seedFrom(outgoing)
+        incoming.configure(fmt)
+        incoming.flush(AudioProcessor.StreamMetadata.DEFAULT)
+
+        // Immediately after configure + flush, seeded parameters are preserved (not snapped to 0)
+        assertEquals(0.6f, incoming.currentBalanceSnapshot(), 1e-4f)
+        assertTrue(incoming.currentGainDbSnapshot()[0] > 3f)
+
+        // Feed one 64-frame block: balance should glide partway toward 0 instead of jumping to 0
+        val oneBlock = ByteBuffer.allocateDirect(64 * 4).order(ByteOrder.nativeOrder())
+        repeat(64 * 2) { oneBlock.putShort(1000) }
+        oneBlock.flip()
+        incoming.queueInput(oneBlock)
+        val afterOneBlock = incoming.currentBalanceSnapshot()
+        assertTrue("Expected smooth glide partway from 0.6 toward 0, got $afterOneBlock", afterOneBlock in 0.45f..0.58f)
+
+        // Feed enough blocks to settle smoothly to 0
+        val longBuf = ByteBuffer.allocateDirect(64 * 80 * 4).order(ByteOrder.nativeOrder())
+        repeat(64 * 80 * 2) { longBuf.putShort(1000) }
+        longBuf.flip()
+        incoming.queueInput(longBuf)
+        assertEquals(0f, incoming.currentBalanceSnapshot(), 0.01f)
+    }
 }

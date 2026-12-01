@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 
 class CrossfadeStateMachineTest {
 
@@ -85,5 +87,48 @@ class CrossfadeStateMachineTest {
                 playbackSpeed = 2.0f,
             ),
         )
+    }
+
+    @Test
+    fun tryClaimSwap_isStrictlySingleOwnerAcrossConcurrentThreads() {
+        val sm = CrossfadeStateMachine()
+        sm.begin(targetIndex = 3)
+        sm.advance(0.85f)
+
+        val threadCount = 8
+        val startGate = CountDownLatch(1)
+        val doneLatch = CountDownLatch(threadCount)
+        val winners = AtomicInteger(0)
+
+        repeat(threadCount) {
+            Thread {
+                startGate.await()
+                if (sm.tryClaimSwap(3)) {
+                    winners.incrementAndGet()
+                }
+                doneLatch.countDown()
+            }.start()
+        }
+        startGate.countDown()
+        doneLatch.await()
+
+        assertEquals(1, winners.get())
+        assertEquals(CrossfadePhase.SWAPPING, sm.status.phase)
+        assertFalse(sm.tryClaimSwap(3))
+
+        sm.resetAfterSwap()
+        assertEquals(CrossfadePhase.IDLE, sm.status.phase)
+        assertFalse(sm.tryClaimSwap(3))
+    }
+
+    @Test
+    fun tryClaimSwap_rejectsWrongTargetAndIdlePhase() {
+        val sm = CrossfadeStateMachine()
+        assertFalse(sm.tryClaimSwap(1))
+
+        sm.begin(targetIndex = 4)
+        assertFalse(sm.tryClaimSwap(3))
+        assertTrue(sm.tryClaimSwap(4))
+        assertFalse(sm.tryClaimSwap(4))
     }
 }
