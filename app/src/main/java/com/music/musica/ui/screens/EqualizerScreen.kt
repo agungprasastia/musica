@@ -63,8 +63,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -597,11 +607,65 @@ private fun TonePad(
         label = "tonePadY",
     )
 
+    val tonePadDescription = stringResource(R.string.equalizer_tone)
+    val toneStateDescription = "Warmth %+d, Presence %+d".format(x, y)
+
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 18.dp)
             .height(PAD_HEIGHT)
+            .testTag("eq_tone_pad")
+            .semantics(mergeDescendants = true) {
+                contentDescription = tonePadDescription
+                stateDescription = toneStateDescription
+                if (!enabled) {
+                    disabled()
+                } else {
+                    customActions = listOf(
+                        CustomAccessibilityAction("Warmer") {
+                            if (x > -steps) {
+                                onChange(x - 1, y)
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                        CustomAccessibilityAction("Brighter") {
+                            if (x < steps) {
+                                onChange(x + 1, y)
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                        CustomAccessibilityAction("More mid presence") {
+                            if (y < steps) {
+                                onChange(x, y + 1)
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                        CustomAccessibilityAction("Less mid presence") {
+                            if (y > -steps) {
+                                onChange(x, y - 1)
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                        CustomAccessibilityAction("Reset tone") {
+                            if (x != 0 || y != 0) {
+                                onChange(0, 0)
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                    )
+                }
+            }
             .pointerInput(steps, enabled) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
@@ -771,7 +835,9 @@ private fun BandSliders(
                     maxLines = 1,
                 )
                 Spacer(Modifier.height(8.dp))
+                val bandFreqLabel = formatFrequency(hz, locale)
                 BandFader(
+                    bandLabel = bandFreqLabel,
                     value = value,
                     enabled = enabled,
                     onDragStateChange = { dragging ->
@@ -784,7 +850,7 @@ private fun BandSliders(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = formatFrequency(hz, locale),
+                    text = bandFreqLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -797,6 +863,7 @@ private fun BandSliders(
 
 @Composable
 private fun BandFader(
+    bandLabel: String,
     value: Float,
     enabled: Boolean,
     onDragStateChange: (Boolean) -> Unit = {},
@@ -812,11 +879,31 @@ private fun BandFader(
     val latest by rememberUpdatedState(value)
     val currentOnChange by rememberUpdatedState(onChange)
     val currentOnDragStateChange by rememberUpdatedState(onDragStateChange)
+    val dbStateText = "%+.1f dB".format(value)
 
     Canvas(
         modifier = Modifier
-            .width(FADER_WIDTH)
+            .fillMaxWidth()
             .height(FADER_HEIGHT)
+            .testTag("eq_band_$bandLabel")
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$bandLabel Hz band"
+                stateDescription = dbStateText
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = value.coerceIn(-range, range),
+                    range = -range..range,
+                    steps = (range * 2f).toInt(),
+                )
+                if (!enabled) {
+                    disabled()
+                } else {
+                    setProgress { target ->
+                        val snapped = snapGain(target.coerceIn(-range, range), range)
+                        onChange(snapped)
+                        true
+                    }
+                }
+            }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
@@ -966,11 +1053,33 @@ private fun BalanceControl(
                 color = MaterialTheme.colorScheme.onSurface,
             )
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(4.dp))
+        val balanceLabel = stringResource(R.string.equalizer_balance)
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(KNOB_RADIUS * 2 + 8.dp)
+                .height(48.dp)
+                .testTag("eq_balance_slider")
+                .semantics(mergeDescendants = true) {
+                    contentDescription = balanceLabel
+                    stateDescription = String.format(locale, "%.2f", draftBalance)
+                    progressBarRangeInfo = ProgressBarRangeInfo(
+                        current = draftBalance.coerceIn(-1f, 1f),
+                        range = -1f..1f,
+                        steps = 20,
+                    )
+                    if (!enabled) {
+                        disabled()
+                    } else {
+                        setProgress { target ->
+                            val clamped = target.coerceIn(-1f, 1f)
+                            val snapped = if (abs(clamped) < BALANCE_DETENT) 0f else clamped
+                            draftBalance = snapped
+                            currentOnChange(snapped)
+                            true
+                        }
+                    }
+                }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     awaitEachGesture {

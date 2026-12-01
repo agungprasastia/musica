@@ -627,7 +627,7 @@ private fun MusicaListeningPassCard(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.W500,
                         ),
-                        color = Color.White.copy(alpha = 0.66f),
+                        color = Color.White.copy(alpha = 0.78f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -638,12 +638,12 @@ private fun MusicaListeningPassCard(
                         Text(
                             text = memberSinceLabel,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 7.5.sp,
-                                lineHeight = 9.sp,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
                                 fontWeight = FontWeight.W700,
-                                letterSpacing = 0.85.sp,
+                                letterSpacing = 0.8.sp,
                             ),
-                            color = Color.White.copy(alpha = 0.58f),
+                            color = Color.White.copy(alpha = 0.76f),
                             textAlign = TextAlign.End,
                             maxLines = 1,
                         )
