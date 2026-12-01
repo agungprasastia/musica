@@ -60,6 +60,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Ship ARM ABIs only in release APKs (~1.77 MB saved by dropping desktop x86/x86_64 .so);
+            // keep debug unfiltered so x86_64 emulator instrumentation tests continue working in CI.
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

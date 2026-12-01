@@ -533,6 +533,25 @@ class LibraryRepository(
         db.historyDao().updateDuration(historyRowId, listenedMs.coerceAtLeast(0L))
     }
 
+    suspend fun refreshPlaySession(historyRowId: Long, playedAtMs: Long, listenedMs: Long) {
+        if (historyRowId <= 0L) return
+        db.historyDao().updateSession(
+            id = historyRowId,
+            playedAtMs = playedAtMs,
+            listenedDurationMs = listenedMs.coerceAtLeast(0L),
+        )
+    }
+
+    suspend fun getLatestPlaySession(): com.music.musica.playback.LatestHistorySession? =
+        db.historyDao().getLatestEntry()?.let { entry ->
+            com.music.musica.playback.LatestHistorySession(
+                rowId = entry.id,
+                videoId = entry.videoId,
+                playedAtMs = entry.playedAtMs,
+                listenedDurationMs = entry.listenedDurationMs,
+            )
+        }
+
     suspend fun recordPlay(song: Song, listenedMs: Long): Long =
         startPlaySession(song = song, initialListenedMs = listenedMs)
 

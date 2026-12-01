@@ -63,11 +63,15 @@ fun HistoryScreen(
         today to cal.timeInMillis
     }
 
-    val todayEvents = remember(events, startOfToday) { events.filter { it.playedAtMs >= startOfToday } }
-    val yesterdayEvents = remember(events, startOfYesterday, startOfToday) {
-        events.filter { it.playedAtMs in startOfYesterday until startOfToday }
+    val todayEvents = remember(events, startOfToday) {
+        deduplicateHistorySection(events.filter { it.playedAtMs >= startOfToday })
     }
-    val earlierEvents = remember(events, startOfYesterday) { events.filter { it.playedAtMs < startOfYesterday } }
+    val yesterdayEvents = remember(events, startOfYesterday, startOfToday) {
+        deduplicateHistorySection(events.filter { it.playedAtMs in startOfYesterday until startOfToday })
+    }
+    val earlierEvents = remember(events, startOfYesterday) {
+        deduplicateHistorySection(events.filter { it.playedAtMs < startOfYesterday })
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(
@@ -121,7 +125,7 @@ fun HistoryScreen(
                     ) {
                         if (todayEvents.isNotEmpty()) {
                             item(key = "h_today") { SectionLabel(stringResource(R.string.history_today)) }
-                            itemsIndexed(todayEvents, key = { i, e -> "t_${i}_${e.playedAtMs}" }) { _, event ->
+                            itemsIndexed(todayEvents, key = { _, e -> "t_${e.song.videoId}" }) { _, event ->
                                 SongRow(
                                     song = event.song,
                                     isActive = event.song.videoId == activeVideoId,
@@ -134,7 +138,7 @@ fun HistoryScreen(
                         }
                         if (yesterdayEvents.isNotEmpty()) {
                             item(key = "h_yest") { SectionLabel(stringResource(R.string.history_yesterday)) }
-                            itemsIndexed(yesterdayEvents, key = { i, e -> "y_${i}_${e.playedAtMs}" }) { _, event ->
+                            itemsIndexed(yesterdayEvents, key = { _, e -> "y_${e.song.videoId}" }) { _, event ->
                                 SongRow(
                                     song = event.song,
                                     isActive = event.song.videoId == activeVideoId,
@@ -147,7 +151,7 @@ fun HistoryScreen(
                         }
                         if (earlierEvents.isNotEmpty()) {
                             item(key = "h_old") { SectionLabel(stringResource(R.string.history_earlier)) }
-                            itemsIndexed(earlierEvents, key = { i, e -> "e_${i}_${e.playedAtMs}" }) { _, event ->
+                            itemsIndexed(earlierEvents, key = { _, e -> "e_${e.song.videoId}" }) { _, event ->
                                 SongRow(
                                     song = event.song,
                                     isActive = event.song.videoId == activeVideoId,
@@ -178,6 +182,14 @@ fun HistoryScreen(
         }
     }
 }
+
+/**
+ * Collapses duplicate rows for the same song within a single date bucket (`Today`, `Yesterday`,
+ * `Earlier`) while preserving most-recent-first order. Raw play rows remain intact in Room so
+ * Replay listening stats continue counting every full listen accurately.
+ */
+internal fun deduplicateHistorySection(events: List<PlayEvent>): List<PlayEvent> =
+    events.distinctBy { it.song.videoId }
 
 @Composable
 private fun SectionLabel(text: String) {

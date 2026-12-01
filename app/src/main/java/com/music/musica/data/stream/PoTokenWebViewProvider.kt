@@ -23,11 +23,15 @@ import com.music.musica.data.stream.potoken.BotGuardException
 import com.music.musica.data.stream.potoken.UnusableWebViewException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -45,25 +49,51 @@ import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal interface PoTokenMinter {
+    val isExpired: Boolean
+    val isDead: Boolean
+    suspend fun mint(identifier: String): String
+    fun close()
+}
+
 /**
  * Real BotGuard WebView PoToken provider for InnerTubeX web clients.
  *
  * Fetches the BotGuard challenge via YouTube's WAA endpoints (`Create` + `GenerateIT`),
  * executes the BotGuard interpreter inside a network-blocked offscreen WebView, caches
  * the reusable minter + session streaming token until expiration, and mints per-video
- * player tokens on demand. Safely degrades to `null` if WebView is absent, crashes, or
- * times out so playback still falls back smoothly.
+ * player tokens on demand. Automatically evicts the offscreen WebView after [idleTimeoutMs]
+ * of inactivity (or on memory trim via [evictIfIdle]) to release ~45-55 MB of Chromium native
+ * memory while transparently recreating it on the next [getPoToken] request. Safely degrades
+ * to `null` if WebView is absent, crashes, or times out so playback still falls back smoothly.
  */
-class PoTokenWebViewProvider(
-    private val appContext: Context,
-    private val httpClient: OkHttpClient = HttpClients.okHttp,
+class PoTokenWebViewProvider internal constructor(
+    private val minterFactory: suspend () -> PoTokenMinter,
+    private val idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS,
+    idleScope: CoroutineScope? = null,
 ) : TokenProvider {
+
+    constructor(
+        appContext: Context,
+        httpClient: OkHttpClient = HttpClients.okHttp,
+        idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS,
+    ) : this(
+        minterFactory = { BotGuardWebViewMinter.create(appContext, httpClient) },
+        idleTimeoutMs = idleTimeoutMs,
+        idleScope = null,
+    )
+
+    private val ownsIdleScope = idleScope == null
+    private val evictionScope: CoroutineScope =
+        idleScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val mutex = Mutex()
     private var webViewUnusable = false
     private var activeSessionId: String? = null
     private var sessionStreamingToken: String? = null
-    private var minter: BotGuardWebViewMinter? = null
+    private var minter: PoTokenMinter? = null
+    private var inFlightRequests: Int = 0
+    private var idleEvictJob: Job? = null
 
     override val capabilities: TokenProviderCapabilities = TokenProviderCapabilities(
         providers = setOf(PoTokenProviderKind.WEB_BOTGUARD),
@@ -76,41 +106,95 @@ class PoTokenWebViewProvider(
         cookie: String?,
     ): PoTokenResult? {
         if (webViewUnusable || visitorData.isBlank()) return null
-        val minterBefore = minter
+        val minterBefore = mutex.withLock {
+            inFlightRequests++
+            idleEvictJob?.cancel()
+            idleEvictJob = null
+            minter
+        }
         return try {
             withTimeout(OUTER_TIMEOUT_MS) {
                 mintTokenPair(videoId = videoId, sessionId = visitorData, forceRecreate = false)
             }
         } catch (e: TimeoutCancellationException) {
             Log.w(TAG, "PoToken mint timed out after ${OUTER_TIMEOUT_MS}ms; continuing without token")
-            clearMinter(expected = minterBefore)
+            withContext(NonCancellable) { clearMinter(expected = minterBefore) }
             null
         } catch (e: CancellationException) {
             throw e
         } catch (e: UnusableWebViewException) {
             Log.w(TAG, "WebView unavailable for BotGuard PoToken: ${e.message}")
             webViewUnusable = true
-            clearMinter()
+            withContext(NonCancellable) { clearMinter() }
             null
         } catch (e: Throwable) {
             Log.w(TAG, "PoToken generation failed (${e::class.simpleName}): ${e.message}")
             null
+        } finally {
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    inFlightRequests = (inFlightRequests - 1).coerceAtLeast(0)
+                    val active = minter
+                    if (inFlightRequests == 0 && active != null) {
+                        scheduleIdleEvictionLocked(active)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Immediately destroys the cached offscreen WebView if no token mint is currently in flight.
+     * Safe to invoke from [android.app.Application.onTrimMemory].
+     */
+    fun evictIfIdle() {
+        evictionScope.launch {
+            mutex.withLock {
+                if (inFlightRequests == 0 && minter != null) {
+                    Log.d(TAG, "Evicting idle BotGuard WebView on memory trim")
+                    clearMinterLocked()
+                }
+            }
         }
     }
 
     override suspend fun close() {
         clearMinter()
+        if (ownsIdleScope) {
+            evictionScope.cancel()
+        }
     }
 
-    private suspend fun clearMinter(expected: BotGuardWebViewMinter? = null) {
+    private suspend fun clearMinter(expected: PoTokenMinter? = null) {
         mutex.withLock {
             if (expected != null && minter != null && minter !== expected) {
                 return@withLock
             }
-            runCatching { minter?.close() }
-            minter = null
-            sessionStreamingToken = null
-            activeSessionId = null
+            clearMinterLocked()
+        }
+    }
+
+    private fun clearMinterLocked() {
+        idleEvictJob?.cancel()
+        idleEvictJob = null
+        runCatching { minter?.close() }
+        minter = null
+        sessionStreamingToken = null
+        activeSessionId = null
+    }
+
+    private fun scheduleIdleEvictionLocked(target: PoTokenMinter) {
+        idleEvictJob?.cancel()
+        idleEvictJob = null
+        if (idleTimeoutMs <= 0L) return
+        idleEvictJob = evictionScope.launch {
+            delay(idleTimeoutMs)
+            mutex.withLock {
+                if (inFlightRequests == 0 && minter === target) {
+                    Log.d(TAG, "Evicting idle BotGuard WebView after ${idleTimeoutMs}ms")
+                    clearMinterLocked()
+                }
+            }
         }
     }
 
@@ -128,12 +212,9 @@ class PoTokenWebViewProvider(
                 activeSessionId != sessionId
 
             if (shouldRecreate) {
-                runCatching { current?.close() }
-                minter = null
-                sessionStreamingToken = null
-                activeSessionId = null
+                clearMinterLocked()
 
-                val created = BotGuardWebViewMinter.create(appContext, httpClient)
+                val created = minterFactory()
                 val sessionToken = try {
                     created.mint(sessionId)
                 } catch (t: Throwable) {
@@ -166,7 +247,7 @@ class PoTokenWebViewProvider(
         context: Context,
         private val httpClient: OkHttpClient,
         private val initContinuation: Continuation<BotGuardWebViewMinter>,
-    ) {
+    ) : PoTokenMinter {
         private val webView = WebView(context)
         private val scope = MainScope()
         private val initResumed = AtomicBoolean(false)
@@ -177,13 +258,13 @@ class PoTokenWebViewProvider(
         private var closed = false
 
         @Volatile
-        var isDead: Boolean = false
+        override var isDead: Boolean = false
             private set
 
         @Volatile
         private var expiresAtMs: Long = Long.MAX_VALUE
 
-        val isExpired: Boolean
+        override val isExpired: Boolean
             get() = System.currentTimeMillis() >= expiresAtMs
 
         private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -309,7 +390,7 @@ class PoTokenWebViewProvider(
             failInitialization(mapped)
         }
 
-        suspend fun mint(identifier: String): String {
+        override suspend fun mint(identifier: String): String {
             if (isDead || closed) {
                 throw BotGuardException("BotGuard WebView minter is closed or dead")
             }
@@ -407,7 +488,7 @@ class PoTokenWebViewProvider(
             snapshot.forEach { cont -> runCatching { cont.resumeWithException(error) } }
         }
 
-        fun close() {
+        override fun close() {
             if (closed) return
             closed = true
             scope.cancel()
@@ -469,5 +550,6 @@ class PoTokenWebViewProvider(
     companion object {
         private const val TAG = "MusicaPoToken"
         private const val OUTER_TIMEOUT_MS = 28_000L
+        const val DEFAULT_IDLE_TIMEOUT_MS = 180_000L
     }
 }

@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.music.musica.core.model.AppLanguage
@@ -67,6 +68,7 @@ data class UserSettings(
     val equalizerFocused: Boolean = false,
     val equalizerBalance: Float = 0f,
     val equalizerBands: List<Float> = EqualizerPreset.FLAT.bands,
+    val memberSinceMs: Long = 0L,
 ) {
     val equalizerPreset: EqualizerPreset
         get() = EqualizerPreset.matching(equalizerBands)
@@ -121,6 +123,7 @@ class SettingsStore internal constructor(
         val EQ_FOCUSED = booleanPreferencesKey("eq_focused")
         val EQ_BALANCE = floatPreferencesKey("eq_balance")
         val EQ_BANDS = stringPreferencesKey("eq_bands")
+        val MEMBER_SINCE_MS = longPreferencesKey("member_since_ms")
     }
 
     val settings: Flow<UserSettings> = dataStore.data.map { prefs ->
@@ -200,7 +203,23 @@ class SettingsStore internal constructor(
             equalizerFocused = prefs[Keys.EQ_FOCUSED] ?: false,
             equalizerBalance = (prefs[Keys.EQ_BALANCE] ?: 0f).coerceIn(-1f, 1f),
             equalizerBands = parseEqualizerBands(prefs[Keys.EQ_BANDS]),
+            memberSinceMs = (prefs[Keys.MEMBER_SINCE_MS] ?: 0L).coerceAtLeast(0L),
         )
+    }
+
+    /**
+     * Records the earliest known install / membership timestamp in DataStore so the Replay Pass
+     * "Member since" MM/YY badge survives app reinstalls (Android Auto Backup) and local backup
+     * restores without ever regressing to a newer reinstall date.
+     */
+    suspend fun ensureMemberSinceAtMost(candidateMs: Long) {
+        if (candidateMs <= 0L) return
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.MEMBER_SINCE_MS] ?: 0L
+            if (current <= 0L || candidateMs < current) {
+                prefs[Keys.MEMBER_SINCE_MS] = candidateMs
+            }
+        }
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
@@ -433,6 +452,16 @@ class SettingsStore internal constructor(
             prefs[Keys.EQ_FOCUSED] = restored.equalizerFocused
             prefs[Keys.EQ_BALANCE] = restored.equalizerBalance.coerceIn(-1f, 1f)
             prefs[Keys.EQ_BANDS] = normalizeEqualizerBands(restored.equalizerBands).joinToString(",")
+            val earliestMemberSince = earliestPositiveTimestamp(
+                prefs[Keys.MEMBER_SINCE_MS],
+                restored.memberSinceMs,
+            )
+            if (earliestMemberSince > 0L) {
+                prefs[Keys.MEMBER_SINCE_MS] = earliestMemberSince
+            }
         }
     }
 }
+
+internal fun earliestPositiveTimestamp(vararg timestamps: Long?): Long =
+    timestamps.asSequence().filterNotNull().filter { it > 0L }.minOrNull() ?: 0L

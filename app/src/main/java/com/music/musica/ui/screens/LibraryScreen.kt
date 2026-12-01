@@ -76,7 +76,6 @@ import com.music.musica.ui.components.LiquidGlassDialog
 import com.music.musica.ui.components.LiquidGlassSheet
 import com.music.musica.ui.components.ShelfSection
 import com.music.musica.ui.components.SongRow
-import com.music.musica.ui.components.TopFadeBlur
 import com.music.musica.ui.components.glassCard
 import com.music.musica.ui.components.glassContentColor
 import com.music.musica.ui.components.lightweightGlass
@@ -459,12 +458,6 @@ fun LibraryScreen(
                     }
                 }
             }
-
-            TopFadeBlur(
-                hazeState = hazeState,
-                frostedGlassEnabled = frostedGlassEnabled,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
         }
     }
 }

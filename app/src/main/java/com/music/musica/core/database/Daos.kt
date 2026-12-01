@@ -165,6 +165,12 @@ interface HistoryDao {
     @Query("UPDATE play_history SET listenedDurationMs = :listenedDurationMs WHERE id = :id")
     suspend fun updateDuration(id: Long, listenedDurationMs: Long)
 
+    @Query("UPDATE play_history SET playedAtMs = :playedAtMs, listenedDurationMs = :listenedDurationMs WHERE id = :id")
+    suspend fun updateSession(id: Long, playedAtMs: Long, listenedDurationMs: Long)
+
+    @Query("SELECT * FROM play_history ORDER BY playedAtMs DESC, id DESC LIMIT 1")
+    suspend fun getLatestEntry(): PlayHistoryEntity?
+
     @Transaction
     @Query("SELECT * FROM play_history ORDER BY playedAtMs DESC LIMIT :limit")
     fun observeRecentHistory(limit: Int = 200): Flow<List<PlayHistoryWithSong>>

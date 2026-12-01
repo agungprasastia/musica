@@ -117,6 +117,7 @@ class MusicaPlaybackService : MediaSessionService() {
     private var activeHistorySessionToken: Long = 0L
     private var activeHistorySong: Song? = null
     private var lastHistoryCheckpointMs: Long = 0L
+    private var pendingResumeHistoryContinuation: Boolean = false
 
     // Bounded per-track retry & consecutive bad-track auto-skip guards
     private var lastRetriedVideoId: String? = null
@@ -1267,6 +1268,7 @@ class MusicaPlaybackService : MediaSessionService() {
             activeHistorySessionToken = 0L
             activeHistorySong = null
             lastHistoryCheckpointMs = 0L
+            pendingResumeHistoryContinuation = resumeAtMs > 0L
             lastRetriedVideoId = null
             retryCountForCurrent = 0
         }
@@ -1924,7 +1926,9 @@ class MusicaPlaybackService : MediaSessionService() {
         activeHistorySessionToken = token
         activeHistorySong = song
         lastHistoryCheckpointMs = 0L
-        container.onTrackSessionStarted(token, song)
+        val resumeExisting = pendingResumeHistoryContinuation
+        pendingResumeHistoryContinuation = false
+        container.onTrackSessionStarted(token, song, resumeExisting = resumeExisting)
     }
 
     private fun checkpointActiveHistorySession() {

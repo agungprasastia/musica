@@ -85,11 +85,13 @@ import com.music.musica.ui.components.LocalHeldMenuHost
 import com.music.musica.ui.components.LocalLiquidGlassEnabled
 import com.music.musica.ui.components.LocalReduceAnimation
 import com.music.musica.ui.components.NavTabItem
+import com.music.musica.ui.components.TopFadeBlur
 import com.music.musica.ui.components.backdrop.LocalAppBackdrop
 import com.music.musica.ui.components.backdrop.LocalGlassPerformanceMode
 import com.music.musica.ui.components.backdrop.isRenderEffectGlassSupported
 import com.music.musica.ui.components.backdrop.recordAppBackdrop
 import com.music.musica.ui.components.backdrop.rememberAppBackdropLayer
+import com.music.musica.ui.components.backdrop.shouldActivateRootHazeSource
 import com.music.musica.ui.components.rememberFoldingTabBarScrollConnection
 import com.music.musica.ui.haptics.LocalMusicaHaptics
 import com.music.musica.ui.haptics.rememberMusicaHaptics
@@ -806,6 +808,13 @@ internal fun MusicaAppRoot(
                     }
 
                     val opticalBackdropActive = appHazeSourceActive && isRenderEffectGlassSupported()
+                    val rootHazeSourceActive = shouldActivateRootHazeSource(
+                        appHazeSourceActive = appHazeSourceActive,
+                        renderEffectSupported = isRenderEffectGlassSupported(),
+                        showWideRail = showWideRail,
+                        hasModalOverlay = hasModalOverlay,
+                        hasActiveSnackbar = snackbarHostState.currentSnackbarData != null,
+                    )
                     val backdropFloor = if (darkBottomChrome) Color.Black else MaterialTheme.colorScheme.background
                     Box(
                         modifier = Modifier
@@ -817,7 +826,7 @@ internal fun MusicaAppRoot(
                                 enabled = opticalBackdropActive,
                                 opaqueFloorColor = backdropFloor,
                             )
-                            .then(if (appHazeSourceActive) Modifier.hazeSource(state = hazeState) else Modifier),
+                            .then(if (rootHazeSourceActive) Modifier.hazeSource(state = hazeState) else Modifier),
                     ) {
                         if (predictiveBackProgress.value > 0.002f && previousDestination != null) {
                             Box(
@@ -900,6 +909,17 @@ internal fun MusicaAppRoot(
                                 DestinationSurface(destination)
                             }
                         }
+                    }
+
+                    val activeTabIndex = (activeDestination as? AppDestination.Tab)?.index
+                    if (activeTabIndex != null && activeTabIndex in 0..3 && currentRoute != AppRoute.YtLogin) {
+                        TopFadeBlur(
+                            hazeState = hazeState,
+                            frostedGlassEnabled = settings.frostedGlassEnabled && !nowPlayingOpen,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .then(hideBehindOverlay),
+                        )
                     }
 
                     if (currentRoute != AppRoute.YtLogin) {

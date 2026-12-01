@@ -154,4 +154,32 @@ class SettingsStoreTest {
         assertEquals(setOf(LyricsSourceId.LRCLIB), restored.enabledLyricsSources)
         assertEquals(LyricsSourceId.mergeOrder(backup.lyricsSourceOrder), restored.lyricsSourceOrder)
     }
+
+    @Test
+    fun ensureMemberSinceAtMost_persistsEarliestInstallAndNeverRegressesToNewerReinstallDate() = runTest {
+        val store = createStore()
+        assertEquals(0L, store.settings.first().memberSinceMs)
+
+        // First install in Nov 2026
+        val nov2026 = 1_795_600_000_000L
+        val dec2026 = 1_796_120_000_000L
+        val oct2026 = 1_792_000_000_000L
+
+        store.ensureMemberSinceAtMost(nov2026)
+        assertEquals(nov2026, store.settings.first().memberSinceMs)
+
+        // Reinstalling later in Dec 2026 must NOT overwrite the earlier Nov 2026 date
+        store.ensureMemberSinceAtMost(dec2026)
+        assertEquals(nov2026, store.settings.first().memberSinceMs)
+
+        // Restoring a backup with a newer/missing memberSinceMs preserves Nov 2026
+        store.restoreFrom(UserSettings(memberSinceMs = 0L))
+        assertEquals(nov2026, store.settings.first().memberSinceMs)
+        store.restoreFrom(UserSettings(memberSinceMs = dec2026))
+        assertEquals(nov2026, store.settings.first().memberSinceMs)
+
+        // Restoring an older backup from Oct 2026 moves memberSinceMs back to Oct 2026
+        store.restoreFrom(UserSettings(memberSinceMs = oct2026))
+        assertEquals(oct2026, store.settings.first().memberSinceMs)
+    }
 }

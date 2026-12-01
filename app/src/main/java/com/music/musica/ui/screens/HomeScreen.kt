@@ -60,7 +60,6 @@ import com.music.musica.ui.components.FeedSkeleton
 import com.music.musica.ui.components.MusicaBrandEmblem
 import com.music.musica.ui.components.PagedTrackCarousel
 import com.music.musica.ui.components.ShelfSection
-import com.music.musica.ui.components.TopFadeBlur
 import com.music.musica.ui.components.TopPicksCarousel
 import com.music.musica.ui.components.TopPicksSkeleton
 import com.music.musica.ui.components.glassContentColor
@@ -91,7 +90,7 @@ fun HomeScreen(
     isPlaying: Boolean = false,
     downloadedIds: Set<String>,
     isRefreshing: Boolean,
-    hazeState: HazeState,
+    @Suppress("UNUSED_PARAMETER") hazeState: HazeState,
     frostedGlassEnabled: Boolean,
     reduceAnimation: Boolean,
     bottomPadding: Dp,
@@ -339,12 +338,6 @@ fun HomeScreen(
                     }
                 }
             }
-
-            TopFadeBlur(
-                hazeState = hazeState,
-                frostedGlassEnabled = frostedGlassEnabled,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
         }
     }
 }

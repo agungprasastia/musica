@@ -480,6 +480,9 @@ internal fun GlassSelectionPill(
 
     val lensLayer = rememberGraphicsLayer()
     val clipPathObj = remember { Path() }
+    var clipPathW by remember { mutableStateOf(Float.NaN) }
+    var clipPathH by remember { mutableStateOf(Float.NaN) }
+    var clipPathDir by remember { mutableStateOf<androidx.compose.ui.unit.LayoutDirection?>(null) }
     var selfCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     val dispersionShader = remember {
@@ -563,7 +566,10 @@ internal fun GlassSelectionPill(
                         input = null,
                         width = size.width,
                         height = size.height,
-                        radii = floatArrayOf(r, r, r, r),
+                        tl = r,
+                        tr = r,
+                        br = r,
+                        bl = r,
                         refractionHeight = refrHeight,
                         refractionAmount = refrAmount,
                         depthEffect = 0.65f,
@@ -573,8 +579,13 @@ internal fun GlassSelectionPill(
                     null
                 }
 
-                clipPathObj.rewind()
-                clipPathObj.addOutline(shape.createOutline(size, layoutDirection, this))
+                if (clipPathW != size.width || clipPathH != size.height || clipPathDir != layoutDirection) {
+                    clipPathObj.rewind()
+                    clipPathObj.addOutline(shape.createOutline(size, layoutDirection, this))
+                    clipPathW = size.width
+                    clipPathH = size.height
+                    clipPathDir = layoutDirection
+                }
                 clipPath(clipPathObj) {
                     drawLayer(lensLayer)
                 }
@@ -586,7 +597,10 @@ internal fun GlassSelectionPill(
                         shader = highlightShader,
                         width = size.width,
                         height = size.height,
-                        radii = floatArrayOf(r, r, r, r),
+                        tl = r,
+                        tr = r,
+                        br = r,
+                        bl = r,
                         colorArgb = rimColor.toArgb(),
                     )
                     drawPath(

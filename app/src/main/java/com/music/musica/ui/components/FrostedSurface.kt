@@ -1,5 +1,7 @@
 package com.music.musica.ui.components
 
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.Shader as AndroidShader
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -51,6 +53,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,12 +74,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -86,8 +97,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.music.musica.R
+import com.music.musica.ui.components.backdrop.LocalAppBackdrop
 import com.music.musica.ui.components.backdrop.LocalGlassPerformanceMode
 import com.music.musica.ui.theme.MusicaAccentRed
 import com.music.musica.ui.theme.MusicaAccentRedLight
@@ -99,6 +112,7 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private val GESTURE_BAR_FLOOR = 15.dp
 private const val SCRIM_STOPS = 16
@@ -1003,17 +1017,19 @@ fun FloatingBarsTapGuard(
 private val TopFadeFootMask: Brush = Brush.verticalGradient(
     colorStops = Array(9) { idx ->
         val t = idx / 8f
-        val pos = 0.6f + 0.4f * t
+        val pos = 0.42f + 0.58f * t
         pos to Color.Black.copy(alpha = 1f - EaseInOut.transform(t))
     },
 )
 
 /**
  * Apple iOS 26 progressive scroll-edge status-bar blur:
- * - On API 31+ when Frosted Glass is enabled and Glass Performance Mode is off, applies a pure
- *   tint-free progressive vertical Haze blur (`22.dp` at `0.33f` scale) with an 8-stop `DstIn`
- *   foot fade so scrolling content frosts seamlessly beneath the status bar without any hard line.
- * - Falls back to a clean zero-blur vertical gradient scrim on API 26–30 or Performance Mode.
+ * - On API 31+ when Frosted Glass is enabled and Glass Performance Mode is off, samples the
+ *   already-recorded [LocalAppBackdrop] strip at `0.25x` with a single cached [AndroidRenderEffect]
+ *   blur (`18.dp`) + 9-stop `DstIn` foot fade (eliminating Haze's multi-pass tiled blur and
+ *   redundant full-screen offscreen capture on every scroll frame).
+ * - Falls back to Haze if rendered outside a [LocalAppBackdrop] host, or to a clean zero-blur
+ *   vertical gradient scrim on API 26–30 or Performance Mode.
  */
 @OptIn(ExperimentalHazeApi::class)
 @Composable
@@ -1025,11 +1041,68 @@ fun TopFadeBlur(
 ) {
     val bg = MaterialTheme.colorScheme.background
     val performanceMode = LocalGlassPerformanceMode.current
+    val backdrop = LocalAppBackdrop.current
     val useProgressiveBlur = frostedGlassEnabled &&
         !performanceMode &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    if (useProgressiveBlur) {
+    if (useProgressiveBlur && backdrop != null) {
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val density = LocalDensity.current
+        val stripLayer = rememberGraphicsLayer()
+        var selfCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        val blurEffect = remember(density) {
+            val blurPx = with(density) { (18.dp.toPx() * GLASS_INPUT_SCALE).coerceAtLeast(0.5f) }
+            AndroidRenderEffect.createBlurEffect(
+                blurPx,
+                blurPx,
+                AndroidShader.TileMode.CLAMP,
+            ).asComposeRenderEffect()
+        }
+        SideEffect {
+            if (stripLayer.renderEffect !== blurEffect) {
+                stripLayer.renderEffect = blurEffect
+            }
+        }
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(statusTop + extraHeight + 16.dp)
+                .onGloballyPositioned { selfCoords = it }
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawBehind {
+                    val bgCoords = backdrop.coordinates
+                    val myCoords = selfCoords
+                    if (
+                        backdrop.hasRecorded &&
+                        bgCoords != null &&
+                        bgCoords.isAttached &&
+                        myCoords != null &&
+                        myCoords.isAttached &&
+                        size.width >= 2f &&
+                        size.height >= 2f
+                    ) {
+                        val myRoot = myCoords.positionInRoot()
+                        val bgRoot = bgCoords.positionInRoot()
+                        val dx = myRoot.x - bgRoot.x
+                        val dy = myRoot.y - bgRoot.y
+                        val scaledW = (size.width * GLASS_INPUT_SCALE).roundToInt().coerceAtLeast(1)
+                        val scaledH = (size.height * GLASS_INPUT_SCALE).roundToInt().coerceAtLeast(1)
+                        stripLayer.record(size = IntSize(scaledW, scaledH)) {
+                            scale(scaleX = GLASS_INPUT_SCALE, scaleY = GLASS_INPUT_SCALE, pivot = Offset.Zero) {
+                                translate(left = -dx, top = -dy) {
+                                    drawLayer(backdrop.graphicsLayer)
+                                }
+                            }
+                        }
+                        scale(scaleX = 1f / GLASS_INPUT_SCALE, scaleY = 1f / GLASS_INPUT_SCALE, pivot = Offset.Zero) {
+                            drawLayer(stripLayer)
+                        }
+                        drawRect(brush = TopFadeFootMask, blendMode = BlendMode.DstIn)
+                    }
+                },
+        )
+    } else if (useProgressiveBlur) {
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         Box(
             modifier = modifier

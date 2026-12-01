@@ -2,6 +2,7 @@ package com.music.musica.ui.components
 
 import com.music.musica.ui.components.backdrop.GlassRenderTier
 import com.music.musica.ui.components.backdrop.resolveGlassRenderTier
+import com.music.musica.ui.components.backdrop.shouldActivateRootHazeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -118,6 +119,64 @@ class GlassSelectionPillTest {
         assertEquals(
             GlassRenderTier.SOLID,
             resolveGlassRenderTier(frostedEnabled = false, performanceMode = false, hasBackdrop = true, sdkInt = 35),
+        )
+    }
+
+    @Test
+    fun shouldActivateRootHazeSource_skipsRedundantCaptureOnApi31PhonesDuringNormalBrowsing() {
+        assertFalse(
+            shouldActivateRootHazeSource(
+                appHazeSourceActive = true,
+                renderEffectSupported = true,
+                showWideRail = false,
+                hasModalOverlay = false,
+                hasActiveSnackbar = false,
+            ),
+        )
+        assertTrue(
+            shouldActivateRootHazeSource(
+                appHazeSourceActive = true,
+                renderEffectSupported = true,
+                showWideRail = false,
+                hasModalOverlay = true,
+                hasActiveSnackbar = false,
+            ),
+        )
+        assertTrue(
+            shouldActivateRootHazeSource(
+                appHazeSourceActive = true,
+                renderEffectSupported = true,
+                showWideRail = false,
+                hasModalOverlay = false,
+                hasActiveSnackbar = true,
+            ),
+        )
+        assertTrue(
+            shouldActivateRootHazeSource(
+                appHazeSourceActive = true,
+                renderEffectSupported = true,
+                showWideRail = true,
+                hasModalOverlay = false,
+                hasActiveSnackbar = false,
+            ),
+        )
+        assertTrue(
+            shouldActivateRootHazeSource(
+                appHazeSourceActive = true,
+                renderEffectSupported = false,
+                showWideRail = false,
+                hasModalOverlay = false,
+                hasActiveSnackbar = false,
+            ),
+        )
+        assertFalse(
+            shouldActivateRootHazeSource(
+                appHazeSourceActive = false,
+                renderEffectSupported = false,
+                showWideRail = true,
+                hasModalOverlay = true,
+                hasActiveSnackbar = true,
+            ),
         )
     }
 }

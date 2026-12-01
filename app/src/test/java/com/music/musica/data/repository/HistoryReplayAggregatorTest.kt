@@ -4,6 +4,8 @@ import com.music.musica.core.model.AlbumRef
 import com.music.musica.core.model.ArtistRef
 import com.music.musica.core.model.Song
 import com.music.musica.ui.components.formatMemberSinceMmYy
+import com.music.musica.ui.components.resolveMemberSinceMs
+import com.music.musica.ui.screens.deduplicateHistorySection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -120,5 +122,52 @@ class HistoryReplayAggregatorTest {
         assertEquals("01/30", formatMemberSinceMmYy(jan2030))
         assertNull(formatMemberSinceMmYy(null))
         assertNull(formatMemberSinceMmYy(0L))
+    }
+
+    @Test
+    fun resolveMemberSinceMs_picksEarliestPositiveAcrossPersistedHistoryAndPackageInstall() {
+        val nov2026 = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 26, 12, 0, 0)
+        }.timeInMillis
+        val dec2026 = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 1, 18, 45, 0)
+        }.timeInMillis
+
+        // Reinstalled in Dec 2026, but persisted memberSinceMs from Nov 2026 must win
+        assertEquals(
+            nov2026,
+            resolveMemberSinceMs(
+                persistedMemberSinceMs = nov2026,
+                firstPlayedAtMs = dec2026,
+                packageFirstInstallMs = dec2026,
+            ),
+        )
+        assertEquals("11/26", formatMemberSinceMmYy(resolveMemberSinceMs(nov2026, dec2026, dec2026)))
+
+        // Fresh install with no plays yet falls back to packageFirstInstallMs
+        assertEquals(
+            dec2026,
+            resolveMemberSinceMs(
+                persistedMemberSinceMs = 0L,
+                firstPlayedAtMs = null,
+                packageFirstInstallMs = dec2026,
+            ),
+        )
+        assertNull(resolveMemberSinceMs(0L, null, 0L))
+    }
+
+    @Test
+    fun deduplicateHistorySection_keepsMostRecentPlayPerSongWithinDayBucket() {
+        val eventsDesc = listOf(
+            PlayEvent(song("go_easy", "Dua Lipa"), playedAtMs = 5_000L, listenedDurationMs = 120_000L),
+            PlayEvent(song("go_easy", "Dua Lipa"), playedAtMs = 4_000L, listenedDurationMs = 110_000L),
+            PlayEvent(song("go_easy", "Dua Lipa"), playedAtMs = 3_000L, listenedDurationMs = 95_000L),
+            PlayEvent(song("flower", "Justice"), playedAtMs = 2_000L, listenedDurationMs = 180_000L),
+            PlayEvent(song("flower", "Justice"), playedAtMs = 1_000L, listenedDurationMs = 160_000L),
+        )
+
+        val deduped = deduplicateHistorySection(eventsDesc)
+        assertEquals(listOf("go_easy", "flower"), deduped.map { it.song.videoId })
+        assertEquals(listOf(5_000L, 2_000L), deduped.map { it.playedAtMs })
     }
 }

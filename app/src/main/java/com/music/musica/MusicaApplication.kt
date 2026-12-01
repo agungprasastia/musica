@@ -2,6 +2,8 @@ package com.music.musica
 
 import android.app.Application
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -152,7 +154,14 @@ class AppContainer(context: Context) {
         isSignedIn = { authStore.isSignedIn },
     )
 
-    private val poTokenProvider: PoTokenWebViewProvider by lazy { PoTokenWebViewProvider(appContext) }
+    private val poTokenProviderLazy = lazy { PoTokenWebViewProvider(appContext) }
+    private val poTokenProvider: PoTokenWebViewProvider by poTokenProviderLazy
+
+    fun evictIdlePoTokenWebView() {
+        if (poTokenProviderLazy.isInitialized()) {
+            poTokenProvider.evictIfIdle()
+        }
+    }
 
     val innerTubeXSource: InnerTubeXSource by lazy {
         InnerTubeXSource(
@@ -284,12 +293,28 @@ class AppContainer(context: Context) {
             onUpdateDuration = { rowId, listenedMs ->
                 libraryRepository.updatePlaySessionDuration(rowId, listenedMs)
             },
+            onFindLatestSession = {
+                libraryRepository.getLatestPlaySession()
+            },
+            onRefreshSession = { rowId, playedAtMs, listenedMs ->
+                libraryRepository.refreshPlaySession(rowId, playedAtMs, listenedMs)
+            },
         )
     }
 
-    fun onTrackSessionStarted(sessionToken: Long, song: Song) {
+    fun onTrackSessionStarted(
+        sessionToken: Long,
+        song: Song,
+        resumeExisting: Boolean = false,
+    ) {
         historyScope.launch {
-            runCatching { playHistorySessionTracker.onSessionStarted(sessionToken, song) }
+            runCatching {
+                playHistorySessionTracker.onSessionStarted(
+                    sessionToken = sessionToken,
+                    song = song,
+                    resumeExisting = resumeExisting,
+                )
+            }
                 .onFailure { err -> Log.w(TAG, "Failed to record session start for ${song.videoId}: ${err.message}") }
         }
     }
@@ -316,11 +341,29 @@ class AppContainer(context: Context) {
         }
     }
 
+    fun readPackageFirstInstallTimeMs(): Long = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appContext.packageManager.getPackageInfo(
+                appContext.packageName,
+                PackageManager.PackageInfoFlags.of(0L),
+            ).firstInstallTime
+        } else {
+            @Suppress("DEPRECATION")
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).firstInstallTime
+        }
+    }.getOrDefault(0L)
+
     companion object {
         private const val TAG = "MusicaAppContainer"
     }
 
     init {
+        appScope.launch {
+            val installMs = readPackageFirstInstallTimeMs()
+            if (installMs > 0L) {
+                settingsStore.ensureMemberSinceAtMost(installMs)
+            }
+        }
         appScope.launch {
             innerTubeXSource.prewarmAsync()
         }
@@ -349,6 +392,13 @@ class MusicaApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_BACKGROUND && ::container.isInitialized) {
+            container.evictIdlePoTokenWebView()
+        }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =

@@ -136,7 +136,18 @@ jobs:
           fi
 
           (cd dist && sha256sum "musica-v${VERSION}.apk" > checksums.txt && sha256sum -c checksums.txt)
-          echo "Verified APK signature and SHA-256 checksum."
+          ABI_LIST=$(unzip -Z1 "$OUT_APK" 'lib/*' 2>/dev/null | cut -d/ -f2 | sort -u)
+          echo "Packaged native ABIs:"
+          echo "$ABI_LIST"
+          if echo "$ABI_LIST" | grep -Eq '^(x86|x86_64)$'; then
+            echo "::error::Release APK must not package desktop x86/x86_64 ABIs."
+            exit 1
+          fi
+          if ! echo "$ABI_LIST" | grep -qx 'arm64-v8a'; then
+            echo "::error::Release APK is missing arm64-v8a native libraries."
+            exit 1
+          fi
+          echo "Verified APK signature, ARM-only ABIs, and SHA-256 checksum."
 
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v7

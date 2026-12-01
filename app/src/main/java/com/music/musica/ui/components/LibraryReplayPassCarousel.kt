@@ -78,6 +78,7 @@ import coil3.request.allowHardware
 import coil3.toBitmap
 import com.music.musica.R
 import com.music.musica.core.model.upsizeArtworkUrl
+import com.music.musica.core.settings.earliestPositiveTimestamp
 import com.music.musica.data.repository.ReplayPassSection
 import com.music.musica.data.repository.ReplaySummary
 import kotlinx.coroutines.Dispatchers
@@ -849,6 +850,16 @@ internal fun formatCompactListeningDuration(ms: Long): String {
         stringResource(R.string.replay_pass_duration_hr_min, totalMinutes / 60, totalMinutes % 60)
     }
 }
+
+internal fun resolveMemberSinceMs(
+    persistedMemberSinceMs: Long,
+    firstPlayedAtMs: Long?,
+    packageFirstInstallMs: Long,
+): Long? = earliestPositiveTimestamp(
+    persistedMemberSinceMs,
+    firstPlayedAtMs,
+    packageFirstInstallMs,
+).takeIf { it > 0L }
 
 internal fun formatMemberSinceMmYy(timestampMs: Long?): String? {
     val ts = timestampMs?.takeIf { it > 0L } ?: return null
