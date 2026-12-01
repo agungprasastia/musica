@@ -34,6 +34,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.music.musica.core.model.AppLanguage
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.ThemeMode
+import com.music.musica.playback.PlayerDeepLink
 import com.music.musica.ui.MainViewModel
 import com.music.musica.ui.MusicaAppRoot
 import com.music.musica.ui.motion.applySmoothRefreshRate
@@ -52,6 +53,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PlayerDeepLink.consume(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
@@ -90,6 +92,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        PlayerDeepLink.consume(intent)
     }
 
     private fun requestNotificationsIfNeeded() {

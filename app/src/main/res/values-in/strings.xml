@@ -264,6 +264,10 @@
     <string name="downloads_status_failed_interrupted">Gagal — Unduhan terputus</string>
     <string name="downloads_status_failed_detail">Gagal — %1$s</string>
     <string name="downloads_notification_channel">Unduhan Offline</string>
+    <string name="playback_notification_channel">Sedang Diputar</string>
+    <string name="notification_action_favorite">Favorit</string>
+    <string name="notification_action_shuffle_on">Acak aktif</string>
+    <string name="notification_action_shuffle_off">Acak nonaktif</string>
     <string name="downloads_notification_progress">Mengunduh %1$d dari %2$d — %3$d%%</string>
     <string name="downloads_notification_waiting_wifi">Dijeda — menunggu Wi-Fi</string>
 
