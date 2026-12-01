@@ -9,8 +9,8 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeLeft
 import com.music.musica.core.model.ThemeMode
 import com.music.musica.core.model.TopPick
 import com.music.musica.core.model.TopPickKind
@@ -91,11 +91,13 @@ class TopPicksCarouselUiTest {
         composeRule.onNodeWithTag("top_pick_card_LATEST_RELEASE").performTouchInput { longClick() }
         assertEquals(TopPickKind.LATEST_RELEASE, longClickedKind)
 
-        // Swipe to Card 2: Artist & Similar long press supported
-        composeRule.onNodeWithTag("top_pick_card_LATEST_RELEASE").performTouchInput { swipeLeft() }
+        // Scroll Card 2 fully into view (avoids emulator fling-velocity flake): Artist & Similar long press supported
+        composeRule.onNodeWithTag("top_pick_card_ARTIST_AND_SIMILAR")
+            .performScrollTo()
+            .assertIsDisplayed()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("top_pick_card_ARTIST_AND_SIMILAR").assertIsDisplayed()
         composeRule.onNodeWithTag("top_pick_card_ARTIST_AND_SIMILAR").performTouchInput { longClick() }
+        composeRule.waitForIdle()
         assertEquals(TopPickKind.ARTIST_AND_SIMILAR, longClickedKind)
     }
 
