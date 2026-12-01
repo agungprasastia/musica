@@ -8,10 +8,13 @@ import com.music.musica.core.database.PlaylistSongCrossRef
 import com.music.musica.core.database.SavedCollectionEntity
 import com.music.musica.core.database.SongEntity
 import com.music.musica.core.database.SubscribedArtistEntity
+import com.music.musica.core.model.AppLanguage
 import com.music.musica.core.model.ArtistRef
 import com.music.musica.core.network.HttpClients
 import com.music.musica.core.settings.SettingsStore
 import com.music.musica.core.settings.UserSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
@@ -93,10 +96,111 @@ sealed interface ParsedBackup {
     data class SettingsOnlyV1(val settings: UserSettings) : ParsedBackup
 }
 
+enum class BackupImportMode {
+    /** Keeps existing local playlists/songs not in the backup and deduplicates history. */
+    MERGE,
+    /** Clears existing backed-up tables before writing the backup snapshot cleanly. */
+    REPLACE,
+}
+
+enum class BackupImportErrorKind {
+    UNSUPPORTED_VERSION,
+    INVALID_FORMAT,
+    DATABASE_ERROR,
+    SETTINGS_ERROR,
+    IO_ERROR,
+}
+
+sealed interface BackupImportResult {
+    data class Success(
+        val schemaVersion: Int,
+        val mode: BackupImportMode,
+        val songsImported: Int,
+        val playlistsImported: Int,
+        val historyImported: Int,
+        val artistsImported: Int,
+        val collectionsImported: Int,
+        val restoredLanguage: AppLanguage,
+    ) : BackupImportResult
+
+    data class Failure(
+        val kind: BackupImportErrorKind,
+        val detail: String,
+        val foundVersion: Int? = null,
+        val maxSupportedVersion: Int = MusicaBackupV2.SCHEMA_VERSION,
+    ) : BackupImportResult
+}
+
+class UnsupportedBackupVersionException(
+    val foundVersion: Int,
+    val maxSupportedVersion: Int,
+) : IllegalArgumentException(
+    "Unsupported backup schemaVersion $foundVersion (max supported: $maxSupportedVersion)",
+)
+
+internal class BackupSettingsRestoreException(cause: Throwable) :
+    RuntimeException("Failed to restore settings: ${cause.message}", cause)
+
+internal interface BackupDatabaseGateway {
+    suspend fun <T> runInTransaction(block: suspend () -> T): T
+    suspend fun clearAllForReplace()
+    suspend fun upsertSong(entity: SongEntity)
+    suspend fun upsertPlaylist(entity: PlaylistEntity)
+    suspend fun clearSongsInPlaylist(playlistId: String)
+    suspend fun addSongToPlaylist(ref: PlaylistSongCrossRef)
+    suspend fun getAllHistoryRaw(): List<PlayHistoryEntity>
+    suspend fun insertHistory(entry: PlayHistoryEntity)
+    suspend fun upsertSubscribedArtist(entity: SubscribedArtistEntity)
+    suspend fun upsertSavedCollection(entity: SavedCollectionEntity)
+}
+
+internal interface BackupSettingsGateway {
+    suspend fun readCurrent(): UserSettings
+    suspend fun restoreFrom(restored: UserSettings)
+}
+
+private class RoomBackupDatabaseGateway(
+    private val db: MusicaDatabase,
+) : BackupDatabaseGateway {
+    override suspend fun <T> runInTransaction(block: suspend () -> T): T =
+        db.withTransaction { block() }
+
+    override suspend fun clearAllForReplace() {
+        db.playlistDao().clearAllCrossRefs()
+        db.playlistDao().clearAllPlaylists()
+        db.historyDao().clearAll()
+        db.subscribedArtistDao().clearAll()
+        db.savedCollectionDao().clearAll()
+        db.songDao().deleteNonDownloaded()
+        db.songDao().clearAllPreferenceFlags()
+    }
+
+    override suspend fun upsertSong(entity: SongEntity) = db.songDao().upsert(entity)
+    override suspend fun upsertPlaylist(entity: PlaylistEntity) = db.playlistDao().upsertPlaylist(entity)
+    override suspend fun clearSongsInPlaylist(playlistId: String) = db.playlistDao().clearSongsInPlaylist(playlistId)
+    override suspend fun addSongToPlaylist(ref: PlaylistSongCrossRef) = db.playlistDao().addSongToPlaylist(ref)
+    override suspend fun getAllHistoryRaw(): List<PlayHistoryEntity> = db.historyDao().getAllHistoryRaw()
+    override suspend fun insertHistory(entry: PlayHistoryEntity) {
+        db.historyDao().insert(entry)
+    }
+    override suspend fun upsertSubscribedArtist(entity: SubscribedArtistEntity) = db.subscribedArtistDao().upsert(entity)
+    override suspend fun upsertSavedCollection(entity: SavedCollectionEntity) = db.savedCollectionDao().upsert(entity)
+}
+
+private class DataStoreBackupSettingsGateway(
+    private val settingsStore: SettingsStore,
+) : BackupSettingsGateway {
+    override suspend fun readCurrent(): UserSettings = settingsStore.settings.first()
+    override suspend fun restoreFrom(restored: UserSettings) = settingsStore.restoreFrom(restored)
+}
+
 /**
  * Versioned local JSON backup serializer supporting full Musica v2 backups
  * (settings, liked/disliked songs, playlists with pins & order, listening history,
  * subscribed artists, saved collections) as well as backward-compatible v1 settings imports.
+ *
+ * Offline downloaded audio files, search history, cached lyrics, and active playback queue
+ * are excluded from JSON backups.
  */
 object FullBackupSerializer {
 
@@ -148,7 +252,14 @@ object FullBackupSerializer {
             ?: throw IllegalArgumentException("Backup JSON must be an object")
 
         val version = (obj["schemaVersion"] as? JsonPrimitive)?.intOrNull
-        return if ((version != null && version >= MusicaBackupV2.SCHEMA_VERSION) || obj.containsKey("settings")) {
+        if (version != null && version > MusicaBackupV2.SCHEMA_VERSION) {
+            throw UnsupportedBackupVersionException(version, MusicaBackupV2.SCHEMA_VERSION)
+        }
+        if (version != null && version < 1) {
+            throw IllegalArgumentException("Invalid backup schemaVersion: $version")
+        }
+
+        return if (version == MusicaBackupV2.SCHEMA_VERSION || obj.containsKey("settings")) {
             val v2 = HttpClients.json.decodeFromString<MusicaBackupV2>(cleaned)
             ParsedBackup.FullV2(v2)
         } else {
@@ -249,102 +360,208 @@ object FullBackupSerializer {
         db: MusicaDatabase,
         settingsStore: SettingsStore,
         rawJson: String,
-    ): Boolean = runCatching {
-        when (val parsed = parse(rawJson)) {
+        mode: BackupImportMode = BackupImportMode.MERGE,
+    ): BackupImportResult = importWithGateways(
+        db = RoomBackupDatabaseGateway(db),
+        settings = DataStoreBackupSettingsGateway(settingsStore),
+        rawJson = rawJson,
+        mode = mode,
+    )
+
+    internal suspend fun importWithGateways(
+        db: BackupDatabaseGateway,
+        settings: BackupSettingsGateway,
+        rawJson: String,
+        mode: BackupImportMode = BackupImportMode.MERGE,
+    ): BackupImportResult {
+        val parsed = try {
+            parse(rawJson)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (u: UnsupportedBackupVersionException) {
+            return BackupImportResult.Failure(
+                kind = BackupImportErrorKind.UNSUPPORTED_VERSION,
+                detail = u.message ?: "Unsupported backup version ${u.foundVersion}",
+                foundVersion = u.foundVersion,
+                maxSupportedVersion = u.maxSupportedVersion,
+            )
+        } catch (e: Throwable) {
+            return BackupImportResult.Failure(
+                kind = BackupImportErrorKind.INVALID_FORMAT,
+                detail = e.message ?: "Invalid backup JSON",
+            )
+        }
+
+        return when (parsed) {
             is ParsedBackup.SettingsOnlyV1 -> {
-                settingsStore.restoreFrom(parsed.settings)
+                try {
+                    settings.restoreFrom(parsed.settings)
+                    BackupImportResult.Success(
+                        schemaVersion = 1,
+                        mode = mode,
+                        songsImported = 0,
+                        playlistsImported = 0,
+                        historyImported = 0,
+                        artistsImported = 0,
+                        collectionsImported = 0,
+                        restoredLanguage = parsed.settings.appLanguage,
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Throwable) {
+                    BackupImportResult.Failure(
+                        kind = BackupImportErrorKind.SETTINGS_ERROR,
+                        detail = e.message ?: "Failed to restore settings",
+                    )
+                }
             }
 
-            is ParsedBackup.FullV2 -> {
-                val data = parsed.data
-                db.withTransaction {
-                    data.songs.forEach { s ->
-                        db.songDao().upsert(
-                            SongEntity(
-                                videoId = s.videoId,
-                                title = s.title,
-                                artistsJson = HttpClients.json.encodeToString(s.artists),
-                                albumName = s.albumName,
-                                albumBrowseId = s.albumBrowseId,
-                                durationMs = s.durationMs,
-                                thumbnailUrl = s.thumbnailUrl,
-                                isExplicit = s.isExplicit,
-                                isLiked = s.isLiked,
-                                likedAtMs = s.likedAtMs,
-                                isDisliked = s.isDisliked,
-                            ),
-                        )
-                    }
+            is ParsedBackup.FullV2 -> importV2Atomically(db, settings, parsed.data, mode)
+        }
+    }
 
-                    data.playlists.forEach { pl ->
-                        db.playlistDao().upsertPlaylist(
-                            PlaylistEntity(
+    private suspend fun importV2Atomically(
+        db: BackupDatabaseGateway,
+        settings: BackupSettingsGateway,
+        data: MusicaBackupV2,
+        mode: BackupImportMode,
+    ): BackupImportResult {
+        val previousSettings = runCatching { settings.readCurrent() }.getOrNull()
+        var settingsApplied = false
+
+        return try {
+            var historyImported = 0
+            db.runInTransaction {
+                if (mode == BackupImportMode.REPLACE) {
+                    db.clearAllForReplace()
+                }
+
+                data.songs.forEach { s ->
+                    db.upsertSong(
+                        SongEntity(
+                            videoId = s.videoId,
+                            title = s.title,
+                            artistsJson = HttpClients.json.encodeToString(s.artists),
+                            albumName = s.albumName,
+                            albumBrowseId = s.albumBrowseId,
+                            durationMs = s.durationMs,
+                            thumbnailUrl = s.thumbnailUrl,
+                            isExplicit = s.isExplicit,
+                            isLiked = s.isLiked,
+                            likedAtMs = s.likedAtMs,
+                            isDisliked = s.isDisliked,
+                        ),
+                    )
+                }
+
+                data.playlists.forEach { pl ->
+                    db.upsertPlaylist(
+                        PlaylistEntity(
+                            playlistId = pl.playlistId,
+                            title = pl.title,
+                            description = pl.description,
+                            thumbnailUrl = pl.thumbnailUrl,
+                            isRemoteYtm = pl.isRemoteYtm,
+                            updatedAtMs = pl.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                            isPinned = pl.isPinned,
+                            pinnedAtMs = pl.pinnedAtMs,
+                        ),
+                    )
+                    db.clearSongsInPlaylist(pl.playlistId)
+                    pl.trackVideoIds.forEachIndexed { idx, videoId ->
+                        db.addSongToPlaylist(
+                            PlaylistSongCrossRef(
                                 playlistId = pl.playlistId,
-                                title = pl.title,
-                                description = pl.description,
-                                thumbnailUrl = pl.thumbnailUrl,
-                                isRemoteYtm = pl.isRemoteYtm,
-                                updatedAtMs = pl.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                                isPinned = pl.isPinned,
-                                pinnedAtMs = pl.pinnedAtMs,
-                            ),
-                        )
-                        db.playlistDao().clearSongsInPlaylist(pl.playlistId)
-                        pl.trackVideoIds.forEachIndexed { idx, videoId ->
-                            db.playlistDao().addSongToPlaylist(
-                                PlaylistSongCrossRef(
-                                    playlistId = pl.playlistId,
-                                    videoId = videoId,
-                                    position = idx,
-                                    setVideoId = pl.trackSetVideoIds[videoId],
-                                ),
-                            )
-                        }
-                    }
-
-                    val existingKeys = db.historyDao().getAllHistoryRaw()
-                        .map { "${it.videoId}|${it.playedAtMs}" }
-                        .toHashSet()
-                    data.playHistory.forEach { h ->
-                        val key = "${h.videoId}|${h.playedAtMs}"
-                        if (existingKeys.add(key)) {
-                            db.historyDao().insert(
-                                PlayHistoryEntity(
-                                    videoId = h.videoId,
-                                    playedAtMs = h.playedAtMs,
-                                    listenedDurationMs = h.listenedDurationMs,
-                                ),
-                            )
-                        }
-                    }
-
-                    data.subscribedArtists.forEach { a ->
-                        db.subscribedArtistDao().upsert(
-                            SubscribedArtistEntity(
-                                browseId = a.browseId,
-                                name = a.name,
-                                thumbnailUrl = a.thumbnailUrl,
-                                subscribedAtMs = a.subscribedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                            ),
-                        )
-                    }
-
-                    data.savedCollections.forEach { c ->
-                        db.savedCollectionDao().upsert(
-                            SavedCollectionEntity(
-                                browseId = c.browseId,
-                                type = c.type,
-                                title = c.title,
-                                subtitle = c.subtitle,
-                                thumbnailUrl = c.thumbnailUrl,
-                                savedAtMs = c.savedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                                videoId = videoId,
+                                position = idx,
+                                setVideoId = pl.trackSetVideoIds[videoId],
                             ),
                         )
                     }
                 }
-                settingsStore.restoreFrom(data.settings)
+
+                val existingKeys = db.getAllHistoryRaw()
+                    .map { "${it.videoId}|${it.playedAtMs}" }
+                    .toHashSet()
+                data.playHistory.forEach { h ->
+                    val key = "${h.videoId}|${h.playedAtMs}"
+                    if (existingKeys.add(key)) {
+                        db.insertHistory(
+                            PlayHistoryEntity(
+                                videoId = h.videoId,
+                                playedAtMs = h.playedAtMs,
+                                listenedDurationMs = h.listenedDurationMs,
+                            ),
+                        )
+                        historyImported++
+                    }
+                }
+
+                data.subscribedArtists.forEach { a ->
+                    db.upsertSubscribedArtist(
+                        SubscribedArtistEntity(
+                            browseId = a.browseId,
+                            name = a.name,
+                            thumbnailUrl = a.thumbnailUrl,
+                            subscribedAtMs = a.subscribedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                        ),
+                    )
+                }
+
+                data.savedCollections.forEach { c ->
+                    db.upsertSavedCollection(
+                        SavedCollectionEntity(
+                            browseId = c.browseId,
+                            type = c.type,
+                            title = c.title,
+                            subtitle = c.subtitle,
+                            thumbnailUrl = c.thumbnailUrl,
+                            savedAtMs = c.savedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                        ),
+                    )
+                }
+
+                // Restore settings INSIDE the Room transaction so a settings failure rolls back
+                // all SQLite changes automatically (preventing DB-yes / settings-no partial restores).
+                try {
+                    settings.restoreFrom(data.settings)
+                    settingsApplied = true
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (se: Throwable) {
+                    throw BackupSettingsRestoreException(se)
+                }
             }
+
+            BackupImportResult.Success(
+                schemaVersion = data.schemaVersion,
+                mode = mode,
+                songsImported = data.songs.size,
+                playlistsImported = data.playlists.size,
+                historyImported = historyImported,
+                artistsImported = data.subscribedArtists.size,
+                collectionsImported = data.savedCollections.size,
+                restoredLanguage = data.settings.appLanguage,
+            )
+        } catch (ce: CancellationException) {
+            if (settingsApplied && previousSettings != null) {
+                runCatching { settings.restoreFrom(previousSettings) }
+            }
+            throw ce
+        } catch (se: BackupSettingsRestoreException) {
+            BackupImportResult.Failure(
+                kind = BackupImportErrorKind.SETTINGS_ERROR,
+                detail = se.cause?.message ?: se.message ?: "Failed to restore settings",
+            )
+        } catch (e: Throwable) {
+            // If DB transaction commit failed after settings were written, roll back settings too.
+            if (settingsApplied && previousSettings != null) {
+                runCatching { settings.restoreFrom(previousSettings) }
+            }
+            BackupImportResult.Failure(
+                kind = BackupImportErrorKind.DATABASE_ERROR,
+                detail = e.message ?: "Database import error",
+            )
         }
-        true
-    }.getOrDefault(false)
+    }
 }

@@ -77,6 +77,12 @@ interface SongDao {
 
     @Upsert
     suspend fun upsert(song: SongEntity)
+
+    @Query("DELETE FROM songs WHERE videoId NOT IN (SELECT videoId FROM downloads)")
+    suspend fun deleteNonDownloaded()
+
+    @Query("UPDATE songs SET isLiked = 0, likedAtMs = 0, isDisliked = 0")
+    suspend fun clearAllPreferenceFlags()
 }
 
 @Dao
@@ -137,6 +143,12 @@ interface PlaylistDao {
 
     @Query("SELECT * FROM playlist_songs ORDER BY playlistId ASC, position ASC")
     suspend fun getAllCrossRefs(): List<PlaylistSongCrossRef>
+
+    @Query("DELETE FROM playlist_songs")
+    suspend fun clearAllCrossRefs()
+
+    @Query("DELETE FROM playlists")
+    suspend fun clearAllPlaylists()
 }
 
 @Dao
@@ -236,6 +248,9 @@ interface SubscribedArtistDao {
 
     @Query("SELECT * FROM subscribed_artists ORDER BY subscribedAtMs DESC")
     suspend fun getAll(): List<SubscribedArtistEntity>
+
+    @Query("DELETE FROM subscribed_artists")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -257,4 +272,7 @@ interface SavedCollectionDao {
 
     @Query("SELECT * FROM saved_collections ORDER BY savedAtMs DESC")
     suspend fun getAll(): List<SavedCollectionEntity>
+
+    @Query("DELETE FROM saved_collections")
+    suspend fun clearAll()
 }

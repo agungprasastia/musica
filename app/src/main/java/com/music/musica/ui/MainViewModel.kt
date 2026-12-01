@@ -36,6 +36,8 @@ import com.music.musica.core.network.HttpClients
 import com.music.musica.core.network.NetworkType
 import com.music.musica.core.network.toFriendlyMessage
 import com.music.musica.core.settings.UserSettings
+import com.music.musica.data.backup.BackupImportMode
+import com.music.musica.data.backup.BackupImportResult
 import com.music.musica.data.backup.FullBackupSerializer
 import com.music.musica.data.lyrics.LyricLine
 import com.music.musica.data.lyrics.LyricsDisplayMode
@@ -1605,15 +1607,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun exportFullBackupJson(): String =
         FullBackupSerializer.exportFromDatabase(container.database, settings.value)
 
-    suspend fun importBackupJson(raw: String): Boolean =
-        FullBackupSerializer.importIntoDatabase(container.database, container.settingsStore, raw)
-
-    suspend fun importBackupReturningLanguage(raw: String): Pair<Boolean, AppLanguage?> {
-        val ok = FullBackupSerializer.importIntoDatabase(container.database, container.settingsStore, raw)
-        if (!ok) return false to null
-        val restoredLang = runCatching { container.settingsStore.settings.first().appLanguage }.getOrNull()
-        return true to restoredLang
-    }
+    suspend fun importBackupJson(
+        raw: String,
+        mode: BackupImportMode = BackupImportMode.MERGE,
+    ): BackupImportResult =
+        FullBackupSerializer.importIntoDatabase(container.database, container.settingsStore, raw, mode)
     fun setCrossfadeSeconds(seconds: Int) = viewModelScope.launch { container.settingsStore.setCrossfadeSeconds(seconds) }
     fun setSkipSilence(enabled: Boolean) = viewModelScope.launch {
         container.settingsStore.setSkipSilence(enabled)

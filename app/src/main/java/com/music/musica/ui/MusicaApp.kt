@@ -79,6 +79,13 @@ import com.music.musica.core.model.UiState
 import com.music.musica.core.model.formatDuration
 import com.music.musica.core.network.NetworkType
 import com.music.musica.core.settings.UserSettings
+import com.music.musica.data.backup.BackupImportErrorKind
+import com.music.musica.data.backup.BackupImportMode
+import com.music.musica.data.backup.BackupImportResult
+import com.music.musica.data.backup.FullBackupSerializer
+import com.music.musica.data.backup.MusicaBackupV2
+import com.music.musica.data.backup.ParsedBackup
+import com.music.musica.data.backup.UnsupportedBackupVersionException
 import com.music.musica.data.lyrics.LyricsProviderStatus
 import com.music.musica.playback.AudioOutputRouter
 import com.music.musica.playback.AudioOutputSnapshot
@@ -272,6 +279,7 @@ internal fun MusicaAppRoot(
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var detailSortMenu by remember { mutableStateOf<DetailSortMenuRequest?>(null) }
     var lyricsShareRequest by remember { mutableStateOf<LyricsShareRequest?>(null) }
+    var pendingBackupImport by remember { mutableStateOf<Pair<String, MusicaBackupV2>?>(null) }
 
     val btPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -327,25 +335,76 @@ internal fun MusicaAppRoot(
         }
     }
 
+    val executeBackupImport: (String, BackupImportMode) -> Unit = remember(vm, appContext, onApplyLanguage, showSnackbar) {
+        { rawText, mode ->
+            vm.viewModelScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    vm.importBackupJson(rawText, mode)
+                }
+                when (result) {
+                    is BackupImportResult.Success -> {
+                        onApplyLanguage(result.restoredLanguage)
+                        val msg = if (result.schemaVersion >= 2) {
+                            appContext.getString(
+                                R.string.backup_import_success_detail,
+                                result.songsImported,
+                                result.playlistsImported,
+                                result.historyImported,
+                            )
+                        } else {
+                            appContext.getString(R.string.settings_backup_restored)
+                        }
+                        showSnackbar(msg, null, null)
+                    }
+                    is BackupImportResult.Failure -> {
+                        val msg = when (result.kind) {
+                            BackupImportErrorKind.UNSUPPORTED_VERSION -> appContext.getString(
+                                R.string.backup_import_unsupported_version,
+                                result.foundVersion ?: 0,
+                                result.maxSupportedVersion,
+                            )
+                            else -> appContext.getString(R.string.backup_import_failed_detail, result.detail)
+                        }
+                        showSnackbar(msg, null, null)
+                    }
+                }
+            }
+        }
+    }
+
     val importBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         vm.viewModelScope.launch {
-            val (ok, restoredLanguage) = withContext(Dispatchers.IO) {
+            val readAndParsed = withContext(Dispatchers.IO) {
                 runCatching {
                     val text = appContext.contentResolver.openInputStream(uri)
                         ?.bufferedReader()
                         ?.use { it.readText() }
-                        ?: return@runCatching (false to null)
-                    vm.importBackupReturningLanguage(text)
-                }.getOrDefault(false to null)
+                        ?: throw IllegalStateException("Could not read selected file")
+                    text to FullBackupSerializer.parse(text)
+                }
             }
-            if (ok && restoredLanguage != null) {
-                onApplyLanguage(restoredLanguage)
+            readAndParsed.onSuccess { (rawText, parsed) ->
+                when (parsed) {
+                    is ParsedBackup.FullV2 -> pendingBackupImport = rawText to parsed.data
+                    is ParsedBackup.SettingsOnlyV1 -> executeBackupImport(rawText, BackupImportMode.MERGE)
+                }
+            }.onFailure { err ->
+                val msg = when (err) {
+                    is UnsupportedBackupVersionException -> appContext.getString(
+                        R.string.backup_import_unsupported_version,
+                        err.foundVersion,
+                        err.maxSupportedVersion,
+                    )
+                    else -> appContext.getString(
+                        R.string.backup_import_failed_detail,
+                        err.message ?: appContext.getString(R.string.settings_backup_failed),
+                    )
+                }
+                showSnackbar(msg, null, null)
             }
-            val msgRes = if (ok) R.string.settings_backup_restored else R.string.settings_backup_failed
-            showSnackbar(appContext.getString(msgRes), null, null)
         }
     }
 
@@ -522,6 +581,7 @@ internal fun MusicaAppRoot(
         showClearHistoryConfirm ||
         detailSortMenu != null ||
         lyricsShareRequest != null ||
+        pendingBackupImport != null ||
         (showUpdateDialog && availableUpdate != null)
 
     val hasMiniPlayer = playerState.currentSong != null
@@ -1372,6 +1432,48 @@ internal fun MusicaAppRoot(
                     text = stringResource(R.string.history_clear_confirm),
                     style = MaterialTheme.typography.bodyMedium,
                     color = glassContentColor().copy(alpha = 0.80f),
+                )
+            }
+        }
+
+        pendingBackupImport?.let { (rawText, preview) ->
+            LiquidGlassDialog(
+                hazeState = activeOverlayHazeState,
+                onDismiss = { pendingBackupImport = null },
+                title = stringResource(R.string.backup_import_dialog_title),
+                actions = {
+                    GlassDialogButton(
+                        text = stringResource(R.string.action_cancel),
+                        onClick = { pendingBackupImport = null },
+                    )
+                    GlassDialogButton(
+                        text = stringResource(R.string.backup_import_mode_replace),
+                        destructive = true,
+                        onClick = {
+                            pendingBackupImport = null
+                            executeBackupImport(rawText, BackupImportMode.REPLACE)
+                        },
+                    )
+                    GlassDialogButton(
+                        text = stringResource(R.string.backup_import_mode_merge),
+                        primary = true,
+                        onClick = {
+                            pendingBackupImport = null
+                            executeBackupImport(rawText, BackupImportMode.MERGE)
+                        },
+                    )
+                },
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.backup_import_dialog_summary,
+                        preview.schemaVersion,
+                        preview.songs.size,
+                        preview.playlists.size,
+                        preview.playHistory.size,
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = glassContentColor().copy(alpha = 0.86f),
                 )
             }
         }

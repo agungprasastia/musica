@@ -383,6 +383,14 @@
     <string name="stream_error_network">Gangguan jaringan saat memuat audio. Periksa koneksimu.</string>
     <string name="auth_session_unreadable">Sesi akun tidak dapat dibaca. Silakan masuk kembali.</string>
     <string name="auth_session_save_failed">Gagal menyimpan sesi secara aman. Silakan coba masuk lagi.</string>
+    <string name="settings_backup_scope_note">Cadangan JSON teks biasa mencakup pengaturan, lagu disukai, playlist, riwayat putar, koleksi tersimpan, dan artis diikuti. Unduhan offline, riwayat pencarian, cache lirik, dan antrean putar tidak ikut dicadangkan.</string>
+    <string name="backup_import_dialog_title">Pilih Mode Impor</string>
+    <string name="backup_import_dialog_summary">Cadangan v%1$d berisi %2$d lagu, %3$d playlist, dan %4$d riwayat putar. Gabungkan tetap menyimpan data lokal; Ganti menghapus data koleksi lokal sebelum memulihkan.</string>
+    <string name="backup_import_mode_merge">Gabungkan</string>
+    <string name="backup_import_mode_replace">Ganti</string>
+    <string name="backup_import_success_detail">Berhasil memulihkan %1$d lagu, %2$d playlist, dan %3$d riwayat putar.</string>
+    <string name="backup_import_unsupported_version">Format cadangan v%1$d lebih baru dari batas aplikasi (maks v%2$d). Perbarui Musica terlebih dahulu.</string>
+    <string name="backup_import_failed_detail">Impor gagal: %1$s</string>
 
     <!-- Extended Player & UI Strings -->
     <string name="player_autoplay_off_hint">Putar otomatis dimatikan</string>

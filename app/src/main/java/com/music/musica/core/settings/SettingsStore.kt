@@ -389,6 +389,7 @@ class SettingsStore internal constructor(
 
     suspend fun restoreFrom(restored: UserSettings) {
         dataStore.edit { prefs ->
+            prefs[Keys.ONBOARDING_COMPLETED] = restored.onboardingCompleted
             prefs[Keys.THEME_MODE] = restored.themeMode.name
             prefs[Keys.PLAYER_THEME] = restored.playerTheme.name
             prefs[Keys.FULL_BLEED_COVER] = restored.fullBleedCoverArt
