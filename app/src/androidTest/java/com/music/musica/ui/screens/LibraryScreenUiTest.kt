@@ -4,14 +4,14 @@ import android.content.Context
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.music.musica.R
 import com.music.musica.core.model.HomeShelf
 import com.music.musica.core.model.ShelfItem
@@ -22,7 +22,9 @@ import dev.chrisbanes.haze.HazeState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
 
+@RunWith(AndroidJUnit4::class)
 class LibraryScreenUiTest {
 
     @get:Rule
@@ -74,7 +76,7 @@ class LibraryScreenUiTest {
                     hazeState = HazeState(),
                     frostedGlassEnabled = false,
                     reduceAnimation = true,
-                    bottomPadding = 0.dp,
+                    bottomPadding = 96.dp,
                     onRefresh = {},
                     onPlayLiked = {},
                     onOpenPlaylist = {},
@@ -94,16 +96,18 @@ class LibraryScreenUiTest {
         val savedHeader = context.getString(R.string.library_saved_collections)
         val artistsHeader = context.getString(R.string.library_subscribed_artists)
 
-        composeRule.onAllNodes(hasScrollAction())[0].performScrollToNode(hasText(savedHeader))
+        composeRule.onAllNodes(hasScrollAction())[0].performScrollToKey("saved_collections_shelf")
         composeRule.onNodeWithText(savedHeader).assertIsDisplayed()
         composeRule.onAllNodesWithText("Hyperdrama").assertCountEquals(1)
-        composeRule.onNodeWithText("Hyperdrama").performClick()
+        composeRule.onNodeWithText("Hyperdrama").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         assertEquals("MPREb_saved_1", clickedItemId)
 
-        composeRule.onAllNodes(hasScrollAction())[0].performScrollToNode(hasText(artistsHeader))
+        composeRule.onAllNodes(hasScrollAction())[0].performScrollToKey("subscribed_artists_shelf")
         composeRule.onNodeWithText(artistsHeader).assertIsDisplayed()
         composeRule.onAllNodesWithText("Justice").assertCountEquals(1)
-        composeRule.onNodeWithText("Justice").performClick()
+        composeRule.onNodeWithText("Justice").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
         assertEquals("UC_justice", clickedItemId)
 
         // Remote shelf containing only duplicated items must be omitted completely.
