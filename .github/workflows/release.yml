@@ -184,14 +184,14 @@ jobs:
         env:
           ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: 60
         with:
-          api-level: 34
-          target: default
+          api-level: 33
+          target: aosp_atd
           arch: x86_64
-          profile: pixel_6
+          profile: pixel
           ram-size: 3072M
           heap-size: 512M
           disable-animations: true
-          emulator-options: -no-snapshot-save -no-window -no-audio -no-boot-anim -camera-back none -feature -Vulkan -gpu swiftshader_indirect
+          emulator-options: -no-snapshot-save -no-window -no-audio -no-boot-anim -camera-back none -gpu swiftshader_indirect
           script: ./gradlew :app:connectedDebugAndroidTest --no-daemon --console=plain
 
       - name: Upload instrumentation test report on failure
