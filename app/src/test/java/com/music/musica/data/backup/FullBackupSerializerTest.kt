@@ -116,6 +116,7 @@ class FullBackupSerializerTest {
                 downloadQuality = AudioQuality.MAX,
                 wifiOnlyDownloads = true,
                 syncPlaybackHistoryToYtm = false,
+                glassPerformanceMode = true,
             ),
             songs = listOf(
                 SongBackup(
@@ -162,6 +163,7 @@ class FullBackupSerializerTest {
         assertEquals(AudioQuality.MAX, decoded.settings.downloadQuality)
         assertTrue(decoded.settings.wifiOnlyDownloads)
         assertEquals(false, decoded.settings.syncPlaybackHistoryToYtm)
+        assertTrue(decoded.settings.glassPerformanceMode)
         assertEquals(1, decoded.songs.size)
         assertTrue(decoded.songs[0].isLiked)
         assertEquals(1, decoded.playlists.size)
@@ -190,6 +192,7 @@ class FullBackupSerializerTest {
         assertEquals(8, settings.crossfadeSeconds)
         assertEquals(768, settings.audioCacheLimitMb)
         assertTrue(settings.skipSilence)
+        assertFalse(settings.glassPerformanceMode)
     }
 
     @Test

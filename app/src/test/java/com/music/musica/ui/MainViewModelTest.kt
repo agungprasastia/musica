@@ -572,6 +572,7 @@ private class FakeSettingsAndUpdatesPort : SettingsAndUpdatesPort {
     override suspend fun setSleepTimerFadeOut(enabled: Boolean) = Unit
     override suspend fun setAudioCacheLimitMb(mb: Int) = Unit
     override suspend fun setFrostedGlass(enabled: Boolean) = Unit
+    override suspend fun setGlassPerformanceMode(enabled: Boolean) = Unit
     override suspend fun setReduceAnimation(enabled: Boolean) = Unit
     override suspend fun setHideTopPicks(hidden: Boolean) = Unit
     override suspend fun setSyncPlaybackHistoryToYtm(enabled: Boolean) = Unit

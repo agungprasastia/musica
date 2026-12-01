@@ -29,6 +29,7 @@ data class ResolvedStream(
 interface StreamSource {
     val name: String
     suspend fun resolve(videoId: String, maxKbps: Int): ResolvedStream?
+    fun onStreamRefused(videoId: String, stream: ResolvedStream) {}
 }
 
 interface StreamProber {
@@ -49,7 +50,9 @@ class OkHttpStreamProber(
                 .get()
                 .build()
             okHttp.newCall(req).execute().use { resp ->
-                resp.code in listOf(200, 206)
+                val okStatus = resp.code in 200..299 || resp.code == 416
+                val contentType = resp.header("Content-Type")
+                okStatus && contentType?.startsWith("text/", ignoreCase = true) != true
             }
         }.getOrDefault(false)
     }
@@ -169,6 +172,7 @@ class StreamResolver(
                         mine.complete(ok)
                         return@withTimeout ok
                     } else {
+                        source.onStreamRefused(videoId, resolved)
                         lastError = StreamException(
                             StreamError.Expired("Probe rejected stream from ${source.name} for $videoId"),
                         )
@@ -198,7 +202,18 @@ class StreamResolver(
         }
     }
 
+    private fun notifyRefusedCachedStreams(videoId: String) {
+        val refused = cache.entries
+            .filter { it.key.videoId == videoId }
+            .map { it.value.stream }
+        for (stream in refused) {
+            primary.onStreamRefused(videoId, stream)
+            fallback?.onStreamRefused(videoId, stream)
+        }
+    }
+
     fun invalidate(videoId: String) {
+        notifyRefusedCachedStreams(videoId)
         cache.keys.removeAll { it.videoId == videoId }
     }
 
@@ -209,6 +224,6 @@ class StreamResolver(
     companion object {
         const val DEFAULT_CACHE_TTL_MS = 45 * 60 * 1000L
         const val DEFAULT_STALE_PROBE_THRESHOLD_MS = 10 * 60 * 1000L
-        const val DEFAULT_RESOLVE_TIMEOUT_MS = 12_000L
+        const val DEFAULT_RESOLVE_TIMEOUT_MS = 20_000L
     }
 }

@@ -67,4 +67,26 @@ class AppNavigatorTest {
         assertTrue(nav.isEmpty)
         assertNull(nav.currentRoute())
     }
+
+    @Test
+    fun destinationsTrackDepthAndPreviousDestinationForPredictiveBack() {
+        val nav = AppNavigator()
+        assertEquals(AppDestination.Tab(2), nav.currentDestination(selectedTab = 2))
+        assertEquals(0, nav.currentDestination(selectedTab = 2).depth)
+        assertNull(nav.previousDestination(selectedTab = 2))
+
+        nav.push(AppRoute.Settings)
+        val settingsDest = nav.currentDestination(selectedTab = 2)
+        assertTrue(settingsDest is AppDestination.Route)
+        assertEquals(1, settingsDest.depth)
+        assertEquals(AppDestination.Tab(2), nav.previousDestination(selectedTab = 2))
+
+        nav.push(AppRoute.Equalizer)
+        val eqDest = nav.currentDestination(selectedTab = 2)
+        assertEquals(2, eqDest.depth)
+        assertEquals(settingsDest.key, nav.previousDestination(selectedTab = 2)?.key)
+
+        assertTrue(nav.pop())
+        assertEquals(settingsDest.key, nav.currentDestination(selectedTab = 2).key)
+    }
 }

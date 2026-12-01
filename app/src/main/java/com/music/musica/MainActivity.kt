@@ -18,10 +18,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.music.musica.core.model.AppLanguage
@@ -29,7 +36,9 @@ import com.music.musica.core.model.Song
 import com.music.musica.core.model.ThemeMode
 import com.music.musica.ui.MainViewModel
 import com.music.musica.ui.MusicaAppRoot
+import com.music.musica.ui.motion.applySmoothRefreshRate
 import com.music.musica.ui.theme.MusicaTheme
+import com.music.musica.ui.theme.rememberSystemReduceAnimation
 
 class MainActivity : AppCompatActivity() {
 
@@ -54,6 +63,16 @@ class MainActivity : AppCompatActivity() {
         setContent {
             val vm: MainViewModel = viewModel(factory = MainViewModel.factory(application))
             val loadedSettings by vm.loadedSettings.collectAsStateWithLifecycle()
+            val composeView = LocalView.current
+            var refreshTick by remember { mutableIntStateOf(0) }
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                refreshTick++
+            }
+            val systemReduceAnim = rememberSystemReduceAnimation(refreshKey = refreshTick)
+            val smoothRateEnabled = !(loadedSettings?.reduceAnimation ?: false) && !systemReduceAnim
+            LaunchedEffect(smoothRateEnabled, refreshTick) {
+                applySmoothRefreshRate(composeView = composeView, enabled = smoothRateEnabled)
+            }
 
             MusicaTheme(themeMode = loadedSettings?.themeMode ?: ThemeMode.SYSTEM) {
                 val resolvedSettings = loadedSettings

@@ -96,6 +96,9 @@ class SettingsStoreTest {
         assertFalse(store.settings.first().homeSignInBannerDismissed)
         store.setHomeSignInBannerDismissed(true)
         assertTrue(store.settings.first().homeSignInBannerDismissed)
+        assertFalse(store.settings.first().glassPerformanceMode)
+        store.setGlassPerformanceMode(true)
+        assertTrue(store.settings.first().glassPerformanceMode)
 
         // Lower / upper bound clamping
         store.setAudioCacheLimitMb(10)
@@ -127,6 +130,7 @@ class SettingsStoreTest {
             crossfadeSeconds = 6,
             playbackSpeed = 1.25f,
             frostedGlassEnabled = false,
+            glassPerformanceMode = true,
             skipSilence = true,
             enabledLyricsSources = setOf(LyricsSourceId.LRCLIB),
             lyricsSourceOrder = listOf(
@@ -145,6 +149,7 @@ class SettingsStoreTest {
         assertEquals(6, restored.crossfadeSeconds)
         assertEquals(1.25f, restored.playbackSpeed, 0.001f)
         assertFalse(restored.frostedGlassEnabled)
+        assertTrue(restored.glassPerformanceMode)
         assertTrue(restored.skipSilence)
         assertEquals(setOf(LyricsSourceId.LRCLIB), restored.enabledLyricsSources)
         assertEquals(LyricsSourceId.mergeOrder(backup.lyricsSourceOrder), restored.lyricsSourceOrder)

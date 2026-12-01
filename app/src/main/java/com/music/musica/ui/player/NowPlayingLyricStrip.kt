@@ -8,8 +8,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -199,24 +200,20 @@ internal fun CurrentLyricStrip(
     }
 
     val hasVisibleStrip = stripState !is LyricStripUi.Hidden
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = LYRIC_STRIP_HEIGHT)
-            .clip(RoundedCornerShape(10.dp))
-            .then(
-                if (hasVisibleStrip) {
-                    Modifier.background(Color.Black.copy(alpha = 0.34f))
-                } else {
-                    Modifier
-                },
-            )
+            .clip(RoundedCornerShape(8.dp))
             .clickable(
+                interactionSource = interactionSource,
+                indication = null,
                 enabled = hasVisibleStrip && stripState !is LyricStripUi.Unavailable,
                 role = Role.Button,
                 onClick = onOpenLyrics,
             )
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(vertical = 4.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         AnimatedContent(
@@ -237,10 +234,10 @@ internal fun CurrentLyricStrip(
                 is LyricStripUi.Loading -> Text(
                     text = state.line,
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 16.sp,
+                        fontSize = 15.5.sp,
                         fontWeight = FontWeight.Medium,
                     ),
-                    color = Color.White.copy(alpha = 0.84f),
+                    color = Color.White.copy(alpha = 0.58f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -251,7 +248,7 @@ internal fun CurrentLyricStrip(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                     ),
-                    color = Color.White.copy(alpha = 0.80f),
+                    color = Color.White.copy(alpha = 0.56f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -263,7 +260,7 @@ internal fun CurrentLyricStrip(
 
                 is LyricStripUi.Intro -> StripIconTextRow(
                     text = state.line,
-                    showChevron = false,
+                    showChevron = true,
                 )
 
                 LyricStripUi.Instrumental -> StripIconTextRow(
@@ -271,25 +268,36 @@ internal fun CurrentLyricStrip(
                     showChevron = true,
                 )
 
-                is LyricStripUi.ActiveLine -> SweptLyricLine(
-                    line = state.line,
-                    clock = clock,
-                    isSynced = true,
-                    isActive = true,
-                    fontSize = 16.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Start,
-                    baseColor = Color.White,
-                    unsungAlpha = 0.78f,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    enableWordLift = false,
-                    enableGrowingWave = false,
-                    enableBloom = false,
-                    roomPadding = 0.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                is LyricStripUi.ActiveLine -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SweptLyricLine(
+                        line = state.line,
+                        clock = clock,
+                        isSynced = true,
+                        isActive = true,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Start,
+                        baseColor = Color.White,
+                        unsungAlpha = 0.72f,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        enableWordLift = false,
+                        enableGrowingWave = false,
+                        enableBloom = false,
+                        roomPadding = 0.dp,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.52f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
     }
@@ -307,7 +315,7 @@ private fun StripIconTextRow(
         Icon(
             imageVector = Icons.Rounded.MusicNote,
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.72f),
+            tint = Color.White.copy(alpha = 0.76f),
             modifier = Modifier.size(16.dp),
         )
         Text(
@@ -316,16 +324,17 @@ private fun StripIconTextRow(
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.Medium,
             ),
-            color = Color.White.copy(alpha = 0.74f),
+            color = Color.White.copy(alpha = 0.68f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
         if (showChevron) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.62f),
-                modifier = Modifier.size(18.dp),
+                tint = Color.White.copy(alpha = 0.50f),
+                modifier = Modifier.size(16.dp),
             )
         }
     }

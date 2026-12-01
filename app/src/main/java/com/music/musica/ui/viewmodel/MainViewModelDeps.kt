@@ -226,6 +226,7 @@ interface SettingsAndUpdatesPort {
     suspend fun setSleepTimerFadeOut(enabled: Boolean)
     suspend fun setAudioCacheLimitMb(mb: Int)
     suspend fun setFrostedGlass(enabled: Boolean)
+    suspend fun setGlassPerformanceMode(enabled: Boolean)
     suspend fun setReduceAnimation(enabled: Boolean)
     suspend fun setHideTopPicks(hidden: Boolean)
     suspend fun setSyncPlaybackHistoryToYtm(enabled: Boolean)

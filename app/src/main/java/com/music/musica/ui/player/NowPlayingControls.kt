@@ -114,6 +114,7 @@ internal fun NowPlayingScrubberSection(
 
     val seekBarLabel = stringResource(R.string.a11y_seek_bar)
     val toggleRemainingLabel = stringResource(R.string.a11y_toggle_remaining_time)
+    val vibrancy = LocalPlayerVibrancy.current
 
     ThinSlider(
         value = sliderFraction,
@@ -124,23 +125,26 @@ internal fun NowPlayingScrubberSection(
         onValueChangeFinished = { onScrubFinish((latestScrubFraction * durationMs).toLong()) },
         onValueChangeCancel = onScrubCancel,
         activeColor = Color.White,
-        inactiveColor = Color.White.copy(alpha = 0.26f),
+        inactiveColor = if (vibrancy) VibrantDodgeInk.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.26f),
         restHeight = 7.dp,
         dragHeight = 12.dp,
         contentDescription = seekBarLabel,
         stateDescription = "${formatDuration(displayPosMs)} / ${formatDuration(progress.durationMs)}",
         trackAlignment = Alignment.BottomCenter,
         trackBottomPadding = 12.dp,
+        modifier = Modifier.vibrantChrome(vibrancy),
     )
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .additiveChrome(vibrancy),
         verticalAlignment = Alignment.Top,
     ) {
         Text(
             text = formatDuration(displayPosMs),
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-            color = Color.White.copy(alpha = 0.76f),
+            color = vibrantChromeWhite(0.76f),
             maxLines = 1,
             modifier = Modifier.padding(top = 2.dp),
         )
@@ -170,7 +174,7 @@ internal fun NowPlayingScrubberSection(
             Text(
                 text = if (showRemainingTime) "-${formatDuration(remainingMs)}" else formatDuration(progress.durationMs),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                color = Color.White.copy(alpha = 0.76f),
+                color = vibrantChromeWhite(0.76f),
                 maxLines = 1,
             )
         }
@@ -186,6 +190,8 @@ internal fun TappableArtistsLine(
     onArtistClick: (String) -> Unit,
 ) {
     val artists = song.artists
+    val vibrancy = LocalPlayerVibrancy.current
+    val artistColor = vibrantChromeWhite(0.76f)
     if (!interactive || artists.size <= 1) {
         val singleId = song.primaryArtistId
         Text(
@@ -194,11 +200,12 @@ internal fun TappableArtistsLine(
                 fontSize = 17.5.sp,
                 fontWeight = FontWeight.Normal,
             ),
-            color = Color.White.copy(alpha = 0.74f),
+            color = artistColor,
             maxLines = 1,
             overflow = if (reduceAnimation) TextOverflow.Ellipsis else TextOverflow.Clip,
             modifier = Modifier
                 .fillMaxWidth()
+                .additiveChrome(vibrancy)
                 .let { mod ->
                     if (interactive && singleId != null) mod.clickable { onArtistClick(singleId) } else mod
                 }

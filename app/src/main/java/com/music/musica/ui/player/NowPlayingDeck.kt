@@ -47,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableLongState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,27 +55,29 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import com.music.musica.R
 import com.music.musica.core.model.RepeatMode
@@ -86,6 +89,9 @@ import com.music.musica.playback.PlaybackProgress
 import com.music.musica.playback.PlayerUiState
 import com.music.musica.ui.components.ExplicitBadge
 import com.music.musica.ui.components.lightweightGlass
+import com.music.musica.ui.haptics.LocalMusicaHaptics
+import com.music.musica.ui.haptics.MusicaHaptic
+import com.music.musica.ui.icons.MusicaIcons
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -102,16 +108,23 @@ internal fun NowPlayingTopHeader(
     statusTopPx: Float,
     topStripHeightDp: Dp,
     topStripHeightPx: Float,
+    collapseProgress: () -> Float,
     dismissOffsetY: Animatable<Float, AnimationVector1D>,
     dismissThresholdPx: Float,
     reduceAnimation: Boolean,
     onDismiss: () -> Unit,
     onOpenSourceBrowse: ((String) -> Unit)?,
     onToggleQueueTab: () -> Unit,
+    sheetMotion: PlayerSheetMotion? = null,
 ) {
     val density = LocalDensity.current
+    val vibrancy = LocalPlayerVibrancy.current
     val scope = rememberCoroutineScope()
     val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentSheetMotion by rememberUpdatedState(sheetMotion)
+    val currentCollapseProgress by rememberUpdatedState(collapseProgress)
+    val isClosing = sheetMotion?.isClosing == true
+    val showOriginCaption by remember { derivedStateOf { currentCollapseProgress() < 0.98f } }
 
     val scrimMaxAlpha by animateFloatAsState(
         targetValue = run {
@@ -129,7 +142,7 @@ internal fun NowPlayingTopHeader(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(with(density) { (statusTopPx + topStripHeightPx + 30.dp.toPx()).toDp() })
+            .height(with(density) { (statusTopPx + topStripHeightPx + 24.dp.toPx()).toDp() })
             .background(
                 Brush.verticalGradient(
                     colorStops = Array(8) { idx ->
@@ -141,98 +154,141 @@ internal fun NowPlayingTopHeader(
     )
 
     val collapsePlayerLabel = stringResource(R.string.a11y_collapse_player)
-    Column(
+    val dismissFlingVelocityPx = with(density) { 900.dp.toPx() }
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = with(density) { statusTopPx.toDp() })
-            .heightIn(min = topStripHeightDp)
-            .pointerInput(reduceAnimation) {
-                try {
-                    detectVerticalDragGestures(
-                        onDragEnd = {
-                            if (dismissOffsetY.value >= dismissThresholdPx) {
-                                currentOnDismiss()
-                            } else {
-                                scope.launch {
-                                    if (reduceAnimation) {
-                                        dismissOffsetY.snapTo(0f)
-                                    } else {
-                                        dismissOffsetY.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 420f))
-                                    }
-                                }
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch {
-                                if (reduceAnimation) dismissOffsetY.snapTo(0f) else dismissOffsetY.animateTo(0f, spring())
-                            }
-                        },
-                        onVerticalDrag = { _, dragAmount ->
-                            val next = (dismissOffsetY.value + dragAmount).coerceAtLeast(0f)
-                            scope.launch { dismissOffsetY.snapTo(next) }
-                        },
-                    )
-                } finally {
-                    scope.launch { dismissOffsetY.snapTo(0f) }
-                }
-            },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Top,
-    ) {
-        Box(
-            modifier = Modifier
-                .width(96.dp)
-                .height(48.dp)
-                .clip(CircleShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    role = Role.Button,
-                    onClickLabel = collapsePlayerLabel,
-                    onClick = onDismiss,
-                )
-                .semantics { contentDescription = collapsePlayerLabel },
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            Box(
-                modifier = Modifier
-                    .padding(bottom = 12.dp)
-                    .width(38.dp)
-                    .height(5.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.56f)),
+            .height(topStripHeightDp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClickLabel = collapsePlayerLabel,
+                onClick = onDismiss,
             )
-        }
+            .semantics { contentDescription = collapsePlayerLabel }
+            .then(
+                if (isClosing) {
+                    Modifier
+                } else {
+                    Modifier.pointerInput(reduceAnimation) {
+                        val velocityTracker = VelocityTracker()
+                        var localDragY = 0f
+                        try {
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    velocityTracker.resetTracking()
+                                    val motion = currentSheetMotion
+                                    if (motion != null) {
+                                        motion.beginSheetDrag()
+                                    } else {
+                                        localDragY = dismissOffsetY.value
+                                    }
+                                },
+                                onDragEnd = {
+                                    val vy = velocityTracker.calculateVelocity().y
+                                    val motion = currentSheetMotion
+                                    if (motion != null) {
+                                        motion.endSheetDrag(vy, dismissThresholdPx)
+                                    } else if (localDragY >= dismissThresholdPx || (localDragY > 24f && vy >= dismissFlingVelocityPx)) {
+                                        currentOnDismiss()
+                                    } else {
+                                        scope.launch {
+                                            if (reduceAnimation) {
+                                                dismissOffsetY.snapTo(0f)
+                                            } else {
+                                                dismissOffsetY.animateTo(
+                                                    0f,
+                                                    initialVelocity = vy.coerceAtMost(0f),
+                                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    val motion = currentSheetMotion
+                                    if (motion != null) {
+                                        motion.cancelSheetDrag()
+                                    } else {
+                                        scope.launch {
+                                            if (reduceAnimation) dismissOffsetY.snapTo(0f) else dismissOffsetY.animateTo(0f, spring())
+                                        }
+                                    }
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    val motion = currentSheetMotion
+                                    if (motion != null) {
+                                        motion.dragSheetBy(dragAmount)
+                                    } else {
+                                        localDragY = (localDragY + dragAmount).coerceAtLeast(0f)
+                                        scope.launch { dismissOffsetY.snapTo(localDragY) }
+                                    }
+                                },
+                            )
+                        } finally {
+                            if (currentSheetMotion == null) {
+                                scope.launch { dismissOffsetY.snapTo(0f) }
+                            }
+                        }
+                    }
+                },
+            ),
+    ) {
+        // Handle pill sits tightly 6.dp below the status bar above the origin caption,
+        // then glides into the strip's vertical center as Lyrics or Queue takes over.
         Box(
             modifier = Modifier
-                .padding(horizontal = 28.dp)
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(role = Role.Button) {
-                    if (!sourceBrowseId.isNullOrBlank() && onOpenSourceBrowse != null) {
-                        onDismiss()
-                        onOpenSourceBrowse(sourceBrowseId)
-                    } else {
-                        onToggleQueueTab()
-                    }
+                .align(Alignment.TopCenter)
+                .offset {
+                    val collapsedY = ((topStripHeightDp - 5.dp) / 2f).coerceAtLeast(0.dp)
+                    IntOffset(
+                        x = 0,
+                        y = lerp(6.dp, collapsedY, currentCollapseProgress()).roundToPx(),
+                    )
                 }
-                .padding(horizontal = 12.dp, vertical = 0.dp),
-            contentAlignment = Alignment.TopCenter,
-        ) {
+                .width(38.dp)
+                .height(5.dp)
+                .shadow(2.dp, RoundedCornerShape(3.dp), clip = false)
+                .clip(RoundedCornerShape(3.dp))
+                .additiveChrome(vibrancy)
+                .background(vibrantChromeWhite(0.76f)),
+        )
+
+        if (showOriginCaption) {
             Text(
                 text = stringResource(R.string.player_playing_from, sourceLabel),
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.labelSmall.copy(
                     shadow = Shadow(
-                        color = Color.Black.copy(alpha = 0.45f),
+                        color = Color.Black.copy(alpha = 0.55f),
                         offset = Offset(0f, 1f),
-                        blurRadius = 6f,
+                        blurRadius = 4f,
                     ),
                 ),
-                color = Color.White.copy(alpha = 0.86f),
+                color = Color.White.copy(alpha = if (vibrancy) 0.78f else 0.92f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .graphicsLayer { alpha = (1f - currentCollapseProgress()).coerceIn(0f, 1f) }
+                    .additiveChrome(vibrancy)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                    ) {
+                        if (!sourceBrowseId.isNullOrBlank() && onOpenSourceBrowse != null) {
+                            onDismiss()
+                            onOpenSourceBrowse(sourceBrowseId)
+                        } else {
+                            onToggleQueueTab()
+                        }
+                    }
+                    .padding(start = 30.dp, end = 30.dp, bottom = 1.dp),
             )
         }
     }
@@ -281,7 +337,8 @@ internal fun NowPlayingLowerDeck(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalMusicaHaptics.current
+    val vibrancy = LocalPlayerVibrancy.current
     val isHighQuality = playerState.nerdStats.isHighQuality
 
     Column(
@@ -339,7 +396,7 @@ internal fun NowPlayingLowerDeck(
                 contentDescription = stringResource(R.string.action_previous),
                 reduceAnimation = reduceAnimation,
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(MusicaHaptic.SkipPrevious)
                     onDeckInteraction()
                     onSkipPrevious()
                 },
@@ -350,7 +407,7 @@ internal fun NowPlayingLowerDeck(
                 isBuffering = playerState.isBuffering,
                 reduceAnimation = reduceAnimation,
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(if (playerState.isPlaying) MusicaHaptic.Pause else MusicaHaptic.Resume)
                     onDeckInteraction()
                     onTogglePlayPause()
                 },
@@ -361,7 +418,7 @@ internal fun NowPlayingLowerDeck(
                 contentDescription = stringResource(R.string.action_next),
                 reduceAnimation = reduceAnimation,
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(MusicaHaptic.SkipNext)
                     onDeckInteraction()
                     onSkipNext()
                 },
@@ -387,7 +444,8 @@ internal fun NowPlayingLowerDeck(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 10.dp),
+                .padding(bottom = 10.dp)
+                .additiveChrome(vibrancy),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Top,
         ) {
@@ -399,7 +457,7 @@ internal fun NowPlayingLowerDeck(
                     active = activeTab == NowPlayingTab.LYRICS,
                     contentDescription = stringResource(R.string.player_lyrics),
                     onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.play(MusicaHaptic.Select)
                         onToggleLyricsTab()
                     },
                 )
@@ -440,7 +498,7 @@ internal fun NowPlayingLowerDeck(
                                 contentDescription = stringResource(R.string.action_shuffle),
                                 active = playerState.shuffleEnabled,
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(if (playerState.shuffleEnabled) MusicaHaptic.ToggleOff else MusicaHaptic.ToggleOn)
                                     onToggleShuffle()
                                 },
                             )
@@ -450,7 +508,7 @@ internal fun NowPlayingLowerDeck(
                                 active = playerState.repeatMode != RepeatMode.OFF,
                                 stateDesc = repeatStateDesc,
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(MusicaHaptic.Select)
                                     onCycleRepeat()
                                 },
                             )
@@ -459,7 +517,7 @@ internal fun NowPlayingLowerDeck(
                                 contentDescription = stringResource(R.string.player_autoplay),
                                 active = playerState.autoplayEnabled,
                                 onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(if (playerState.autoplayEnabled) MusicaHaptic.ToggleOff else MusicaHaptic.ToggleOn)
                                     onToggleAutoplay(!playerState.autoplayEnabled)
                                 },
                             )
@@ -469,7 +527,7 @@ internal fun NowPlayingLowerDeck(
                             device = activeAudioOutput,
                             label = outputLabel,
                             onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.play(MusicaHaptic.Tap)
                                 onDeckInteraction()
                                 onOpenAudioOutput()
                             },
@@ -487,7 +545,7 @@ internal fun NowPlayingLowerDeck(
                     contentDescription = stringResource(R.string.player_queue),
                     active = activeTab == NowPlayingTab.QUEUE,
                     onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.play(MusicaHaptic.Select)
                         onToggleQueueTab()
                     },
                 )
@@ -524,7 +582,7 @@ internal fun NowPlayingCreditsRow(
     onLyricsPickingChange: (Boolean) -> Unit,
     onOpenMoreActions: (Song) -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalMusicaHaptics.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -629,18 +687,18 @@ internal fun NowPlayingCreditsRow(
 
         Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
             GlassDiscButton(
-                icon = if (isLiked) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                icon = if (isLiked) MusicaIcons.StarFilled else MusicaIcons.StarOutline,
                 contentDescription = stringResource(if (isLiked) R.string.menu_unlike else R.string.menu_like),
                 tint = Color.White,
                 activeHighlight = isLiked,
                 toggleableState = isLiked,
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(if (isLiked) MusicaHaptic.ToggleOff else MusicaHaptic.ToggleOn)
                     onToggleLike()
                 },
             )
 
-            val rightIcon = if (lyricsPickingActive) Icons.Rounded.Close else Icons.Rounded.MoreHoriz
+            val rightIcon = if (lyricsPickingActive) Icons.Rounded.Close else MusicaIcons.MoreHoriz
             val rightDesc = stringResource(
                 if (lyricsPickingActive) R.string.action_cancel else R.string.action_more,
             )
@@ -650,7 +708,7 @@ internal fun NowPlayingCreditsRow(
                 tint = Color.White,
                 activeHighlight = false,
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(MusicaHaptic.Tap)
                     if (lyricsPickingActive) {
                         onLyricsPickingChange(false)
                     } else {

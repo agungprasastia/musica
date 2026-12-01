@@ -345,6 +345,8 @@
     <string name="theme_dark">Dark</string>
     <string name="settings_frosted_glass">Frosted Glass Effects</string>
     <string name="settings_frosted_glass_desc">Translucent blur on bars and sheets</string>
+    <string name="settings_glass_performance">Glass Performance Mode</string>
+    <string name="settings_glass_performance_desc">Use lighter frosted blur instead of optical glass refraction</string>
     <string name="settings_reduce_animation">Reduce Animation</string>
     <string name="settings_reduce_animation_desc">Simplify mesh gradient and transitions</string>
     <string name="settings_hide_top_picks">Hide Top Picks</string>

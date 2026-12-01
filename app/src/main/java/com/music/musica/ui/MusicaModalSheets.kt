@@ -6,6 +6,20 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueuePlayNext
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,12 +46,17 @@ import com.music.musica.playback.AudioOutputSnapshot
 import com.music.musica.playback.PlayerUiState
 import com.music.musica.ui.components.BrowseActionsSheet
 import com.music.musica.ui.components.GlassDialogButton
+import com.music.musica.ui.components.HeldContextMenuOverlay
+import com.music.musica.ui.components.HeldMenuActionRow
+import com.music.musica.ui.components.HeldMenuDivider
+import com.music.musica.ui.components.HeldMenuTarget
 import com.music.musica.ui.components.LiquidGlassDialog
 import com.music.musica.ui.components.LiquidGlassMenuRow
 import com.music.musica.ui.components.LiquidGlassPopoverMenu
 import com.music.musica.ui.components.SongActionsSheet
 import com.music.musica.ui.components.UpdateAvailableDialog
 import com.music.musica.ui.components.glassContentColor
+import com.music.musica.ui.icons.MusicaIcons
 import com.music.musica.ui.navigation.AppRoute
 import com.music.musica.ui.player.AudioOutputSheet
 import com.music.musica.ui.player.LyricsOffsetSheet
@@ -557,6 +576,238 @@ internal fun MusicaModalSheetsHost(
                     overlay.detailSortMenu = null
                 },
             )
+        }
+    }
+
+    HeldContextMenuOverlay(
+        target = overlay.heldMenu.activeTarget,
+        hazeState = activeOverlayHazeState,
+        frostedGlassEnabled = settings.frostedGlassEnabled,
+        onDismiss = overlay.heldMenu::dismiss,
+    ) { target ->
+        when (target) {
+            is HeldMenuTarget.Track -> {
+                val song = target.song
+                val isLiked = song.videoId in likedIds
+                val isDownloaded = song.videoId in downloadedIds
+                HeldMenuActionRow(
+                    label = stringResource(R.string.menu_play_next),
+                    icon = Icons.Rounded.QueuePlayNext,
+                    onClick = {
+                        overlay.heldMenu.dismiss()
+                        onPlayNextWithToast(song)
+                    },
+                )
+                HeldMenuActionRow(
+                    label = stringResource(R.string.menu_add_to_queue),
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    onClick = {
+                        overlay.heldMenu.dismiss()
+                        onAddToQueueWithToast(song)
+                    },
+                )
+                HeldMenuActionRow(
+                    label = stringResource(R.string.menu_start_radio),
+                    icon = Icons.Rounded.Radio,
+                    onClick = {
+                        overlay.heldMenu.dismiss()
+                        vm.startRadio(song)
+                        onShowSnackbar(resources.getString(R.string.toast_radio_started), null, null)
+                    },
+                )
+                HeldMenuDivider()
+                HeldMenuActionRow(
+                    label = stringResource(if (isLiked) R.string.action_liked else R.string.action_like),
+                    icon = if (isLiked) MusicaIcons.StarFilled else MusicaIcons.StarOutline,
+                    accent = isLiked,
+                    onClick = {
+                        overlay.heldMenu.dismiss()
+                        vm.toggleLike(song)
+                    },
+                )
+                HeldMenuActionRow(
+                    label = stringResource(R.string.menu_add_playlist),
+                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                    onClick = {
+                        overlay.heldMenu.dismiss()
+                        overlay.playlistPickerSong = song
+                    },
+                )
+                HeldMenuActionRow(
+                    label = stringResource(if (isDownloaded) R.string.action_delete else R.string.action_download),
+                    icon = if (isDownloaded) Icons.Rounded.DeleteOutline else Icons.Rounded.Download,
+                    onClick = {
+                        overlay.heldMenu.dismiss()
+                        if (!isDownloaded) onRequestNotificationsOnce()
+                        vm.toggleDownload(song)
+                        if (!isDownloaded) {
+                            onShowSnackbar(resources.getString(R.string.toast_download_started), null, null)
+                        }
+                    },
+                )
+                song.primaryArtistId?.let { artistId ->
+                    HeldMenuActionRow(
+                        label = stringResource(R.string.menu_go_to_artist),
+                        icon = Icons.Rounded.Person,
+                        onClick = {
+                            overlay.heldMenu.dismiss()
+                            onCollapseNowPlaying()
+                            vm.openDetail(artistId)
+                        },
+                    )
+                }
+                song.album?.browseId?.let { albumId ->
+                    HeldMenuActionRow(
+                        label = stringResource(R.string.menu_go_to_album),
+                        icon = Icons.Rounded.Album,
+                        onClick = {
+                            overlay.heldMenu.dismiss()
+                            onCollapseNowPlaying()
+                            vm.openDetail(albumId)
+                        },
+                    )
+                }
+                HeldMenuDivider()
+                HeldMenuActionRow(
+                    label = stringResource(R.string.menu_share),
+                    icon = Icons.Rounded.Share,
+                    onClick = {
+                        overlay.heldMenu.dismiss()
+                        onShareSong(song)
+                    },
+                )
+            }
+
+            is HeldMenuTarget.Browse -> {
+                val browse = target.target
+                val isArtist = browse.type == BrowseType.ARTIST
+                val isSavedOrSub = if (isArtist) {
+                    browse.browseId in subscribedArtistIds
+                } else {
+                    browse.browseId in savedCollectionIds
+                }
+                HeldMenuActionRow(
+                    label = stringResource(R.string.action_play),
+                    icon = Icons.Rounded.PlayArrow,
+                    accent = true,
+                    onClick = {
+                        overlay.heldMenu.dismiss()
+                        vm.playBrowseTarget(browse, shuffled = false) { ok ->
+                            if (!ok) {
+                                onShowSnackbar(resources.getString(R.string.toast_no_tracks_found), null, null)
+                            }
+                        }
+                    },
+                )
+                HeldMenuActionRow(
+                    label = stringResource(R.string.action_shuffle),
+                    icon = Icons.Rounded.Shuffle,
+                    onClick = {
+                        overlay.heldMenu.dismiss()
+                        vm.playBrowseTarget(browse, shuffled = true) { ok ->
+                            if (!ok) {
+                                onShowSnackbar(resources.getString(R.string.toast_no_tracks_found), null, null)
+                            }
+                        }
+                    },
+                )
+                HeldMenuActionRow(
+                    label = stringResource(R.string.menu_play_next),
+                    icon = Icons.Rounded.QueuePlayNext,
+                    onClick = {
+                        overlay.heldMenu.dismiss()
+                        vm.queueBrowseTarget(browse, playNext = true) { ok ->
+                            val msg = if (ok) R.string.toast_added_play_next else R.string.toast_no_tracks_found
+                            onShowSnackbar(resources.getString(msg), null, null)
+                        }
+                    },
+                )
+                HeldMenuActionRow(
+                    label = stringResource(R.string.menu_add_to_queue),
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    onClick = {
+                        overlay.heldMenu.dismiss()
+                        vm.queueBrowseTarget(browse, playNext = false) { ok ->
+                            val msg = if (ok) R.string.toast_added_queue else R.string.toast_no_tracks_found
+                            onShowSnackbar(resources.getString(msg), null, null)
+                        }
+                    },
+                )
+                HeldMenuDivider()
+                if (browse.userPlaylist == null) {
+                    HeldMenuActionRow(
+                        label = stringResource(
+                            when {
+                                isArtist && isSavedOrSub -> R.string.menu_subscribed
+                                isArtist -> R.string.menu_subscribe
+                                isSavedOrSub -> R.string.action_saved
+                                else -> R.string.action_save
+                            },
+                        ),
+                        icon = when {
+                            isArtist && isSavedOrSub -> MusicaIcons.StarFilled
+                            isArtist -> MusicaIcons.StarOutline
+                            isSavedOrSub -> Icons.Rounded.Bookmark
+                            else -> Icons.Rounded.BookmarkBorder
+                        },
+                        accent = isSavedOrSub,
+                        onClick = {
+                            overlay.heldMenu.dismiss()
+                            if (isArtist) {
+                                val wasSub = browse.browseId in subscribedArtistIds
+                                vm.toggleArtistSubscribed(browse.browseId, browse.title, browse.thumbnailUrl)
+                                val msg = if (wasSub) R.string.toast_unsubscribed else R.string.toast_subscribed
+                                onShowSnackbar(resources.getString(msg), null, null)
+                            } else {
+                                val wasSaved = browse.browseId in savedCollectionIds
+                                vm.toggleSaveCollection(
+                                    browse.browseId,
+                                    browse.type,
+                                    browse.title,
+                                    browse.subtitle,
+                                    browse.thumbnailUrl,
+                                )
+                                val msg = if (wasSaved) R.string.toast_removed_library else R.string.toast_saved_library
+                                onShowSnackbar(resources.getString(msg), null, null)
+                            }
+                        },
+                    )
+                }
+                if (!isArtist) {
+                    HeldMenuActionRow(
+                        label = stringResource(R.string.menu_download_all),
+                        icon = Icons.Rounded.Download,
+                        onClick = {
+                            overlay.heldMenu.dismiss()
+                            onRequestNotificationsOnce()
+                            vm.downloadBrowseTarget(browse) { ok ->
+                                val msg = if (ok) R.string.toast_download_started else R.string.toast_no_tracks_found
+                                onShowSnackbar(resources.getString(msg), null, null)
+                            }
+                        },
+                    )
+                }
+                HeldMenuActionRow(
+                    label = stringResource(R.string.menu_share),
+                    icon = Icons.Rounded.Share,
+                    onClick = {
+                        overlay.heldMenu.dismiss()
+                        val shareUrl = when {
+                            browse.type == BrowseType.PLAYLIST ->
+                                "https://music.youtube.com/playlist?list=${browse.browseId.removePrefix("VL")}"
+                            browse.type == BrowseType.ARTIST ->
+                                "https://music.youtube.com/channel/${browse.browseId}"
+                            else ->
+                                "https://music.youtube.com/browse/${browse.browseId}"
+                        }
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, "${browse.title}\n$shareUrl")
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, browse.title))
+                    },
+                )
+            }
         }
     }
 }

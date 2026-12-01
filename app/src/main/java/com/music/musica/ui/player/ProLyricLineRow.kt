@@ -1,9 +1,10 @@
 package com.music.musica.ui.player
 
+import android.graphics.RenderEffect as PlatformRenderEffect
+import android.graphics.Shader
 import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -30,14 +31,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -47,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.music.musica.data.lyrics.LyricAlignment
 import com.music.musica.data.lyrics.LyricLine
 import com.music.musica.data.lyrics.SyncedLyricsParser
+import kotlin.math.roundToInt
 
 private const val LYRIC_SETTLE_MS = 400
 private const val BACKING_LEAD_MS = 250L
@@ -57,7 +60,30 @@ private const val PRESSED_SCALE = 0.96f
 private const val BROWSING_ALPHA = 0.80f
 private val DUET_LANE = 44.dp
 private val LINE_FALLOFF_ALPHA = floatArrayOf(1.0f, 0.78f, 0.66f, 0.56f, 0.50f, 0.46f)
-private val LINE_FALLOFF_BLUR = arrayOf(0.dp, 0.75.dp, 1.dp, 1.3.dp, 1.6.dp)
+private val LINE_FALLOFF_BLUR_DP = floatArrayOf(0f, 0.75f, 1.0f, 1.3f, 1.6f)
+private const val BLUR_QUANTIZE_STEP_DP = 0.2f
+private const val BLUR_MAX_STEPS = 10
+
+// Shared immutable RenderEffect cache (API 31+) keyed by quantized 0.2dp step to eliminate
+// structural Modifier.blur node reconstruction when lines activate/deactivate.
+private var cachedBlurDensity = -1f
+private val cachedBlurSteps = arrayOfNulls<RenderEffect>(BLUR_MAX_STEPS + 1)
+
+private fun cachedLyricBlurEffect(radiusDp: Float, density: Float): RenderEffect? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || radiusDp < 0.1f) return null
+    if (cachedBlurDensity != density) {
+        cachedBlurDensity = density
+        cachedBlurSteps.fill(null)
+    }
+    val step = (radiusDp / BLUR_QUANTIZE_STEP_DP).roundToInt().coerceIn(0, BLUR_MAX_STEPS)
+    if (step == 0) return null
+    return cachedBlurSteps[step] ?: run {
+        val px = (step * BLUR_QUANTIZE_STEP_DP * density).coerceAtLeast(0.5f)
+        PlatformRenderEffect.createBlurEffect(px, px, Shader.TileMode.DECAL)
+            .asComposeRenderEffect()
+            .also { cachedBlurSteps[step] = it }
+    }
+}
 
 /**
  * Individual lyric row supporting duet alternating lanes, progressive depth blur, handover stagger,
@@ -137,15 +163,16 @@ internal fun ProLyricLineRow(
         label = "lyric_row_alpha",
     )
 
-    val targetBlur = when {
-        !blurEnabled || isActive || reduceAnimation || Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> 0.dp
-        else -> LINE_FALLOFF_BLUR[distanceFromActive.coerceIn(0, LINE_FALLOFF_BLUR.lastIndex)]
+    val targetBlurDp = when {
+        !blurEnabled || isActive || reduceAnimation || Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> 0f
+        else -> LINE_FALLOFF_BLUR_DP[distanceFromActive.coerceIn(0, LINE_FALLOFF_BLUR_DP.lastIndex)]
     }
-    val blurRadius by animateDpAsState(
-        targetValue = targetBlur,
+    val blurDpState = animateFloatAsState(
+        targetValue = targetBlurDp,
         animationSpec = tween(durationMillis = if (reduceAnimation) 0 else LYRIC_SETTLE_MS, easing = LYRIC_EASING),
         label = "lyric_row_blur",
     )
+    val densityValue = LocalDensity.current.density
 
     val fontSize = when {
         line.isBackgroundVocal -> 23.sp
@@ -217,8 +244,8 @@ internal fun ProLyricLineRow(
                     scaleY = scale
                     translationY = handoverOffsetProvider()
                     transformOrigin = TransformOrigin(if (alignEnd) 1f else 0f, 0.5f)
+                    renderEffect = cachedLyricBlurEffect(blurDpState.value, densityValue)
                 }
-                .let { mod -> if (blurRadius > 0.dp) mod.blur(blurRadius, BlurredEdgeTreatment.Unbounded) else mod }
                 .alpha(alpha)
                 .clip(RoundedCornerShape(14.dp))
                 .then(

@@ -11,20 +11,20 @@ import com.metrolist.innertubex.cipher.YouTubeCipherService
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.InnerTubeExtractor
+import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.innertubex.extraction.TokenProvider
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
 import com.metrolist.innertubex.models.YouTubeClient
 import com.metrolist.innertubex.models.YouTubeLocale
 import com.music.musica.core.network.HttpClients
-import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.jsonObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Primary YouTube stream extractor backed by the open-source InnerTubeX library.
@@ -77,6 +77,9 @@ class InnerTubeXSource(
         logger = logger,
     )
 
+    private val excludedClients = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
+    private val lastProfileByVideo = ConcurrentHashMap<String, String>()
+
     fun prewarmAsync() {
         scope.launch {
             runCatching {
@@ -87,6 +90,33 @@ class InnerTubeXSource(
         }
     }
 
+    override fun onStreamRefused(videoId: String, stream: ResolvedStream) {
+        val profileId = lastProfileByVideo[videoId]
+            ?: stream.sourceClient.removePrefix("InnerTubeX:").takeIf { it.isNotBlank() && it != stream.sourceClient }
+            ?: return
+        val now = System.currentTimeMillis()
+        val perVideo = excludedClients.computeIfAbsent(videoId) { ConcurrentHashMap() }
+        perVideo[profileId] = now + EXCLUDED_CLIENT_TTL_MS
+        if (excludedClients.size > MAX_TRACKED_EXCLUSIONS) {
+            excludedClients.entries.removeIf { entry ->
+                entry.value.entries.removeIf { it.value <= now }
+                entry.value.isEmpty()
+            }
+        }
+        Log.w(TAG, "Excluding refused InnerTubeX client profile '$profileId' for $videoId")
+    }
+
+    private fun activeExcludedClients(videoId: String): Set<String> {
+        val map = excludedClients[videoId] ?: return emptySet()
+        val now = System.currentTimeMillis()
+        map.entries.removeIf { it.value <= now }
+        if (map.isEmpty()) {
+            excludedClients.remove(videoId, map)
+            return emptySet()
+        }
+        return map.keys.toSet()
+    }
+
     override suspend fun resolve(videoId: String, maxKbps: Int): ResolvedStream? {
         syncContext()
         val quality = when {
@@ -94,37 +124,37 @@ class InnerTubeXSource(
             maxKbps >= 256 -> AudioQuality.HIGH
             else -> AudioQuality.AUTO
         }
+        val hints = ContentHints()
+            .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true)
 
-        // Check playabilityStatus before running expensive PoToken minting and extraction.
-        // For age-gated content, rotate WEB_REMIX -> ANDROID_MUSIC -> WEB to find an eligible client.
-        val rotationOutcome = resolvePlayabilityWithRotation(
-            clients = AGE_GATE_ROTATION_CLIENTS,
-            checker = { client -> checkClientPlayability(client, videoId) },
-        )
-        val playableClient = when (rotationOutcome) {
-            is PlayabilityRotationOutcome.Playable -> rotationOutcome.client
-            is PlayabilityRotationOutcome.Unplayable -> throw StreamException(rotationOutcome.error)
-            PlayabilityRotationOutcome.CheckSkipped -> null
+        val stream = try {
+            extractor.extract(
+                videoId = videoId,
+                hints = hints,
+                excludedClients = activeExcludedClients(videoId),
+                audioQuality = quality,
+                clientPlaybackNonce = generateClientPlaybackNonce(),
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (sre: StreamResolveException) {
+            Log.w(TAG, "InnerTubeExtractor failed for $videoId (reason=${sre.reason}): ${sre.message}")
+            if (sre.reason == StreamResolveException.Reason.NETWORK) {
+                throw StreamException(StreamError.Network(sre.message), cause = sre)
+            }
+            // Fall through to NewPipeFallbackSource instead of short-circuiting on client-catalog refusal.
+            return null
+        } catch (t: Throwable) {
+            Log.w(TAG, "InnerTubeExtractor error for $videoId (${t::class.simpleName}): ${t.message}")
+            return null
+        } ?: return null
+
+        if (stream.sabrBootstrap != null) {
+            Log.w(TAG, "Skipping unsupported SABR stream from ${stream.profileId} for $videoId")
+            return null
         }
 
-        val hints = if (playableClient != null && playableClient != YouTubeClient.WEB_REMIX) {
-            ContentHints(
-                isAgeRestricted = true,
-                playbackClientOverrideId = playableClient.clientName,
-            ).withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true)
-        } else {
-            ContentHints()
-                .withStreamCapabilities(allowHls = false, allowSabr = false, allowBoundedRange = true)
-        }
-
-        val stream = extractor.extract(
-            videoId = videoId,
-            hints = hints,
-            excludedClients = emptySet(),
-            audioQuality = quality,
-            clientPlaybackNonce = generateClientPlaybackNonce(),
-        ) ?: return null
-
+        lastProfileByVideo[videoId] = stream.profileId
         return ResolvedStream(
             videoId = videoId,
             url = stream.audioUrl,
@@ -135,21 +165,6 @@ class InnerTubeXSource(
             sourceClient = "InnerTubeX:${stream.clientName}",
             headers = stream.headers,
         )
-    }
-
-    private suspend fun checkClientPlayability(
-        client: YouTubeClient,
-        videoId: String,
-    ): PlayabilityCheckResult? = try {
-        val response = innerTube.player(client = client, videoId = videoId)
-        val body = response.bodyAsText()
-        val root = HttpClients.json.parseToJsonElement(body).jsonObject
-        PlayabilityStatusParser.parse(root)
-    } catch (ce: CancellationException) {
-        throw ce
-    } catch (e: Throwable) {
-        Log.w(TAG, "Playability pre-check skipped for ${client.clientName}/$videoId: ${e.message}")
-        null
     }
 
     @Synchronized
@@ -190,6 +205,8 @@ class InnerTubeXSource(
         private const val TAG = "MusicaITX"
         private const val DEFAULT_CONFIG_URL =
             "https://raw.githubusercontent.com/MetrolistGroup/innertubex/main/config/player-config.json"
+        private const val EXCLUDED_CLIENT_TTL_MS = 10 * 60 * 1000L
+        private const val MAX_TRACKED_EXCLUSIONS = 128
 
         internal val AGE_GATE_ROTATION_CLIENTS: List<YouTubeClient> = listOf(
             YouTubeClient.WEB_REMIX,
@@ -201,27 +218,27 @@ class InnerTubeXSource(
             clients: List<T>,
             checker: suspend (T) -> PlayabilityCheckResult?,
         ): PlayabilityRotationOutcome<T> {
-            var lastAgeError: StreamError.AgeRestricted? = null
+            var lastRetriableError: StreamError? = null
             for (client in clients) {
                 when (val result = checker(client)) {
-                    null -> return if (lastAgeError != null) {
-                        PlayabilityRotationOutcome.Unplayable(lastAgeError)
+                    null -> return if (lastRetriableError != null) {
+                        PlayabilityRotationOutcome.Unplayable(lastRetriableError)
                     } else {
                         PlayabilityRotationOutcome.CheckSkipped
                     }
                     PlayabilityCheckResult.Playable -> return PlayabilityRotationOutcome.Playable(client)
                     is PlayabilityCheckResult.Unplayable -> {
                         val err = result.error
-                        if (err is StreamError.AgeRestricted) {
-                            lastAgeError = err
+                        if (err is StreamError.AgeRestricted || !err.isPermanent) {
+                            lastRetriableError = err
                             continue
                         }
                         return PlayabilityRotationOutcome.Unplayable(err)
                     }
                 }
             }
-            return if (lastAgeError != null) {
-                PlayabilityRotationOutcome.Unplayable(lastAgeError)
+            return if (lastRetriableError != null) {
+                PlayabilityRotationOutcome.Unplayable(lastRetriableError)
             } else {
                 PlayabilityRotationOutcome.CheckSkipped
             }

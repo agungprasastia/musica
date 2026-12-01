@@ -190,6 +190,64 @@ class ChromeRecompositionUiTest {
             navBarRecompositions.get(),
         )
     }
+
+    @Test
+    fun playbackProgressTicks_doNotRecomposeInlineMiniPlayer() {
+        val playerStateFlow = MutableStateFlow(PlayerUiState(currentSong = testSong, isPlaying = true))
+        val progressFlow = MutableStateFlow(PlaybackProgress(positionMs = 0L, durationMs = 240_000L, bufferedMs = 30_000L))
+
+        val inlineMiniRecompositions = AtomicInteger(0)
+        val progressReaderRecompositions = AtomicInteger(0)
+
+        composeRule.setContent {
+            MusicaTheme(themeMode = ThemeMode.DARK) {
+                val playerState by playerStateFlow.collectAsState()
+                val hazeState = remember { HazeState() }
+                val noop = remember { {} }
+                val countProgress = remember { { progressReaderRecompositions.incrementAndGet(); Unit } }
+                val countInline = remember { { inlineMiniRecompositions.incrementAndGet(); Unit } }
+
+                Column {
+                    ScopedProgressReader(
+                        progressFlow = progressFlow,
+                        onRecompose = countProgress,
+                    )
+                    TrackedMiniPlayer(
+                        playerState = playerState,
+                        hazeState = hazeState,
+                        onExpand = noop,
+                        onTogglePlayPause = noop,
+                        onSkipNext = noop,
+                        onSkipPrevious = noop,
+                        onRecompose = countInline,
+                        inlineMode = true,
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        val initialInline = inlineMiniRecompositions.get()
+        val initialProgress = progressReaderRecompositions.get()
+
+        for (tick in 1..10) {
+            composeRule.runOnUiThread {
+                progressFlow.value = PlaybackProgress(
+                    positionMs = tick * 250L,
+                    durationMs = 240_000L,
+                    bufferedMs = 30_000L + tick * 500L,
+                )
+            }
+            composeRule.waitForIdle()
+        }
+
+        assertTrue(progressReaderRecompositions.get() >= initialProgress + 10)
+        assertEquals(
+            "Inline MiniPlayer must not recompose on PlaybackProgress ticks",
+            initialInline,
+            inlineMiniRecompositions.get(),
+        )
+    }
 }
 
 @Composable
@@ -211,6 +269,7 @@ private fun TrackedMiniPlayer(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onRecompose: () -> Unit,
+    inlineMode: Boolean = false,
 ) {
     SideEffect { onRecompose() }
     MiniPlayer(
@@ -221,6 +280,7 @@ private fun TrackedMiniPlayer(
         onTogglePlayPause = onTogglePlayPause,
         onSkipNext = onSkipNext,
         onSkipPrevious = onSkipPrevious,
+        inlineMode = inlineMode,
     )
 }
 

@@ -16,23 +16,25 @@
     *** Companion;
 }
 
-# InnerTubeX: keep kotlinx.serialization models, generated serializers, and companions only
--keep,includedescriptorclasses class com.metrolist.innertubex.models.**$$serializer { *; }
--keepclassmembers class com.metrolist.innertubex.models.** {
+# InnerTubeX: keep kotlinx.serialization models, cipher configs, generated serializers, and companions
+-keep,includedescriptorclasses class com.metrolist.innertubex.**$$serializer { *; }
+-keepclassmembers class com.metrolist.innertubex.** {
     *** Companion;
 }
--keep @kotlinx.serialization.Serializable class com.metrolist.innertubex.models.** { *; }
+-keep @kotlinx.serialization.Serializable class com.metrolist.innertubex.** { *; }
 -dontwarn com.metrolist.innertubex.**
 
-# NewPipeExtractor: keep YouTube extractor entry points and localization types used at runtime
+# NewPipeExtractor: keep YouTube extractor entry points, localization, and JSON parser types used at runtime
 -keep class org.schabi.newpipe.extractor.ServiceList { *; }
 -keep class org.schabi.newpipe.extractor.NewPipe { *; }
 -keep class org.schabi.newpipe.extractor.services.youtube.** { *; }
 -keep class org.schabi.newpipe.extractor.localization.** { *; }
 -keep class org.schabi.newpipe.extractor.utils.Utils { *; }
+-keep class com.grack.nanojson.** { *; }
 -dontwarn org.schabi.newpipe.extractor.**
 
 # Rhino JS runtime (used by NewPipeExtractor for YouTube signature/n-param deciphering)
+-keep class org.mozilla.classfile.** { *; }
 -keep class org.mozilla.javascript.Context { *; }
 -keep class org.mozilla.javascript.ContextFactory { *; }
 -keep class org.mozilla.javascript.Scriptable { *; }

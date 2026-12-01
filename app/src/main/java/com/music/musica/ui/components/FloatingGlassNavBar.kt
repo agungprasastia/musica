@@ -37,26 +37,32 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -68,8 +74,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.music.musica.ui.components.backdrop.opticalLiquidGlass
+import com.music.musica.ui.components.backdrop.recordAppBackdrop
+import com.music.musica.ui.components.backdrop.rememberAppBackdropLayer
+import com.music.musica.ui.haptics.LocalMusicaHaptics
+import com.music.musica.ui.haptics.MusicaHaptic
 import dev.chrisbanes.haze.HazeState
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Immutable
@@ -110,9 +120,10 @@ internal fun computeNavLandedIndex(position: Float, tabCount: Int): Int {
 /**
  * Musica floating Liquid Glass capsule navigation bar with:
  * - True 50% capsule geometry (62dp height, 19dp gutter, 4dp pill inset, 440dp max tablet width)
- * - High-contrast adaptive white/black glass content tints (26dp glyph + 10sp tracked label)
+ * - Optical AGSL Liquid Glass refraction + chromatic dispersion on API 33+ (Haze fallback on older APIs)
+ * - 3-spring 1/240s Euler magnifying [GlassSelectionPill] lifting 9dp past the bar with ±12%
+ *   acceleration squash and clean hand-off back to the flat resting pill at 92% travel
  * - Horizontal drag-to-scrub across tabs with haptic ticks & elastic edge resistance
- * - Lifted elastic stretch/squash physics on the sliding active capsule
  * - Active-tab re-tap support (scroll-to-top / clear overlay)
  */
 @Composable
@@ -125,22 +136,23 @@ fun FloatingGlassNavBar(
     modifier: Modifier = Modifier,
     onDarkBackdrop: Boolean = false,
     onActiveTabTap: (Int) -> Unit = {},
+    searchTabModifier: Modifier = Modifier,
 ) {
     if (tabs.isEmpty()) return
-    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val haptics = LocalMusicaHaptics.current
     val density = LocalDensity.current
     val reduceAnimation = LocalReduceAnimation.current
     val isDark = onDarkBackdrop || MaterialTheme.colorScheme.background.luminance() < 0.5f
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val pillShape = RoundedCornerShape(percent = 50)
-    val activePillShape = RoundedCornerShape(24.dp)
+    val pillShape = remember { RoundedCornerShape(percent = 50) }
     val capsuleColor = when {
         onDarkBackdrop -> Color.White.copy(alpha = 0.16f)
         frostedGlassEnabled -> glassIndicatorColor()
         isDark -> Color.White.copy(alpha = 0.14f)
         else -> Color.Black.copy(alpha = 0.09f)
     }
-    val liftedRimColor = if (isDark) Color.White.copy(alpha = 0.30f) else Color.Black.copy(alpha = 0.14f)
+    val restingRim = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
     val contentBase = when {
         onDarkBackdrop -> Color.White
         frostedGlassEnabled -> glassContentColor()
@@ -159,29 +171,28 @@ fun FloatingGlassNavBar(
     val currentOnSelectTab by rememberUpdatedState(onSelectTab)
     val currentIsRtl by rememberUpdatedState(isRtl)
 
+    val pillMotion = remember(scope) { GlassPillMotion(scope, safeSelectedIndex) }
     var scrubbing by remember { mutableStateOf(false) }
     var scrubTabFloat by remember { mutableFloatStateOf(safeSelectedIndex.toFloat()) }
     var innerWidthPx by remember { mutableIntStateOf(0) }
+    var innerHeightPx by remember { mutableIntStateOf(0) }
 
-    val targetFloat = if (scrubbing) scrubTabFloat else safeSelectedIndex.toFloat()
-    val animatedIndex by animateFloatAsState(
-        targetValue = targetFloat,
-        animationSpec = when {
-            reduceAnimation -> snap()
-            scrubbing -> spring(dampingRatio = 0.92f, stiffness = 900f)
-            else -> spring(dampingRatio = 0.72f, stiffness = 320f)
-        },
-        label = "nav_pill_index",
-    )
-    val liftProgress by animateFloatAsState(
-        targetValue = if (scrubbing && !reduceAnimation) 1f else 0f,
-        animationSpec = if (reduceAnimation) snap() else spring(dampingRatio = 0.72f, stiffness = 420f),
-        label = "nav_pill_lift",
-    )
-    // Elastic liquid stretch/squash proportional to travel lag + subtle lift while held
-    val travelLag = if (reduceAnimation) 0f else abs(targetFloat - animatedIndex).coerceAtMost(1.0f)
-    val pillScaleX = 1f + travelLag * 0.16f + liftProgress * 0.05f
-    val pillScaleY = 1f - travelLag * 0.08f + liftProgress * 0.06f
+    val barGlassExport = rememberAppBackdropLayer()
+    val tabRowExport = rememberAppBackdropLayer()
+
+    SideEffect {
+        pillMotion.reduceMotion = reduceAnimation
+        if (innerWidthPx > 0 && tabs.isNotEmpty()) {
+            val stepPx = innerWidthPx.toFloat() / tabs.size
+            pillMotion.stepDp = with(density) { stepPx.toDp().value }
+        }
+    }
+
+    LaunchedEffect(safeSelectedIndex) {
+        if (!scrubbing) {
+            pillMotion.animateTo(safeSelectedIndex)
+        }
+    }
 
     Box(
         modifier = modifier
@@ -195,195 +206,241 @@ fun FloatingGlassNavBar(
             modifier = Modifier
                 .widthIn(max = FLOATING_BAR_MAX_WIDTH)
                 .fillMaxWidth()
-                .heightIn(min = 62.dp)
-                .then(
-                    if (!frostedGlassEnabled) {
-                        Modifier.shadow(
-                            elevation = 14.dp,
-                            shape = pillShape,
-                            ambientColor = Color.Black.copy(alpha = 0.28f),
-                            spotColor = Color.Black.copy(alpha = 0.28f),
-                        )
-                    } else {
-                        Modifier
-                    },
-                )
-                .frostedGlass(
-                    hazeState = hazeState,
-                    shape = pillShape,
-                    enabled = frostedGlassEnabled,
-                    onDarkBackdrop = onDarkBackdrop,
-                )
-                .padding(4.dp)
-                .onSizeChanged { innerWidthPx = it.width }
-                .pointerInput(Unit) {
-                    try {
-                        var totalDrag = 0f
-                        var dragStartFloat = 0f
-                        var lastHapticIdx = 0
-                        var activeDrag = false
-                        detectHorizontalDragGestures(
-                            onDragStart = { start ->
-                                val count = currentTabCount
-                                if (count <= 1 || size.width <= 0) {
-                                    activeDrag = false
-                                    return@detectHorizontalDragGestures
-                                }
-                                val tabW = size.width.toFloat() / count
-                                val rawX = if (currentIsRtl) size.width - start.x else start.x
-                                val touchedTab = (rawX / tabW).toInt().coerceIn(0, count - 1)
-                                dragStartFloat = if (touchedTab == currentSelectedIndex) {
-                                    currentSelectedIndex.toFloat()
-                                } else {
-                                    touchedTab.toFloat()
-                                }
-                                totalDrag = 0f
-                                lastHapticIdx = dragStartFloat.roundToInt()
-                                scrubTabFloat = dragStartFloat
-                                scrubbing = true
-                                activeDrag = true
-                            },
-                            onDragEnd = {
-                                if (!activeDrag) return@detectHorizontalDragGestures
-                                activeDrag = false
-                                val landed = computeNavLandedIndex(scrubTabFloat, currentTabCount)
-                                scrubbing = false
-                                if (landed != currentSelectedIndex) {
-                                    currentOnSelectTab(landed)
-                                }
-                            },
-                            onDragCancel = {
-                                activeDrag = false
-                                scrubbing = false
-                            },
-                            onHorizontalDrag = { change, dragAmount ->
-                                if (!activeDrag) return@detectHorizontalDragGestures
-                                change.consume()
-                                val count = currentTabCount
-                                val tabW = size.width.toFloat() / count.coerceAtLeast(1)
-                                val dir = if (currentIsRtl) -1f else 1f
-                                totalDrag += dragAmount * dir
-                                val pos = computeNavScrubPosition(dragStartFloat, totalDrag, tabW, count)
-                                scrubTabFloat = pos
-                                val nearest = computeNavLandedIndex(pos, count)
-                                if (nearest != lastHapticIdx) {
-                                    lastHapticIdx = nearest
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                            },
-                        )
-                    } finally {
-                        scrubbing = false
-                    }
-                },
+                .heightIn(min = 62.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            val rimAlpha = maxOf(liftProgress, travelLag * 0.85f)
-
-            // Sliding elastic active capsule sized dynamically to the Row height (scales safely at 200% text)
-            val restingRim = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
-            val capsuleRimColor = if (rimAlpha > 0.05f) {
-                liftedRimColor.copy(alpha = (liftedRimColor.alpha * rimAlpha).coerceAtLeast(restingRim.alpha))
-            } else {
-                restingRim
-            }
-            if (innerWidthPx > 0) {
-                val tabWidthPx = innerWidthPx.toFloat() / tabs.size
-                val tabWidthDp = with(density) { tabWidthPx.toDp() }
-                Box(modifier = Modifier.matchParentSize()) {
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset((animatedIndex * tabWidthPx).roundToInt(), 0) }
-                            .width(tabWidthDp)
-                            .fillMaxHeight()
-                            .graphicsLayer {
-                                scaleX = pillScaleX
-                                scaleY = pillScaleY
-                            }
-                            .clip(activePillShape)
-                            .background(capsuleColor)
-                            .border(
-                                width = if (rimAlpha > 0.05f) 0.8.dp else 0.6.dp,
-                                color = capsuleRimColor,
-                                shape = activePillShape,
-                            ),
-                    )
-                }
-            }
-
-            Row(
+            // 1. Optical glass capsule shell + resting flat pill + recorded tab row
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 54.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val visualActiveIndex = if (scrubbing) {
-                    computeNavLandedIndex(scrubTabFloat, tabs.size)
-                } else {
-                    safeSelectedIndex
-                }
-                val labelStyle = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.sp,
-                    lineHeight = 13.sp,
-                    letterSpacing = 0.3.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                tabs.forEachIndexed { index, tab ->
-                    val active = visualActiveIndex == index
-                    val tint by animateColorAsState(
-                        targetValue = if (active) activeTint else inactiveTint,
-                        animationSpec = if (reduceAnimation) snap() else tween(180),
-                        label = "nav_tab_tint_$index",
+                    .heightIn(min = 62.dp)
+                    .then(
+                        if (!frostedGlassEnabled) {
+                            Modifier.shadow(
+                                elevation = 14.dp,
+                                shape = pillShape,
+                                ambientColor = Color.Black.copy(alpha = 0.28f),
+                                spotColor = Color.Black.copy(alpha = 0.28f),
+                            )
+                        } else {
+                            Modifier
+                        },
                     )
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (active && !reduceAnimation) 1.08f else 1f,
-                        animationSpec = if (reduceAnimation) snap() else spring(dampingRatio = 0.72f, stiffness = 320f),
-                        label = "nav_icon_scale_$index",
+                    .opticalLiquidGlass(
+                        shape = pillShape,
+                        hazeState = hazeState,
+                        enabled = frostedGlassEnabled,
+                        onDarkBackdrop = onDarkBackdrop,
+                        exportTo = if (!pillMotion.isFlat) barGlassExport else null,
                     )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 54.dp)
-                            .clip(pillShape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                role = Role.Tab,
-                            ) {
-                                scrubbing = false
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (index == safeSelectedIndex) {
-                                    onActiveTabTap(index)
-                                } else {
-                                    onSelectTab(index)
-                                }
-                            }
-                            .semantics { selected = active }
-                            .padding(vertical = 5.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .graphicsLayer {
-                                    scaleX = iconScale
-                                    scaleY = iconScale
+                    .padding(4.dp)
+                    .onSizeChanged {
+                        innerWidthPx = it.width
+                        innerHeightPx = it.height
+                    }
+                    .pointerInput(Unit) {
+                        try {
+                            var totalDrag = 0f
+                            var dragStartFloat = 0f
+                            var lastHapticIdx = 0
+                            var activeDrag = false
+                            detectHorizontalDragGestures(
+                                onDragStart = { start ->
+                                    val count = currentTabCount
+                                    if (count <= 1 || size.width <= 0) {
+                                        activeDrag = false
+                                        return@detectHorizontalDragGestures
+                                    }
+                                    val tabW = size.width.toFloat() / count
+                                    val rawX = if (currentIsRtl) size.width - start.x else start.x
+                                    val touchedTab = (rawX / tabW).toInt().coerceIn(0, count - 1)
+                                    dragStartFloat = if (touchedTab == currentSelectedIndex) {
+                                        currentSelectedIndex.toFloat()
+                                    } else {
+                                        touchedTab.toFloat()
+                                    }
+                                    totalDrag = 0f
+                                    lastHapticIdx = dragStartFloat.roundToInt()
+                                    scrubTabFloat = dragStartFloat
+                                    scrubbing = true
+                                    activeDrag = true
+                                    pillMotion.startDrag(dragStartFloat)
                                 },
-                        )
-                        Spacer(Modifier.height(1.dp))
-                        Text(
-                            text = tab.label,
-                            style = labelStyle,
-                            color = tint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
+                                onDragEnd = {
+                                    if (!activeDrag) return@detectHorizontalDragGestures
+                                    activeDrag = false
+                                    val landed = computeNavLandedIndex(scrubTabFloat, currentTabCount)
+                                    scrubbing = false
+                                    pillMotion.release(landed)
+                                    if (landed != currentSelectedIndex) {
+                                        currentOnSelectTab(landed)
+                                    }
+                                },
+                                onDragCancel = {
+                                    activeDrag = false
+                                    scrubbing = false
+                                    pillMotion.release(currentSelectedIndex)
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    if (!activeDrag) return@detectHorizontalDragGestures
+                                    change.consume()
+                                    val count = currentTabCount
+                                    val tabW = size.width.toFloat() / count.coerceAtLeast(1)
+                                    val dir = if (currentIsRtl) -1f else 1f
+                                    totalDrag += dragAmount * dir
+                                    val pos = computeNavScrubPosition(dragStartFloat, totalDrag, tabW, count)
+                                    scrubTabFloat = pos
+                                    pillMotion.dragTo(pos)
+                                    val nearest = computeNavLandedIndex(pos, count)
+                                    if (nearest != lastHapticIdx) {
+                                        lastHapticIdx = nearest
+                                        haptics.play(MusicaHaptic.Tick)
+                                    }
+                                },
+                            )
+                        } finally {
+                            scrubbing = false
+                        }
+                    },
+            ) {
+                // Resting flat pill sits underneath icons when settled (0 active frame ticks).
+                if (innerWidthPx > 0 && pillMotion.isFlat) {
+                    val tabWidthPx = innerWidthPx.toFloat() / tabs.size
+                    val tabWidthDp = with(density) { tabWidthPx.toDp() }
+                    Box(modifier = Modifier.matchParentSize()) {
+                        Box(
+                            modifier = Modifier
+                                .offset {
+                                    val visualSlot = if (isRtl) (tabs.lastIndex - pillMotion.position) else pillMotion.position
+                                    IntOffset((visualSlot * tabWidthPx).roundToInt(), 0)
+                                }
+                                .width(tabWidthDp)
+                                .fillMaxHeight()
+                                .drawBehind {
+                                    val radius = CornerRadius(size.height * 0.5f, size.height * 0.5f)
+                                    drawRoundRect(color = capsuleColor, cornerRadius = radius)
+                                    drawRoundRect(
+                                        color = restingRim,
+                                        cornerRadius = radius,
+                                        style = Stroke(width = 0.6.dp.toPx()),
+                                    )
+                                },
                         )
                     }
                 }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 54.dp)
+                        .recordAppBackdrop(
+                            backdrop = tabRowExport,
+                            enabled = !pillMotion.isFlat && frostedGlassEnabled,
+                            opaqueFloorColor = Color.Transparent,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val visualActiveIndex = if (scrubbing) {
+                        computeNavLandedIndex(scrubTabFloat, tabs.size)
+                    } else {
+                        safeSelectedIndex
+                    }
+                    val labelStyle = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                        letterSpacing = 0.3.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    tabs.forEachIndexed { index, tab ->
+                        val active = visualActiveIndex == index
+                        val tint by animateColorAsState(
+                            targetValue = if (active) activeTint else inactiveTint,
+                            animationSpec = if (reduceAnimation) snap() else tween(180),
+                            label = "nav_tab_tint_$index",
+                        )
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (active && !reduceAnimation) 1.08f else 1f,
+                            animationSpec = if (reduceAnimation) snap() else spring(dampingRatio = 0.72f, stiffness = 320f),
+                            label = "nav_icon_scale_$index",
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 54.dp)
+                                .then(if (index == tabs.lastIndex) searchTabModifier else Modifier)
+                                .clip(pillShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.Tab,
+                                ) {
+                                    scrubbing = false
+                                    if (index == safeSelectedIndex) {
+                                        haptics.play(MusicaHaptic.Tick)
+                                        onActiveTabTap(index)
+                                    } else {
+                                        haptics.play(MusicaHaptic.Select)
+                                        onSelectTab(index)
+                                    }
+                                }
+                                .semantics { selected = active }
+                                .padding(vertical = 5.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    },
+                            )
+                            Spacer(Modifier.height(1.dp))
+                            Text(
+                                text = tab.label,
+                                style = labelStyle,
+                                color = tint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Raised magnifying refractive selection pill drawn ABOVE the bar while in motion
+            //    so it can inflate 9dp taller than the bar without clipping or relayout jitter.
+            if (!pillMotion.isFlat && innerWidthPx > 0 && innerHeightPx > 0) {
+                val insetPx = with(density) { 4.dp.toPx() }
+                val growPx = with(density) { PILL_GROW_HEIGHT.toPx() }
+                val tabWidthPx = innerWidthPx.toFloat() / tabs.size
+                val restSize = Size(tabWidthPx, innerHeightPx.toFloat())
+                val liftedSize = Size(tabWidthPx + growPx * 0.9f, innerHeightPx.toFloat() + growPx)
+                GlassSelectionPill(
+                    motion = pillMotion,
+                    fillColor = capsuleColor,
+                    barGlass = barGlassExport,
+                    tabRow = tabRowExport,
+                    frostedGlassEnabled = frostedGlassEnabled,
+                    onDarkBackdrop = onDarkBackdrop,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .pillPlacement(
+                            center = {
+                                val visualSlot = if (isRtl) (tabs.lastIndex - pillMotion.position) else pillMotion.position
+                                Offset(
+                                    x = insetPx + (visualSlot + 0.5f) * tabWidthPx,
+                                    y = insetPx + innerHeightPx * 0.5f,
+                                )
+                            },
+                            size = { pillMotion.liveSize(restSize, liftedSize) },
+                        ),
+                )
             }
         }
     }
@@ -404,11 +461,11 @@ fun FloatingGlassNavRail(
     onActiveTabTap: (Int) -> Unit = {},
 ) {
     if (tabs.isEmpty()) return
-    val haptics = LocalHapticFeedback.current
+    val haptics = LocalMusicaHaptics.current
     val reduceAnimation = LocalReduceAnimation.current
     val isDark = onDarkBackdrop || MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val railShape = RoundedCornerShape(28.dp)
-    val itemShape = RoundedCornerShape(20.dp)
+    val railShape = remember { ContinuousCornerShape(28.dp) }
+    val itemShape = remember { ContinuousCornerShape(20.dp) }
     val capsuleColor = when {
         onDarkBackdrop -> Color.White.copy(alpha = 0.16f)
         frostedGlassEnabled -> glassIndicatorColor()
@@ -496,10 +553,11 @@ fun FloatingGlassNavRail(
                             indication = null,
                             role = Role.Tab,
                         ) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (index == safeSelectedIndex) {
+                                haptics.play(MusicaHaptic.Tick)
                                 onActiveTabTap(index)
                             } else {
+                                haptics.play(MusicaHaptic.Select)
                                 onSelectTab(index)
                             }
                         }

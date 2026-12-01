@@ -1,10 +1,12 @@
 package com.music.musica.ui.player
 
-import android.os.Build
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateTo
+import androidx.compose.animation.core.isFinished
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -13,24 +15,18 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -47,17 +43,26 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.music.musica.R
-import kotlinx.coroutines.launch
 
 private const val PLAY_PRESS_SCALE = 0.90f
 private const val PLAY_SPRING_DAMPING = 0.68f
 private const val PLAY_SPRING_STIFFNESS = 170f
 private const val SKIP_CONVEYOR_MS = 600
+private const val SKIP_FRONT_GONE = 0.35f
+private const val SKIP_SETTLED = 0.90f
+private const val SKIP_NEW_ONSET = 0.28f
+private const val SKIP_MAX_START_SLOPE = 2f
 private const val FULL_BLEED_FADE_FRACTION = 0.42f
 
 internal fun smootherStepCurve(t: Float): Float {
     val c = t.coerceIn(0f, 1f)
     return c * c * c * (c * (c * 6f - 15f) + 10f)
+}
+
+/** Keep the interrupted cycle and at most one pending cycle so rapid skips never build a backlog. */
+internal fun nextSkipTargetCycles(currentCycles: Float, existingTarget: Float): Float {
+    val boundary = currentCycles - (currentCycles % 1f) + 1f
+    return if (currentCycles < existingTarget) boundary + 1f else boundary
 }
 
 /**
@@ -99,10 +104,10 @@ internal fun Modifier.artworkBottomFade(
 }
 
 /**
- * Tactile Play/Pause button (`74.dp` icon in a `92.dp` hit zone):
+ * Tactile Play/Pause button (`70.dp` contour-morph glyph in a `78.dp` hit zone):
  * - Spring press scale (`0.90f`, damping `0.68f`, stiffness `170f`)
- * - Subtle draw-only circular press halo disc
- * - API 31+ cross-blur morph between Play and Pause glyphs
+ * - Feathered radial circular press halo disc
+ * - True 256-sample vector contour morph + pinch-rebound pulse + API 31+ in-layer blur morph
  */
 @Composable
 internal fun TactilePlayPauseButton(
@@ -126,18 +131,8 @@ internal fun TactilePlayPauseButton(
     )
     val discAlpha by animateFloatAsState(
         targetValue = if (pressed) 0.16f else 0f,
-        animationSpec = tween(durationMillis = if (pressed) 90 else 220),
+        animationSpec = tween(durationMillis = if (pressed) 55 else 150),
         label = "play_press_disc",
-    )
-
-    val morph by animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = if (reduceAnimation) {
-            tween(0)
-        } else {
-            tween(durationMillis = 240, easing = FastOutSlowInEasing)
-        },
-        label = "play_pause_morph",
     )
 
     val playLabel = stringResource(if (isPlaying) R.string.action_pause else R.string.action_play)
@@ -145,12 +140,20 @@ internal fun TactilePlayPauseButton(
     Box(
         modifier = modifier
             .size(78.dp)
-            .drawBehind {
-                if (discAlpha > 0.005f) {
-                    drawCircle(
-                        color = Color.White.copy(alpha = discAlpha),
-                        radius = size.minDimension * 0.46f,
-                    )
+            .drawWithCache {
+                val radius = size.minDimension * 0.48f
+                val brush = Brush.radialGradient(
+                    0f to Color.White,
+                    0.90f to Color.White,
+                    1f to Color.Transparent,
+                    center = Offset(size.width * 0.5f, size.height * 0.5f),
+                    radius = radius,
+                )
+                onDrawBehind {
+                    val a = discAlpha
+                    if (a > 0.005f) {
+                        drawCircle(brush = brush, radius = radius, alpha = a)
+                    }
                 }
             }
             .graphicsLayer {
@@ -173,66 +176,24 @@ internal fun TactilePlayPauseButton(
                 modifier = Modifier.size(34.dp),
             )
         } else {
-            // Cross-morph Play <-> Pause with subtle mid-transition Gaussian blur on API 31+
-            val playAlpha = (1f - morph).coerceIn(0f, 1f)
-            val pauseAlpha = morph.coerceIn(0f, 1f)
-            val playScale = 0.72f + 0.28f * playAlpha
-            val pauseScale = 0.72f + 0.28f * pauseAlpha
-            val playBlur = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceAnimation) {
-                (morph * 6f).dp
-            } else 0.dp
-            val pauseBlur = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceAnimation) {
-                ((1f - morph) * 6f).dp
-            } else 0.dp
-
-            if (playAlpha > 0.01f) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = if (!isPlaying) playLabel else null,
-                    tint = Color.White,
-                    modifier = Modifier
-                        .size(70.dp)
-                        .graphicsLayer {
-                            alpha = playAlpha
-                            scaleX = playScale
-                            scaleY = playScale
-                        }
-                        .then(
-                            if (playBlur > 0.2.dp) {
-                                Modifier.blur(playBlur, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                            } else Modifier,
-                        ),
-                )
-            }
-            if (pauseAlpha > 0.01f) {
-                Icon(
-                    imageVector = Icons.Rounded.Pause,
-                    contentDescription = if (isPlaying) playLabel else null,
-                    tint = Color.White,
-                    modifier = Modifier
-                        .size(70.dp)
-                        .graphicsLayer {
-                            alpha = pauseAlpha
-                            scaleX = pauseScale
-                            scaleY = pauseScale
-                        }
-                        .then(
-                            if (pauseBlur > 0.2.dp) {
-                                Modifier.blur(pauseBlur, edgeTreatment = BlurredEdgeTreatment.Unbounded)
-                            } else Modifier,
-                        ),
-                )
-            }
+            PlayPauseMorphGlyph(
+                isPlaying = isPlaying,
+                tint = Color.White,
+                contentDescription = playLabel,
+                reduceAnimation = reduceAnimation,
+                enableBlurMorph = true,
+                modifier = Modifier.size(64.dp),
+            )
         }
     }
 }
 
 /**
- * Tactile double-arrowhead Skip button (`53.dp` canvas scaled `scaleY = 0.85f` in a `64.dp` touch target)
- * with `600ms` conveyor animation on tap:
- * - Front arrowhead shrinks out forward
- * - Back arrowhead slides into the front slot
- * - New arrowhead grows into the back slot
+ * Tactile double-arrowhead Skip button with `AnimationState` + monotone cubic Hermite velocity
+ * continuation across rapid taps:
+ * - Front arrowhead shrinks out forward (`0..0.35`)
+ * - Back arrowhead glides into the front slot on a smooth cubic Hermite trip (`0..0.90`)
+ * - New arrowhead grows into the back slot (`0.28..0.90`)
  */
 @Composable
 internal fun SkipConveyorButton(
@@ -242,12 +203,15 @@ internal fun SkipConveyorButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     iconSize: Dp = 53.dp,
+    hitSize: Dp = 64.dp,
+    tint: Color = Color.White,
+    showPressDisc: Boolean = true,
 ) {
-    val scope = rememberCoroutineScope()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
 
-    val conveyor = remember { Animatable(0f) }
+    var cycles by remember { mutableStateOf(AnimationState(0f)) }
+    var targetCycles by remember { mutableFloatStateOf(0f) }
     var triggerCount by remember { mutableIntStateOf(0) }
 
     val pressScale by animateFloatAsState(
@@ -256,33 +220,61 @@ internal fun SkipConveyorButton(
         label = "skip_press_scale",
     )
     val discAlpha by animateFloatAsState(
-        targetValue = if (pressed) 0.14f else 0f,
-        animationSpec = tween(durationMillis = if (pressed) 90 else 220),
+        targetValue = if (pressed && showPressDisc) 0.14f else 0f,
+        animationSpec = tween(durationMillis = if (pressed) 50 else 130),
         label = "skip_press_disc",
     )
 
-    LaunchedEffect(triggerCount) {
-        if (triggerCount == 0 || reduceAnimation) return@LaunchedEffect
-        conveyor.snapTo(0f)
-        conveyor.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = SKIP_CONVEYOR_MS, easing = LinearOutSlowInEasing),
-        )
-        conveyor.snapTo(0f)
+    LaunchedEffect(triggerCount, reduceAnimation) {
+        val target = targetCycles
+        val distance = target - cycles.value
+        if (reduceAnimation) {
+            cycles = AnimationState(target)
+        } else if (distance > 0.001f) {
+            val continuing = !cycles.isFinished
+            val velocity = if (continuing && cycles.velocity > 0f) {
+                cycles.velocity
+            } else {
+                distance * 1000f / SKIP_CONVEYOR_MS
+            }
+            val duration = minOf(
+                SKIP_CONVEYOR_MS,
+                (SKIP_MAX_START_SLOPE * distance * 1000f / velocity).toInt(),
+            ).coerceAtLeast(1)
+            val slope = (velocity * duration / (distance * 1000f)).coerceIn(0f, SKIP_MAX_START_SLOPE)
+            cycles.animateTo(
+                targetValue = target,
+                animationSpec = tween(
+                    durationMillis = duration,
+                    easing = Easing { t ->
+                        (slope - 1f) * t * t * t + 2f * (1f - slope) * t * t + slope * t
+                    },
+                ),
+                sequentialAnimation = continuing,
+            )
+        }
     }
 
     val arrowPath = remember { Path() }
 
     Box(
         modifier = modifier
-            .size(64.dp)
+            .size(hitSize)
             .semantics { this.contentDescription = contentDescription }
-            .drawBehind {
-                if (discAlpha > 0.005f) {
-                    drawCircle(
-                        color = Color.White.copy(alpha = discAlpha),
-                        radius = size.minDimension * 0.45f,
-                    )
+            .drawWithCache {
+                val radius = size.minDimension * 0.47f
+                val brush = Brush.radialGradient(
+                    0f to tint,
+                    0.90f to tint,
+                    1f to Color.Transparent,
+                    center = Offset(size.width * 0.5f, size.height * 0.5f),
+                    radius = radius,
+                )
+                onDrawBehind {
+                    val a = discAlpha
+                    if (showPressDisc && a > 0.005f) {
+                        drawCircle(brush = brush, radius = radius, alpha = a)
+                    }
                 }
             }
             .graphicsLayer {
@@ -296,9 +288,8 @@ internal fun SkipConveyorButton(
                 onClickLabel = contentDescription,
                 onClick = {
                     if (!reduceAnimation) {
+                        targetCycles = nextSkipTargetCycles(cycles.value, targetCycles)
                         triggerCount++
-                    } else {
-                        scope.launch { conveyor.snapTo(0f) }
                     }
                     onClick()
                 },
@@ -321,7 +312,7 @@ internal fun SkipConveyorButton(
             val backCx = w * 0.30f
             val frontCx = w * 0.68f
             val step = frontCx - backCx
-            val t = conveyor.value
+            val p = cycles.value % 1f
 
             fun drawArrowhead(cx: Float, scale: Float, alpha: Float) {
                 if (scale <= 0.02f || alpha <= 0.02f) return
@@ -329,7 +320,6 @@ internal fun SkipConveyorButton(
                 val hw = triW * 0.5f
                 val hh = triH * 0.5f
                 val corner = hh * 0.14f
-                // Rounded-tip right-pointing triangle centered at (cx, cy)
                 arrowPath.moveTo(cx - hw, cy - hh + corner)
                 arrowPath.quadraticTo(cx - hw, cy - hh, cx - hw + corner, cy - hh + corner * 0.5f)
                 arrowPath.lineTo(cx + hw - corner, cy - corner * 0.6f)
@@ -340,32 +330,40 @@ internal fun SkipConveyorButton(
                 withTransform({
                     scale(scaleX = scale, scaleY = scale, pivot = Offset(cx, cy))
                 }) {
-                    drawPath(path = arrowPath, color = Color.White.copy(alpha = alpha))
+                    drawPath(path = arrowPath, color = tint.copy(alpha = alpha * tint.alpha))
                 }
             }
 
-            if (t <= 0.001f || t >= 0.999f) {
+            if (p <= 0.001f || p >= SKIP_SETTLED) {
                 drawArrowhead(backCx, 1f, 1f)
                 drawArrowhead(frontCx, 1f, 1f)
             } else {
-                val eased = smootherStepCurve(t)
-                // 1. Outgoing front arrow shrinks & fades slightly forward
+                val contraction = (p / SKIP_FRONT_GONE).coerceIn(0f, 1f)
+                val frontSmooth = contraction * contraction * (3f - 2f * contraction)
+                val frontScale = 1f - frontSmooth
+                val c2 = contraction * contraction
+                val frontAlpha = 1f - c2 * c2 * (3f - 2f * c2)
+
+                val tTravel = (p / SKIP_SETTLED).coerceIn(0f, 1f)
+                val survivorTravel = tTravel + tTravel * tTravel * (1f - tTravel)
+
+                val tGrow = ((p - SKIP_NEW_ONSET) / (SKIP_SETTLED - SKIP_NEW_ONSET)).coerceIn(0f, 1f)
+                val growth = tGrow * tGrow * (3f - 2f * tGrow)
+
                 drawArrowhead(
-                    cx = frontCx + step * 0.24f * eased,
-                    scale = (1f - eased).coerceIn(0f, 1f),
-                    alpha = (1f - eased * 1.15f).coerceIn(0f, 1f),
+                    cx = frontCx + step * 0.14f * frontSmooth,
+                    scale = frontScale,
+                    alpha = frontAlpha,
                 )
-                // 2. Back arrow glides smoothly into the front slot
                 drawArrowhead(
-                    cx = backCx + step * eased,
+                    cx = backCx + step * survivorTravel,
                     scale = 1f,
                     alpha = 1f,
                 )
-                // 3. New arrow grows into the back slot
                 drawArrowhead(
-                    cx = backCx - step * 0.24f * (1f - eased),
-                    scale = eased,
-                    alpha = (eased * 1.25f).coerceIn(0f, 1f),
+                    cx = backCx - step * 0.14f * (1f - growth),
+                    scale = growth,
+                    alpha = growth,
                 )
             }
         }
