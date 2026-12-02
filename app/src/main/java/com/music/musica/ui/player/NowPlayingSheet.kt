@@ -497,9 +497,12 @@ fun NowPlayingSheet(
                     NowPlayingTab.QUEUE -> {
                         QueuePanel(
                             queue = playerState.queue,
+                            queueItems = playerState.queueItems,
                             currentIndex = playerState.currentIndex,
                             isPlaying = playerState.isPlaying,
                             autoplayEnabled = playerState.autoplayEnabled,
+                            repeatMode = playerState.repeatMode,
+                            playbackSourceLabel = playerState.playbackSourceLabel,
                             onSelectIndex = { idx ->
                                 lastSwipeDirection = 0
                                 onSelectQueueIndex(idx)

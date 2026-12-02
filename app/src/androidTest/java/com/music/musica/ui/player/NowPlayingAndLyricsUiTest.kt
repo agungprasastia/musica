@@ -10,6 +10,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.music.musica.R
@@ -17,6 +18,8 @@ import com.music.musica.core.model.AlbumRef
 import com.music.musica.core.model.ArtistRef
 import com.music.musica.core.model.LyricsSourceId
 import com.music.musica.core.model.NerdStats
+import com.music.musica.core.model.QueueTier
+import com.music.musica.core.model.RepeatMode
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.ThemeMode
 import com.music.musica.core.model.UiState
@@ -30,6 +33,7 @@ import com.music.musica.playback.AudioOutputKind
 import com.music.musica.playback.AudioOutputRouter
 import com.music.musica.playback.PlaybackProgress
 import com.music.musica.playback.PlayerUiState
+import com.music.musica.playback.QueueManager
 import com.music.musica.ui.theme.MusicaTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -416,5 +420,123 @@ class NowPlayingAndLyricsUiTest {
 
         // Translation / romanization notice renders even while displayMode remains ORIGINAL
         composeRule.onNodeWithText(noticeText).assertIsDisplayed()
+    }
+
+    @Test
+    fun queuePanel_rendersThreeTierSectionsAndSyncsRepeatAutoplayToggles() {
+        val qm = QueueManager(kotlin.random.Random(7))
+        val c1 = sampleSong
+        val c2 = Song("c2", "Paranoid Android", listOf(ArtistRef("Radiohead")))
+        val c3 = Song("c3", "Karma Police", listOf(ArtistRef("Radiohead")))
+        val u1 = Song("u1", "User Queued Track", listOf(ArtistRef("Muse")))
+        val a1 = Song("a1", "Autoplay Radio Pick", listOf(ArtistRef("Thom Yorke")))
+        qm.setQueue(listOf(c1, c2, c3), startIndex = 0)
+        qm.playNext(u1)
+        qm.appendAutoplaySongs(listOf(a1))
+
+        var autoplayOn by mutableStateOf(true)
+        fun snapshot() = PlayerUiState(
+            currentSong = qm.currentSong,
+            queue = qm.queue,
+            queueItems = qm.items,
+            currentIndex = qm.currentIndex,
+            isPlaying = false,
+            shuffleEnabled = qm.shuffleEnabled,
+            repeatMode = qm.repeatMode,
+            autoplayEnabled = autoplayOn,
+            playbackSourceLabel = "OK Computer",
+        )
+        var playerState by mutableStateOf(snapshot())
+        val progress = PlaybackProgress(positionMs = 1_000L, durationMs = 299_000L)
+
+        composeRule.setContent {
+            MusicaTheme(themeMode = ThemeMode.DARK) {
+                NowPlayingSheet(
+                    playerState = playerState,
+                    progressProvider = { progress },
+                    isLiked = false,
+                    fullBleedCoverArt = true,
+                    reduceAnimation = true,
+                    lyricsContent = { _, _ -> },
+                    onDismiss = {},
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekTo = {},
+                    onToggleShuffle = {
+                        qm.toggleShuffle()
+                        playerState = snapshot()
+                    },
+                    onCycleRepeat = {
+                        val prev = qm.repeatMode
+                        val next = qm.cycleRepeatMode()
+                        if (next == RepeatMode.ALL) {
+                            qm.stashAutoplayTracks()
+                        } else if (prev == RepeatMode.ALL) {
+                            qm.restoreAutoplayTracks(autoplayEnabled = autoplayOn)
+                        }
+                        playerState = snapshot()
+                    },
+                    onToggleLike = {},
+                    onToggleAutoplay = { enabled ->
+                        autoplayOn = enabled
+                        if (!enabled) {
+                            qm.dropAutoplayTracks()
+                            qm.clearAutoplayStash()
+                        }
+                        playerState = snapshot()
+                    },
+                    onSelectQueueIndex = {},
+                    onMoveQueueItem = { _, _ -> },
+                    onRemoveQueueItem = {},
+                    onClearUpcomingQueue = {
+                        qm.clearUserQueue()
+                        playerState = snapshot()
+                    },
+                    onOpenMoreActions = {},
+                )
+            }
+        }
+
+        // Open Queue tab -> all three sections render cleanly
+        composeRule.onNodeWithContentDescription(context.getString(R.string.player_queue)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.queue_next_in_queue)).assertIsDisplayed()
+        composeRule.onNodeWithText("User Queued Track").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.queue_next_from, "OK Computer")).assertIsDisplayed()
+        composeRule.onNodeWithText("Paranoid Android").assertIsDisplayed()
+
+        // Tapping Clear removes ONLY USER_QUEUE, preserving CONTEXT and AUTOPLAY
+        composeRule.onNodeWithText(context.getString(R.string.action_clear)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("User Queued Track").assertDoesNotExist()
+        composeRule.onNodeWithText("Paranoid Android").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.player_autoplay)).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Autoplay Radio Pick").performScrollTo().assertIsDisplayed()
+
+        // Cycling Repeat OFF -> ALL stashes AutoPlay tracks and hides AutoPlay section
+        composeRule.onNodeWithContentDescription(context.getString(R.string.player_repeat)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(RepeatMode.ALL, playerState.repeatMode)
+        composeRule.onNodeWithText("Autoplay Radio Pick").assertDoesNotExist()
+
+        // Cycling Repeat ALL -> ONE restores stashed AutoPlay tracks immediately
+        composeRule.onNodeWithContentDescription(context.getString(R.string.player_repeat)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(RepeatMode.ONE, playerState.repeatMode)
+        composeRule.onNodeWithText("Autoplay Radio Pick").performScrollTo().assertIsDisplayed()
+
+        // Toggling Autoplay OFF removes AutoPlay tracks and hides section
+        composeRule.onNodeWithContentDescription(context.getString(R.string.player_autoplay)).performClick()
+        composeRule.waitForIdle()
+        assertEquals(false, playerState.autoplayEnabled)
+        assertEquals(0, playerState.queueItems.count { it.tier == QueueTier.AUTOPLAY })
+        composeRule.onNodeWithText("Autoplay Radio Pick").assertDoesNotExist()
+
+        // Toggling Shuffle reorders upcoming CONTEXT tracks
+        composeRule.onNodeWithContentDescription(context.getString(R.string.action_shuffle)).performClick()
+        composeRule.waitForIdle()
+        assertTrue(playerState.shuffleEnabled)
+        assertEquals(listOf(sampleSong.videoId, "c3", "c2"), playerState.queue.map { it.videoId })
     }
 }

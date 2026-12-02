@@ -2,8 +2,24 @@ package com.music.musica.playback
 
 import androidx.compose.runtime.Immutable
 import com.music.musica.core.model.NerdStats
+import com.music.musica.core.model.QueueTier
 import com.music.musica.core.model.RepeatMode
 import com.music.musica.core.model.Song
+
+/**
+ * One entry in the live playback queue carrying its stable identity, [QueueTier],
+ * and optional canonical collection index (used for deterministic unshuffle).
+ */
+@Immutable
+data class QueueItem(
+    val song: Song,
+    val tier: QueueTier = QueueTier.CONTEXT,
+    val entryId: String = "",
+    val canonicalIndex: Int? = null,
+) {
+    val fromAutoplay: Boolean
+        get() = tier == QueueTier.AUTOPLAY
+}
 
 /**
  * High-frequency playback progress ticks (~4 Hz) isolated from [PlayerUiState] so root chrome
@@ -26,6 +42,7 @@ data class PlaybackProgress(
 data class PlayerUiState(
     val currentSong: Song? = null,
     val queue: List<Song> = emptyList(),
+    val queueItems: List<QueueItem> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,

@@ -1,7 +1,9 @@
 package com.music.musica.ui.player
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -16,26 +18,31 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,10 +65,13 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.music.musica.R
+import com.music.musica.core.model.QueueTier
+import com.music.musica.core.model.RepeatMode
 import com.music.musica.core.model.Song
-import com.music.musica.ui.components.AnimatedPlayingBars
+import com.music.musica.playback.QueueItem
 import com.music.musica.ui.components.ArtworkImage
 import com.music.musica.ui.components.ContinuousCornerShape
 import com.music.musica.ui.components.ExplicitSongTitle
@@ -72,12 +82,67 @@ import com.music.musica.ui.theme.MusicaAccentRed
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
+private val QUEUE_ROW_MOTION = tween<IntOffset>(durationMillis = 200, easing = FastOutSlowInEasing)
+
+private data class QueueRowModel(
+    val timelineIndex: Int,
+    val item: QueueItem,
+    val key: String,
+)
+
+private data class SectionedQueue(
+    val history: List<QueueRowModel> = emptyList(),
+    val userQueue: List<QueueRowModel> = emptyList(),
+    val context: List<QueueRowModel> = emptyList(),
+    val autoplay: List<QueueRowModel> = emptyList(),
+)
+
+private fun splitQueueSections(
+    items: List<QueueItem>,
+    currentIndex: Int,
+): SectionedQueue {
+    if (items.isEmpty() || currentIndex !in items.indices) return SectionedQueue()
+    val seen = HashMap<String, Int>(items.size)
+    val usedKeys = HashSet<String>(items.size)
+
+    fun row(index: Int, prefix: String): QueueRowModel {
+        val item = items[index]
+        val occ = seen.getOrDefault(item.song.videoId, 0)
+        seen[item.song.videoId] = occ + 1
+        val base = "${prefix}_${item.entryId.ifBlank { "${item.song.videoId}#$occ" }}"
+        var key = base
+        var suffix = 1
+        while (!usedKeys.add(key)) key = "${base}~${suffix++}"
+        return QueueRowModel(timelineIndex = index, item = item, key = key)
+    }
+
+    val history = (0 until currentIndex).map { row(it, "history") }
+    val userQueue = ArrayList<QueueRowModel>()
+    val context = ArrayList<QueueRowModel>()
+    val autoplay = ArrayList<QueueRowModel>()
+    for (i in (currentIndex + 1) until items.size) {
+        when (items[i].tier) {
+            QueueTier.USER_QUEUE -> userQueue += row(i, "user")
+            QueueTier.CONTEXT -> context += row(i, "context")
+            QueueTier.AUTOPLAY -> autoplay += row(i, "autoplay")
+        }
+    }
+    return SectionedQueue(
+        history = history,
+        userQueue = userQueue,
+        context = context,
+        autoplay = autoplay,
+    )
+}
+
 /**
- * Interactive Queue Panel featuring:
- * - Section header with Clear upcoming button & Autoplay status
- * - Swipe-left-to-remove with red reveal and haptic confirmation
- * - Drag-handle vertical reordering with tactile haptic ticks on each slot swap
- * - 28dp top & bottom DstIn fading edges
+ * Interactive three-tier Queue Panel matching BitChord's `InlineQueue`:
+ * - Splits the live queue into `Previously played`, `Next in queue` (`USER_QUEUE`, with Clear),
+ *   `Next from: <source>` (`CONTEXT`), and `AutoPlay` (`AUTOPLAY`, with ∞ header & live status).
+ * - Starts anchored at the first upcoming section while keeping history smoothly scrollable above.
+ * - Swipe-left-to-remove with red reveal and haptic confirmation.
+ * - Section-bounded drag-handle vertical reordering with tactile haptic ticks on each slot swap.
+ * - 24dp top & bottom DstIn fading edges.
  */
 @Composable
 fun QueuePanel(
@@ -88,72 +153,71 @@ fun QueuePanel(
     onMoveItem: (Int, Int) -> Unit,
     onRemoveItem: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    queueItems: List<QueueItem> = emptyList(),
     isPlaying: Boolean = true,
+    repeatMode: RepeatMode = RepeatMode.OFF,
+    playbackSourceLabel: String? = null,
     onClearUpcoming: () -> Unit = {},
 ) {
-    val hasUpcoming = currentIndex >= 0 && currentIndex < queue.lastIndex
+    val effectiveItems = remember(queue, queueItems) {
+        if (queueItems.size == queue.size && queueItems.isNotEmpty()) {
+            queueItems
+        } else {
+            queue.mapIndexed { idx, song ->
+                QueueItem(
+                    song = song,
+                    tier = QueueTier.CONTEXT,
+                    entryId = "fallback_${song.videoId}_$idx",
+                )
+            }
+        }
+    }
+    val sections = remember(effectiveItems, currentIndex) {
+        splitQueueSections(effectiveItems, currentIndex)
+    }
+    val currentSong = effectiveItems.getOrNull(currentIndex)?.song
+    val contextTitle = playbackSourceLabel?.takeIf { it.isNotBlank() }
+        ?: currentSong?.album?.name?.takeIf { it.isNotBlank() }
+    val showAutoplaySection = (autoplayEnabled && repeatMode != RepeatMode.ALL) || sections.autoplay.isNotEmpty()
+    val reduceAnimation = LocalReduceAnimation.current
+    val listState = rememberLazyListState()
+
+    val upcomingStartSlot = remember(sections.history.size) {
+        if (sections.history.isEmpty()) 0 else 1 + sections.history.size
+    }
+    var hasScrolledOnce by remember { mutableStateOf(false) }
+    val currentEntryKey = effectiveItems.getOrNull(currentIndex)?.entryId
+    LaunchedEffect(currentIndex, currentEntryKey) {
+        if (currentIndex >= 0) {
+            if (hasScrolledOnce) {
+                if (listState.firstVisibleItemIndex != upcomingStartSlot || listState.firstVisibleItemScrollOffset != 0) {
+                    listState.animateScrollToItem(upcomingStartSlot)
+                }
+            } else {
+                listState.scrollToItem(upcomingStartSlot)
+                hasScrolledOnce = true
+            }
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 8.dp),
+                .padding(horizontal = 24.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.player_queue),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White,
-                )
-                Text(
-                    text = if (autoplayEnabled) {
-                        stringResource(R.string.player_autoplay_subtitle)
-                    } else {
-                        stringResource(R.string.player_autoplay_off_hint)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.66f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (hasUpcoming) {
-                Spacer(Modifier.width(10.dp))
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(percent = 50))
-                        .clickable(role = Role.Button, onClick = onClearUpcoming),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(percent = 50))
-                            .background(Color.White.copy(alpha = 0.16f))
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_clear),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                        )
-                    }
-                }
-            }
-        }
-
-        val stableKeys = remember(queue) {
-            val counts = HashMap<String, Int>(queue.size)
-            queue.map { s ->
-                val occ = counts.getOrDefault(s.videoId, 0)
-                counts[s.videoId] = occ + 1
-                "q_${s.videoId}_$occ"
-            }
+            Text(
+                text = stringResource(R.string.player_queue),
+                style = MaterialTheme.typography.titleLarge,
+                color = Color.White,
+                modifier = Modifier.weight(1f),
+            )
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
@@ -180,38 +244,213 @@ fun QueuePanel(
                         blendMode = BlendMode.DstIn,
                     )
                 },
-            contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
         ) {
-            itemsIndexed(
-                items = queue,
-                key = { idx, _ -> stableKeys[idx] },
-            ) { index, song ->
-                QueueSwipeDragRow(
-                    song = song,
-                    index = index,
-                    totalCount = queue.size,
-                    isCurrent = index == currentIndex,
-                    isPlaying = isPlaying,
-                    onClick = { onSelectIndex(index) },
-                    onMove = { from, to -> onMoveItem(from, to) },
-                    onRemove = { onRemoveItem(index) },
+            if (sections.history.isNotEmpty()) {
+                item(key = "header-history") {
+                    QueueSectionHeading(
+                        title = stringResource(R.string.queue_previously_played),
+                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                    )
+                }
+                itemsIndexed(
+                    items = sections.history,
+                    key = { _, row -> row.key },
+                ) { _, row ->
+                    QueueSwipeDragRow(
+                        row = row,
+                        sectionRows = sections.history,
+                        positionInSection = -1,
+                        draggable = false,
+                        onClick = { onSelectIndex(row.timelineIndex) },
+                        onMove = onMoveItem,
+                        onRemove = { onRemoveItem(row.timelineIndex) },
+                        modifier = queueRowMotion(reduceAnimation),
+                    )
+                }
+            }
+
+            if (sections.userQueue.isNotEmpty()) {
+                item(key = "header-user-queue") {
+                    QueueSectionHeading(
+                        title = stringResource(R.string.queue_next_in_queue),
+                        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                        trailing = {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(percent = 50))
+                                    .clickable(role = Role.Button, onClick = onClearUpcoming)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.action_clear),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                )
+                            }
+                        },
+                    )
+                }
+                sectionRows(
+                    rows = sections.userQueue,
+                    reduceAnimation = reduceAnimation,
+                    onSelectIndex = onSelectIndex,
+                    onMoveItem = onMoveItem,
+                    onRemoveItem = onRemoveItem,
                 )
             }
+
+            if (sections.context.isNotEmpty()) {
+                item(key = "header-context") {
+                    QueueSectionHeading(
+                        title = if (contextTitle != null) {
+                            stringResource(R.string.queue_next_from, contextTitle)
+                        } else {
+                            stringResource(R.string.player_queue)
+                        },
+                        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                    )
+                }
+                sectionRows(
+                    rows = sections.context,
+                    reduceAnimation = reduceAnimation,
+                    onSelectIndex = onSelectIndex,
+                    onMoveItem = onMoveItem,
+                    onRemoveItem = onRemoveItem,
+                )
+            }
+
+            if (showAutoplaySection) {
+                item(key = "header-autoplay") {
+                    AutoplaySectionHeading(
+                        hasTracks = sections.autoplay.isNotEmpty(),
+                        modifier = Modifier.padding(top = 14.dp, bottom = 6.dp),
+                    )
+                }
+                if (sections.autoplay.isNotEmpty()) {
+                    sectionRows(
+                        rows = sections.autoplay,
+                        reduceAnimation = reduceAnimation,
+                        onSelectIndex = onSelectIndex,
+                        onMoveItem = onMoveItem,
+                        onRemoveItem = onRemoveItem,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun LazyItemScope.queueRowMotion(reduceAnimation: Boolean): Modifier =
+    if (reduceAnimation) {
+        Modifier
+    } else {
+        Modifier.animateItem(
+            fadeInSpec = tween(160),
+            fadeOutSpec = null,
+            placementSpec = QUEUE_ROW_MOTION,
+        )
+    }
+
+private fun LazyListScope.sectionRows(
+    rows: List<QueueRowModel>,
+    reduceAnimation: Boolean,
+    onSelectIndex: (Int) -> Unit,
+    onMoveItem: (Int, Int) -> Unit,
+    onRemoveItem: (Int) -> Unit,
+) {
+    itemsIndexed(
+        items = rows,
+        key = { _, row -> row.key },
+    ) { posInSection, row ->
+        QueueSwipeDragRow(
+            row = row,
+            sectionRows = rows,
+            positionInSection = posInSection,
+            draggable = rows.size > 1,
+            onClick = { onSelectIndex(row.timelineIndex) },
+            onMove = onMoveItem,
+            onRemove = { onRemoveItem(row.timelineIndex) },
+            modifier = queueRowMotion(reduceAnimation),
+        )
+    }
+}
+
+@Composable
+private fun QueueSectionHeading(
+    title: String,
+    modifier: Modifier = Modifier,
+    trailing: @Composable () -> Unit = {},
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = Color.White.copy(alpha = 0.78f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        trailing()
+    }
+}
+
+@Composable
+private fun AutoplaySectionHeading(
+    hasTracks: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.AllInclusive,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.78f),
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.player_autoplay),
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White,
+            )
+            Text(
+                text = stringResource(
+                    if (hasTracks) R.string.queue_autoplay_active_desc else R.string.queue_autoplay_empty_desc,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.58f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
 @Composable
 private fun QueueSwipeDragRow(
-    song: Song,
-    index: Int,
-    totalCount: Int,
-    isCurrent: Boolean,
-    isPlaying: Boolean,
+    row: QueueRowModel,
+    sectionRows: List<QueueRowModel>,
+    positionInSection: Int,
+    draggable: Boolean,
     onClick: () -> Unit,
     onMove: (Int, Int) -> Unit,
     onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val song = row.item.song
     val scope = rememberCoroutineScope()
     val haptics = LocalMusicaHaptics.current
     val density = LocalDensity.current
@@ -227,27 +466,35 @@ private fun QueueSwipeDragRow(
     var isSwiping by remember { mutableStateOf(false) }
     var liveSwipeX by remember { mutableFloatStateOf(0f) }
     var dragAccumY by remember { mutableFloatStateOf(0f) }
-    var liveIdx by remember { mutableIntStateOf(index) }
-    val currentIndex by androidx.compose.runtime.rememberUpdatedState(index)
-    val currentTotalCount by androidx.compose.runtime.rememberUpdatedState(totalCount)
-    val currentOnMove by androidx.compose.runtime.rememberUpdatedState(onMove)
-    val currentOnRemove by androidx.compose.runtime.rememberUpdatedState(onRemove)
+    var livePosInSection by remember { mutableIntStateOf(positionInSection) }
+    val currentSectionRows by rememberUpdatedState(sectionRows)
+    val currentPosInSection by rememberUpdatedState(positionInSection)
+    val currentOnMove by rememberUpdatedState(onMove)
+    val currentOnRemove by rememberUpdatedState(onRemove)
     val currentSwipeX: () -> Float = { if (isSwiping) liveSwipeX else settleSwipeX.value }
 
-    val rowCustomActions = remember(index, totalCount, moveUpLabel, moveDownLabel, removeLabel) {
+    val rowCustomActions = remember(positionInSection, sectionRows.size, draggable, moveUpLabel, moveDownLabel, removeLabel) {
         buildList {
-            if (index > 0) {
+            if (draggable && positionInSection > 0) {
                 add(
                     CustomAccessibilityAction(moveUpLabel) {
-                        currentOnMove(currentIndex, currentIndex - 1)
+                        val rows = currentSectionRows
+                        val pos = currentPosInSection
+                        if (pos in 1 until rows.size) {
+                            currentOnMove(rows[pos].timelineIndex, rows[pos - 1].timelineIndex)
+                        }
                         true
                     },
                 )
             }
-            if (index < totalCount - 1) {
+            if (draggable && positionInSection in 0 until sectionRows.lastIndex) {
                 add(
                     CustomAccessibilityAction(moveDownLabel) {
-                        currentOnMove(currentIndex, currentIndex + 1)
+                        val rows = currentSectionRows
+                        val pos = currentPosInSection
+                        if (pos in 0 until rows.lastIndex) {
+                            currentOnMove(rows[pos].timelineIndex, rows[pos + 1].timelineIndex)
+                        }
                         true
                     },
                 )
@@ -262,9 +509,9 @@ private fun QueueSwipeDragRow(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 3.dp)
+            .padding(horizontal = 14.dp, vertical = 2.dp)
             .clip(rowShape)
             .pointerInput(reduceAnimation) {
                 try {
@@ -311,7 +558,6 @@ private fun QueueSwipeDragRow(
                 }
             },
     ) {
-        // Draw-phase red swipe-to-remove backdrop (zero recomposition per drag pixel)
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -347,44 +593,25 @@ private fun QueueSwipeDragRow(
                 .fillMaxWidth()
                 .graphicsLayer { translationX = currentSwipeX() }
                 .clip(rowShape)
-                .background(
-                    if (isCurrent) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f),
-                )
+                .background(Color.White.copy(alpha = 0.04f))
                 .semantics { customActions = rowCustomActions }
                 .clickable(onClick = onClick)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                ArtworkImage(
-                    url = song.thumbnailUrl,
-                    contentDescription = null,
-                    size = 46.dp,
-                    cornerRadius = 8.dp,
-                )
-                if (isCurrent) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.36f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AnimatedPlayingBars(
-                            isPlaying = isPlaying,
-                            color = Color.White,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
+            ArtworkImage(
+                url = song.thumbnailUrl,
+                contentDescription = null,
+                size = 44.dp,
+                cornerRadius = 8.dp,
+            )
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 ExplicitSongTitle(
                     title = song.title,
                     isExplicit = song.isExplicit,
                     style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                        fontWeight = FontWeight.SemiBold,
                     ),
                     color = Color.White,
                     badgeTint = Color.White.copy(alpha = 0.72f),
@@ -399,51 +626,54 @@ private fun QueueSwipeDragRow(
                 )
             }
 
-            // Drag handle for vertical slot reordering (48dp hit target)
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .pointerInput(Unit) {
-                        try {
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    dragAccumY = 0f
-                                    liveIdx = currentIndex
-                                    haptics.play(MusicaHaptic.Tick)
-                                },
-                                onDragEnd = { dragAccumY = 0f },
-                                onDragCancel = { dragAccumY = 0f },
-                                onVerticalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    dragAccumY += dragAmount
-                                    val count = currentTotalCount
-                                    if (dragAccumY >= slotHeightPx && liveIdx < count - 1) {
-                                        dragAccumY -= slotHeightPx
-                                        val nextIdx = liveIdx + 1
+            if (draggable) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pointerInput(Unit) {
+                            try {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        dragAccumY = 0f
+                                        livePosInSection = currentPosInSection
                                         haptics.play(MusicaHaptic.Tick)
-                                        currentOnMove(liveIdx, nextIdx)
-                                        liveIdx = nextIdx
-                                    } else if (dragAccumY <= -slotHeightPx && liveIdx > 0) {
-                                        dragAccumY += slotHeightPx
-                                        val prevIdx = liveIdx - 1
-                                        haptics.play(MusicaHaptic.Tick)
-                                        currentOnMove(liveIdx, prevIdx)
-                                        liveIdx = prevIdx
-                                    }
-                                },
-                            )
-                        } finally {
-                            dragAccumY = 0f
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DragHandle,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.56f),
-                    modifier = Modifier.size(22.dp),
-                )
+                                    },
+                                    onDragEnd = { dragAccumY = 0f },
+                                    onDragCancel = { dragAccumY = 0f },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragAccumY += dragAmount
+                                        val rows = currentSectionRows
+                                        if (dragAccumY >= slotHeightPx && livePosInSection in 0 until rows.lastIndex) {
+                                            dragAccumY -= slotHeightPx
+                                            val fromTimeline = rows[livePosInSection].timelineIndex
+                                            val toTimeline = rows[livePosInSection + 1].timelineIndex
+                                            haptics.play(MusicaHaptic.Tick)
+                                            currentOnMove(fromTimeline, toTimeline)
+                                            livePosInSection += 1
+                                        } else if (dragAccumY <= -slotHeightPx && livePosInSection in 1 until rows.size) {
+                                            dragAccumY += slotHeightPx
+                                            val fromTimeline = rows[livePosInSection].timelineIndex
+                                            val toTimeline = rows[livePosInSection - 1].timelineIndex
+                                            haptics.play(MusicaHaptic.Tick)
+                                            currentOnMove(fromTimeline, toTimeline)
+                                            livePosInSection -= 1
+                                        }
+                                    },
+                                )
+                            } finally {
+                                dragAccumY = 0f
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DragHandle,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.56f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
     }
