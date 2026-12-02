@@ -194,6 +194,11 @@ class PlayerController(
         connectIfNeeded = hasLoadedQueue(),
     )
 
+    fun clearUserQueue() = dispatchCommand(
+        action = MusicaSessionCommands.CMD_CLEAR_USER_QUEUE,
+        connectIfNeeded = hasLoadedQueue(),
+    )
+
     fun togglePlayPause() = dispatchCommand(
         action = MusicaSessionCommands.CMD_TOGGLE_PLAY_PAUSE,
         connectIfNeeded = true,
@@ -217,6 +222,11 @@ class PlayerController(
 
     fun toggleShuffle() = dispatchCommand(
         action = MusicaSessionCommands.CMD_TOGGLE_SHUFFLE,
+        connectIfNeeded = true,
+    )
+
+    fun toggleAutoplay() = dispatchCommand(
+        action = MusicaSessionCommands.CMD_TOGGLE_AUTOPLAY,
         connectIfNeeded = true,
     )
 

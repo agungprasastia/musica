@@ -541,12 +541,24 @@ internal fun CapsuleIconToggle(
     active: Boolean,
     onClick: () -> Unit,
     stateDesc: String? = null,
+    tapWindowMs: Long = 0L,
 ) {
+    var lastTapMs by remember { mutableLongStateOf(-tapWindowMs) }
     Box(
         modifier = Modifier
             .size(48.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button) {
+                if (tapWindowMs <= 0L) {
+                    onClick()
+                } else {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastTapMs >= tapWindowMs) {
+                        lastTapMs = now
+                        onClick()
+                    }
+                }
+            }
             .semantics {
                 if (stateDesc != null) {
                     stateDescription = stateDesc

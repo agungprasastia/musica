@@ -24,11 +24,13 @@ internal object MusicaSessionCommands {
     const val CMD_MOVE_ITEM = "com.music.musica.cmd.MOVE_ITEM"
     const val CMD_REMOVE_ITEM = "com.music.musica.cmd.REMOVE_ITEM"
     const val CMD_CLEAR_UPCOMING = "com.music.musica.cmd.CLEAR_UPCOMING"
+    const val CMD_CLEAR_USER_QUEUE = "com.music.musica.cmd.CLEAR_USER_QUEUE"
     const val CMD_TOGGLE_PLAY_PAUSE = "com.music.musica.cmd.TOGGLE_PLAY_PAUSE"
     const val CMD_SKIP_NEXT = "com.music.musica.cmd.SKIP_NEXT"
     const val CMD_SKIP_PREVIOUS = "com.music.musica.cmd.SKIP_PREVIOUS"
     const val CMD_SEEK_TO = "com.music.musica.cmd.SEEK_TO"
     const val CMD_TOGGLE_SHUFFLE = "com.music.musica.cmd.TOGGLE_SHUFFLE"
+    const val CMD_TOGGLE_AUTOPLAY = "com.music.musica.cmd.TOGGLE_AUTOPLAY"
     const val CMD_TOGGLE_FAVORITE = "com.music.musica.cmd.TOGGLE_FAVORITE"
     const val CMD_CYCLE_REPEAT = "com.music.musica.cmd.CYCLE_REPEAT"
     const val CMD_SET_SPEED = "com.music.musica.cmd.SET_SPEED"
@@ -60,11 +62,13 @@ internal object MusicaSessionCommands {
         CMD_MOVE_ITEM,
         CMD_REMOVE_ITEM,
         CMD_CLEAR_UPCOMING,
+        CMD_CLEAR_USER_QUEUE,
         CMD_TOGGLE_PLAY_PAUSE,
         CMD_SKIP_NEXT,
         CMD_SKIP_PREVIOUS,
         CMD_SEEK_TO,
         CMD_TOGGLE_SHUFFLE,
+        CMD_TOGGLE_AUTOPLAY,
         CMD_TOGGLE_FAVORITE,
         CMD_CYCLE_REPEAT,
         CMD_SET_SPEED,

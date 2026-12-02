@@ -1,6 +1,7 @@
 package com.music.musica.playback
 
 import com.music.musica.core.model.ArtistRef
+import com.music.musica.core.model.QueueTier
 import com.music.musica.core.model.RepeatMode
 import com.music.musica.core.model.Song
 import org.junit.Assert.assertEquals
@@ -30,6 +31,8 @@ class LastPlayedStoreTest {
 
         val expected = LastPlayedSnapshot(
             queue = listOf(song(0), song(1), song(2)),
+            queueTiers = listOf(QueueTier.CONTEXT, QueueTier.USER_QUEUE, QueueTier.AUTOPLAY),
+            queueEntryIds = listOf("e0", "e1", "e2"),
             currentIndex = 1,
             positionMs = 47_500L,
             shuffleEnabled = true,
@@ -41,6 +44,8 @@ class LastPlayedStoreTest {
         val loaded = store.load()
         assertNotNull(loaded)
         assertEquals(expected.queue, loaded?.queue)
+        assertEquals(expected.queueTiers, loaded?.queueTiers)
+        assertEquals(expected.queueEntryIds, loaded?.queueEntryIds)
         assertEquals(1, loaded?.currentIndex)
         assertEquals(47_500L, loaded?.positionMs)
         assertEquals(true, loaded?.shuffleEnabled)
@@ -53,9 +58,13 @@ class LastPlayedStoreTest {
         val store = LastPlayedStore(file)
 
         val largeQueue = (0 until 250).map(::song)
+        val largeTiers = (0 until 250).map { if (it > 200) QueueTier.AUTOPLAY else QueueTier.CONTEXT }
+        val largeIds = (0 until 250).map { "entry_$it" }
         store.save(
             LastPlayedSnapshot(
                 queue = largeQueue,
+                queueTiers = largeTiers,
+                queueEntryIds = largeIds,
                 currentIndex = 140,
                 positionMs = 12_345L,
             ),
@@ -64,10 +73,14 @@ class LastPlayedStoreTest {
         val loaded = store.load()
         assertNotNull(loaded)
         assertEquals(LastPlayedStore.MAX_PERSISTED_TRACKS, loaded!!.queue.size)
+        assertEquals(LastPlayedStore.MAX_PERSISTED_TRACKS, loaded.queueTiers.size)
+        assertEquals(LastPlayedStore.MAX_PERSISTED_TRACKS, loaded.queueEntryIds.size)
         assertEquals("vid_140", loaded.currentSong?.videoId)
+        assertEquals("entry_140", loaded.queueEntryIds[loaded.currentIndex])
         assertEquals(12_345L, loaded.positionMs)
         // Keeps up to 25 previous tracks before currentIndex
         assertEquals("vid_115", loaded.queue.first().videoId)
+        assertEquals("entry_115", loaded.queueEntryIds.first())
     }
 
     @Test

@@ -329,6 +329,17 @@ enum class RepeatMode {
     ONE,
 }
 
+/** Tier of an item in the playback queue, matching BitChord's three-tier model. */
+@Serializable
+enum class QueueTier {
+    /** Explicitly queued by the user ("Play Next" / "Add to Queue"). */
+    USER_QUEUE,
+    /** Part of the active album, playlist, artist, or one-off playback context. */
+    CONTEXT,
+    /** Dynamically fetched AutoPlay recommendations appended at the queue tail. */
+    AUTOPLAY,
+}
+
 enum class LyricsSourceId(
     val displayName: String,
     val supportsWordSync: Boolean = false,

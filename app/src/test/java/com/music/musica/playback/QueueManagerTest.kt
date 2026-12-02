@@ -1,29 +1,38 @@
 package com.music.musica.playback
 
+import com.music.musica.core.model.QueueTier
 import com.music.musica.core.model.RepeatMode
 import com.music.musica.core.model.Song
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 class QueueManagerTest {
 
     private fun song(id: String) = Song(videoId = id, title = "Song $id")
 
     @Test
-    fun setQueue_playNext_addToQueue_maintainOrderAndCurrentIndex() {
+    fun setQueue_playNext_addToQueue_maintainThreeTierOrderAndCurrentIndex() {
         val qm = QueueManager()
         qm.setQueue(listOf(song("1"), song("2"), song("3")), startIndex = 1)
         assertEquals("2", qm.currentSong?.videoId)
 
+        // Play Next inserts immediately after current at head of USER_QUEUE
         qm.playNext(song("99"))
         assertEquals(listOf("1", "2", "99", "3"), qm.queue.map { it.videoId })
         assertEquals(1, qm.currentIndex)
 
+        // Add to Queue inserts at tail of USER_QUEUE, ahead of CONTEXT and AUTOPLAY (BitChord parity)
         qm.addToQueue(song("100"))
-        assertEquals(listOf("1", "2", "99", "3", "100"), qm.queue.map { it.videoId })
+        assertEquals(listOf("1", "2", "99", "100", "3"), qm.queue.map { it.videoId })
+        assertEquals(
+            listOf(QueueTier.CONTEXT, QueueTier.CONTEXT, QueueTier.USER_QUEUE, QueueTier.USER_QUEUE, QueueTier.CONTEXT),
+            qm.items.map { it.tier },
+        )
     }
 
     @Test
@@ -43,22 +52,207 @@ class QueueManagerTest {
     }
 
     @Test
-    fun shuffle_keepsCurrentSongAtIndexZeroAndRestoresOrderWhenDisabled() {
-        val qm = QueueManager()
+    fun midQueueShuffle_preservesHistoryAndCurrentTrackAndRestoresCanonicalOrderWhenDisabled() {
+        val qm = QueueManager(Random(42))
         val original = (1..10).map { song("$it") }
-        qm.setQueue(original, startIndex = 4) // song 5
+        qm.setQueue(original, startIndex = 4) // song 5, history = 1..4, upcoming = 6..10
         assertEquals("5", qm.currentSong?.videoId)
 
         qm.toggleShuffle()
         assertTrue(qm.shuffleEnabled)
-        assertEquals(0, qm.currentIndex)
-        assertEquals("5", qm.currentSong?.videoId)
+        // History (0..3) and current track (index 4 = song 5) remain untouched!
+        assertEquals(4, qm.currentIndex)
+        assertEquals(listOf("1", "2", "3", "4", "5"), qm.queue.take(5).map { it.videoId })
         assertEquals(10, qm.queue.size)
+        val shuffledUpcoming = qm.queue.drop(5).map { it.videoId }
+        assertEquals(setOf("6", "7", "8", "9", "10"), shuffledUpcoming.toSet())
+        assertNotEquals(listOf("6", "7", "8", "9", "10"), shuffledUpcoming)
 
         qm.toggleShuffle()
         assertFalse(qm.shuffleEnabled)
         assertEquals(original.map { it.videoId }, qm.queue.map { it.videoId })
         assertEquals(4, qm.currentIndex)
+    }
+
+    @Test
+    fun shuffle_pinsUserQueueAndAutoplayAndNeverReturnsIdentityOrderForContext() {
+        val qm = QueueManager(Random(1))
+        qm.setQueue((1..4).map { song("c$it") }, startIndex = 0)
+        qm.playNext(song("u1"))
+        qm.addToQueue(song("u2"))
+        qm.appendAutoplaySongs(listOf(song("a1"), song("a2")))
+
+        // Before shuffle: [c1(cur), u1, u2, c2, c3, c4, a1, a2]
+        assertEquals(
+            listOf("c1", "u1", "u2", "c2", "c3", "c4", "a1", "a2"),
+            qm.queue.map { it.videoId },
+        )
+
+        qm.toggleShuffle()
+        assertTrue(qm.shuffleEnabled)
+        assertEquals("c1", qm.queue[0].videoId)
+        // USER_QUEUE stays pinned in exact order at 1..2
+        assertEquals(listOf("u1", "u2"), qm.queue.subList(1, 3).map { it.videoId })
+        // CONTEXT is shuffled at 3..5 and guaranteed different from [c2, c3, c4]
+        val shuffledCtx = qm.queue.subList(3, 6).map { it.videoId }
+        assertEquals(setOf("c2", "c3", "c4"), shuffledCtx.toSet())
+        assertNotEquals(listOf("c2", "c3", "c4"), shuffledCtx)
+        // AUTOPLAY stays at the tail 6..7
+        assertEquals(listOf("a1", "a2"), qm.queue.subList(6, 8).map { it.videoId })
+
+        // Turning shuffle OFF restores canonical CONTEXT while keeping USER_QUEUE pinned and AUTOPLAY at tail
+        qm.toggleShuffle()
+        assertFalse(qm.shuffleEnabled)
+        assertEquals(
+            listOf("c1", "u1", "u2", "c2", "c3", "c4", "a1", "a2"),
+            qm.queue.map { it.videoId },
+        )
+    }
+
+    @Test
+    fun shuffle_withPreserveImmediateNextKeepsNextTrackInPlace() {
+        val qm = QueueManager(Random(9))
+        qm.setQueue((1..6).map { song("t$it") }, startIndex = 1) // current = t2, imminent next = t3
+
+        qm.toggleShuffle(preserveImmediateNext = true)
+        assertEquals("t2", qm.currentSong?.videoId)
+        assertEquals("t3", qm.queue[2].videoId)
+        assertEquals(setOf("t4", "t5", "t6"), qm.queue.drop(3).map { it.videoId }.toSet())
+
+        qm.toggleShuffle(preserveImmediateNext = true)
+        assertEquals("t2", qm.currentSong?.videoId)
+        assertEquals("t3", qm.queue[2].videoId)
+        assertEquals(listOf("t4", "t5", "t6"), qm.queue.drop(3).map { it.videoId })
+    }
+
+    @Test
+    fun headerShuffleFlow_establishesCanonicalContextAndRestoresFullOrderAroundLeadTrack() {
+        val qm = QueueManager(Random(42))
+        val tracks = (1..6).map { song("t$it") }
+        qm.setQueue(tracks, startIndex = 0, shuffled = true)
+        assertTrue(qm.shuffleEnabled)
+        assertEquals(0, qm.currentIndex)
+        val leadId = qm.currentSong!!.videoId
+        val expectedCanonicalIdx = tracks.indexOfFirst { it.videoId == leadId }
+
+        // Turning shuffle OFF puts preceding canonical tracks into history and following into upcoming
+        qm.toggleShuffle()
+        assertFalse(qm.shuffleEnabled)
+        assertEquals(expectedCanonicalIdx, qm.currentIndex)
+        assertEquals(tracks.map { it.videoId }, qm.queue.map { it.videoId })
+        assertEquals(leadId, qm.currentSong?.videoId)
+    }
+
+    @Test
+    fun repeatAll_stashesAndRestoresAutoplayTracksMatchingBitChord() {
+        val qm = QueueManager()
+        qm.setQueue(listOf(song("c1"), song("c2")), startIndex = 0)
+        qm.appendAutoplaySongs(listOf(song("a1"), song("a2"), song("a3")))
+        assertEquals(3, qm.upcomingAutoplayCount)
+
+        // Entering Repeat-All stashes AUTOPLAY out of the live queue
+        assertEquals(RepeatMode.ALL, qm.cycleRepeatMode())
+        assertTrue(qm.stashAutoplayTracks())
+        assertEquals(listOf("c1", "c2"), qm.queue.map { it.videoId })
+        assertEquals(0, qm.upcomingAutoplayCount)
+        assertTrue(qm.hasStashedAutoplay)
+
+        // Calling stash again does NOT overwrite the held stash with empty
+        assertFalse(qm.stashAutoplayTracks())
+        assertTrue(qm.hasStashedAutoplay)
+
+        // Leaving Repeat-All restores stashed AUTOPLAY tracks behind the same seed track
+        assertEquals(RepeatMode.ONE, qm.cycleRepeatMode())
+        assertTrue(qm.restoreAutoplayTracks(autoplayEnabled = true))
+        assertEquals(listOf("c1", "c2", "a1", "a2", "a3"), qm.queue.map { it.videoId })
+        assertEquals(3, qm.upcomingAutoplayCount)
+        assertFalse(qm.hasStashedAutoplay)
+    }
+
+    @Test
+    fun repeatAllRestore_refusesStashIfAutoplayDisabledOrTrackChangedDuringLoop() {
+        // Case 1: AutoPlay disabled while Repeat-All was active
+        val qm1 = QueueManager()
+        qm1.setQueue(listOf(song("c1"), song("c2")), startIndex = 0)
+        qm1.appendAutoplaySongs(listOf(song("a1"), song("a2")))
+        qm1.stashAutoplayTracks()
+        qm1.clearAutoplayStash()
+        assertFalse(qm1.restoreAutoplayTracks(autoplayEnabled = false))
+        assertEquals(listOf("c1", "c2"), qm1.queue.map { it.videoId })
+
+        // Case 2: Track changed while Repeat-All looped
+        val qm2 = QueueManager()
+        qm2.setQueue(listOf(song("c1"), song("c2")), startIndex = 0)
+        qm2.appendAutoplaySongs(listOf(song("a1"), song("a2")))
+        qm2.stashAutoplayTracks()
+        qm2.selectIndex(1) // moved to c2 while looping
+        assertFalse(qm2.restoreAutoplayTracks(autoplayEnabled = true))
+        assertEquals(listOf("c1", "c2"), qm2.queue.map { it.videoId })
+    }
+
+    @Test
+    fun dropAutoplayTracks_removesOnlyUpcomingAutoplayPreservingCurrentAndUserQueue() {
+        val qm = QueueManager()
+        qm.setQueue(listOf(song("c1"), song("c2")), startIndex = 0)
+        qm.playNext(song("u1"))
+        qm.appendAutoplaySongs(listOf(song("a1"), song("a2")))
+
+        val dropped = qm.dropAutoplayTracks()
+        assertEquals(listOf("a1", "a2"), dropped.map { it.song.videoId })
+        assertEquals(listOf("c1", "u1", "c2"), qm.queue.map { it.videoId })
+    }
+
+    @Test
+    fun clearUserQueue_clearsOnlyUserQueueLeavingContextAndAutoplayIntact() {
+        val qm = QueueManager()
+        qm.setQueue(listOf(song("c1"), song("c2")), startIndex = 0)
+        qm.playNext(song("u1"))
+        qm.addToQueue(song("u2"))
+        qm.appendAutoplaySongs(listOf(song("a1")))
+
+        assertTrue(qm.clearUserQueue())
+        assertEquals(listOf("c1", "c2", "a1"), qm.queue.map { it.videoId })
+        assertEquals(0, qm.upcomingUserQueueCount)
+        assertEquals(1, qm.upcomingAutoplayCount)
+    }
+
+    @Test
+    fun consumePlayedUserQueue_prunesPlayedUserQueueOncePlaybackEntersContext() {
+        val qm = QueueManager()
+        qm.setQueue(listOf(song("c1"), song("c2")), startIndex = 0)
+        qm.playNext(song("u1")) // [c1, u1, c2]
+
+        // Moving onto u1 does NOT prune yet
+        qm.selectIndex(1)
+        assertFalse(qm.consumePlayedUserQueue())
+        assertEquals(listOf("c1", "u1", "c2"), qm.queue.map { it.videoId })
+
+        // Moving onto c2 (CONTEXT) prunes played u1 so Repeat-All cycles [c1, c2]
+        qm.selectIndex(2)
+        assertTrue(qm.consumePlayedUserQueue())
+        assertEquals(listOf("c1", "c2"), qm.queue.map { it.videoId })
+        assertEquals(1, qm.currentIndex)
+        assertEquals("c2", qm.currentSong?.videoId)
+    }
+
+    @Test
+    fun jumpToQueueIndex_preservesCrossedUserQueueAndPromotesTappedAutoplayToContext() {
+        val qm = QueueManager()
+        qm.setQueue(listOf(song("c1"), song("c2"), song("c3")), startIndex = 0)
+        qm.playNext(song("u1"))
+        qm.appendAutoplaySongs(listOf(song("a1"), song("a2")))
+        // Timeline: [c1(0,cur), u1(1,U), c2(2,C), c3(3,C), a1(4,A), a2(5,A)]
+
+        // Jump over u1 to c2 -> u1 stays pinned right after c2!
+        qm.jumpToQueueIndex(2)
+        assertEquals("c2", qm.currentSong?.videoId)
+        assertEquals(listOf("c1", "c2", "u1", "c3", "a1", "a2"), qm.queue.map { it.videoId })
+
+        // Jump to a1 (AUTOPLAY) -> promotes a1 to CONTEXT, keeps u1 pinned behind it, drops old context c3
+        qm.jumpToQueueIndex(4)
+        assertEquals("a1", qm.currentSong?.videoId)
+        assertEquals(QueueTier.CONTEXT, qm.currentItem?.tier)
+        assertEquals(listOf("c1", "c2", "a1", "u1", "a2"), qm.queue.map { it.videoId })
     }
 
     @Test
@@ -80,7 +274,7 @@ class QueueManagerTest {
 
     @Test
     fun setQueue_atomicShuffledPicksShuffledModeAndExplicitFalseDisablesShuffle() {
-        val qm = QueueManager(kotlin.random.Random(42))
+        val qm = QueueManager(Random(42))
         val tracks = (1..8).map { song("t$it") }
 
         qm.setQueue(tracks, startIndex = 0, shuffled = true)
@@ -107,14 +301,15 @@ class QueueManagerTest {
         assertEquals(listOf("1", "A", "B", "2"), active.queue.map { it.videoId })
         assertEquals(0, active.currentIndex)
 
+        // Add All to Queue appends to the tail of USER_QUEUE, ahead of CONTEXT track "2"
         active.addAllToQueue(listOf(song("X"), song("Y")))
-        assertEquals(listOf("1", "A", "B", "2", "X", "Y"), active.queue.map { it.videoId })
+        assertEquals(listOf("1", "A", "B", "X", "Y", "2"), active.queue.map { it.videoId })
         assertEquals(0, active.currentIndex)
     }
 
     @Test
     fun removeAt_duplicateSongWhileShuffledRemovesOnlyOneEntryFromUnshuffledOrder() {
-        val qm = QueueManager(kotlin.random.Random(7))
+        val qm = QueueManager(Random(7))
         qm.setQueue(listOf(song("A"), song("B"), song("A"), song("C")), startIndex = 0)
         qm.toggleShuffle()
         assertEquals("A", qm.currentSong?.videoId)

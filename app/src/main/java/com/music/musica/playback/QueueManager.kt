@@ -1,27 +1,56 @@
 package com.music.musica.playback
 
+import com.music.musica.core.model.QueueTier
 import com.music.musica.core.model.RepeatMode
 import com.music.musica.core.model.Song
+import java.util.UUID
 import kotlin.random.Random
 
 /**
- * Pure, deterministic queue manager supporting Play Next, Add to Queue, drag reorder,
- * remove, shuffle (preserving the current track at index 0 and restoring original order on unshuffle),
- * and Repeat OFF / ALL / ONE.
+ * Pure, deterministic three-tier queue manager matching BitChord's queue engine:
+ * - Tiers strictly ordered in upcoming playback: `USER_QUEUE -> CONTEXT -> AUTOPLAY`
+ * - "Play Next" inserts at the head of `USER_QUEUE` (immediately after `currentIndex`)
+ * - "Add to Queue" inserts at the tail of `USER_QUEUE` (ahead of `CONTEXT` and `AUTOPLAY`)
+ * - Starting a new queue preserves unplayed upcoming `USER_QUEUE` right after the tapped song
+ * - Shuffle leaves history & current track untouched, pins `USER_QUEUE` in exact order,
+ *   shuffles upcoming `CONTEXT` with anti-identity protection, and keeps `AUTOPLAY` at the tail
+ * - Unshuffle restores canonical collection order around the active track without resurrecting
+ *   removed/trimmed tracks or interrupting playback
+ * - Repeat-All stashes upcoming `AUTOPLAY` tracks and restores them cleanly when Repeat-All ends
+ * - Consuming a `CONTEXT` track prunes already-played `USER_QUEUE` history so Repeat-All loops
+ *   only the active collection
  */
 class QueueManager(
     private val random: Random = Random.Default,
 ) {
-    private val _queue = mutableListOf<Song>()
-    private var unshuffledOrder: List<Song> = emptyList()
+    private val _items = mutableListOf<QueueItem>()
 
-    val queue: List<Song> get() = _queue.toList()
+    // Canonical collection order for deterministic Shuffle -> Unshuffle restoration
+    private var canonicalByEntryId: MutableMap<String, Int> = mutableMapOf()
+    private var canonicalByVideoId: MutableMap<String, Int> = mutableMapOf()
+    private var canonicalSize: Int = 0
+
+    // Pre-shuffle entry ID snapshot for ad-hoc/radio queues without canonical context
+    private var originalOrderKeys: List<String> = emptyList()
+
+    // Stashed AUTOPLAY tail held while RepeatMode.ALL is active
+    private var repeatAllStash: List<QueueItem> = emptyList()
+    private var repeatAllStashSeedVideoId: String? = null
+
+    val items: List<QueueItem>
+        get() = _items.toList()
+
+    val queue: List<Song>
+        get() = _items.map { it.song }
 
     var currentIndex: Int = -1
         private set
 
+    val currentItem: QueueItem?
+        get() = _items.getOrNull(currentIndex)
+
     val currentSong: Song?
-        get() = _queue.getOrNull(currentIndex)
+        get() = currentItem?.song
 
     var shuffleEnabled: Boolean = false
         private set
@@ -29,136 +58,378 @@ class QueueManager(
     var repeatMode: RepeatMode = RepeatMode.OFF
         private set
 
-    fun setQueue(songs: List<Song>, startIndex: Int = 0, shuffled: Boolean? = null) {
-        _queue.clear()
-        _queue.addAll(songs)
-        unshuffledOrder = songs.toList()
+    val upcomingAutoplayCount: Int
+        get() = if (currentIndex in _items.indices) {
+            ((currentIndex + 1) until _items.size).count { _items[it].tier == QueueTier.AUTOPLAY }
+        } else {
+            0
+        }
+
+    val upcomingUserQueueCount: Int
+        get() = if (currentIndex in _items.indices) {
+            ((currentIndex + 1) until _items.size).count { _items[it].tier == QueueTier.USER_QUEUE }
+        } else {
+            0
+        }
+
+    val hasStashedAutoplay: Boolean
+        get() = repeatAllStash.isNotEmpty()
+
+    fun setQueue(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        shuffled: Boolean? = null,
+        preserveUserQueue: Boolean = true,
+    ) {
+        val preservedUserQueue = if (preserveUserQueue && currentIndex in _items.indices) {
+            _items.subList(currentIndex + 1, _items.size)
+                .filter { it.tier == QueueTier.USER_QUEUE }
+        } else {
+            emptyList()
+        }
+
+        _items.clear()
+        clearCanonicalContext()
+        originalOrderKeys = emptyList()
+        clearAutoplayStash()
+
         if (shuffled != null) {
             shuffleEnabled = shuffled
         }
-        currentIndex = when {
-            songs.isEmpty() -> -1
-            shuffled == true && songs.size > 1 -> random.nextInt(songs.size)
-            else -> startIndex.coerceIn(0, songs.lastIndex)
+        if (songs.isEmpty()) {
+            currentIndex = -1
+            return
         }
-        if (shuffleEnabled && songs.size > 1) {
-            applyShuffleKeepingCurrentFirst()
+
+        val contextItems = songs.mapIndexed { idx, song ->
+            QueueItem(
+                song = song,
+                tier = QueueTier.CONTEXT,
+                entryId = newEntryId(),
+                canonicalIndex = idx,
+            )
+        }
+        recordCanonicalContext(contextItems)
+
+        if (shuffleEnabled && contextItems.size > 1) {
+            val leadIndex = if (shuffled == true) {
+                random.nextInt(contextItems.size)
+            } else {
+                startIndex.coerceIn(0, contextItems.lastIndex)
+            }
+            val lead = contextItems[leadIndex]
+            val rest = contextItems.filterIndexed { i, _ -> i != leadIndex }
+            val shuffledRest = avoidIdentityShuffle(rest, rest.shuffled(random))
+            _items.add(lead)
+            _items.addAll(preservedUserQueue)
+            _items.addAll(shuffledRest)
+            currentIndex = 0
+            originalOrderKeys = contextItems.map { it.entryId }
+        } else {
+            val safeStart = startIndex.coerceIn(0, contextItems.lastIndex)
+            _items.addAll(contextItems.subList(0, safeStart))
+            _items.add(contextItems[safeStart])
+            _items.addAll(preservedUserQueue)
+            _items.addAll(contextItems.subList(safeStart + 1, contextItems.size))
+            currentIndex = safeStart
         }
     }
 
     /**
-     * Restores a previously persisted queue snapshot verbatim (preserving existing shuffle order,
-     * active index, and repeat mode without re-shuffling).
+     * Restores a previously persisted queue snapshot verbatim (preserving saved tiers,
+     * entry IDs, shuffle order, active index, and repeat mode without re-shuffling).
      */
     fun restore(
         songs: List<Song>,
         currentIndex: Int,
         shuffleEnabled: Boolean,
         repeatMode: RepeatMode,
+        tiers: List<QueueTier> = emptyList(),
+        entryIds: List<String> = emptyList(),
     ) {
-        _queue.clear()
-        _queue.addAll(songs)
-        unshuffledOrder = songs.toList()
+        _items.clear()
+        clearCanonicalContext()
+        originalOrderKeys = emptyList()
+        clearAutoplayStash()
+
+        val validTiers = tiers.size == songs.size
+        val validEntryIds = entryIds.size == songs.size
+        var contextOrd = 0
+        val restoredItems = songs.mapIndexed { idx, song ->
+            val tier = if (validTiers) tiers[idx] else QueueTier.CONTEXT
+            val entryId = if (validEntryIds && entryIds[idx].isNotBlank()) entryIds[idx] else newEntryId()
+            val canonical = if (tier == QueueTier.CONTEXT && !shuffleEnabled) contextOrd++ else null
+            QueueItem(
+                song = song,
+                tier = tier,
+                entryId = entryId,
+                canonicalIndex = canonical,
+            )
+        }
+        _items.addAll(restoredItems)
+        if (!shuffleEnabled) {
+            val ctxItems = restoredItems.filter { it.tier == QueueTier.CONTEXT }
+            if (ctxItems.isNotEmpty()) {
+                recordCanonicalContext(ctxItems)
+            }
+        }
         this.shuffleEnabled = shuffleEnabled
         this.repeatMode = repeatMode
-        this.currentIndex = if (songs.isEmpty()) -1 else currentIndex.coerceIn(0, songs.lastIndex)
+        this.currentIndex = if (_items.isEmpty()) -1 else currentIndex.coerceIn(0, _items.lastIndex)
     }
 
+    /**
+     * Applies initial persisted playback mode defaults (from DataStore) before any queue is loaded.
+     */
+    fun setInitialModes(shuffleEnabled: Boolean, repeatMode: RepeatMode) {
+        if (_items.isNotEmpty()) return
+        this.shuffleEnabled = shuffleEnabled
+        this.repeatMode = repeatMode
+    }
+
+    /** Inserts [song] at the head of `USER_QUEUE` (immediately after `currentIndex`). */
     fun playNext(song: Song) {
-        if (_queue.isEmpty()) {
-            setQueue(listOf(song), 0)
+        if (_items.isEmpty()) {
+            setQueue(listOf(song), 0, shuffled = false, preserveUserQueue = false)
             return
         }
-        val insertAt = (currentIndex + 1).coerceIn(0, _queue.size)
-        _queue.add(insertAt, song)
-        unshuffledOrder = unshuffledOrder + song
+        val insertAt = (currentIndex + 1).coerceIn(0, _items.size)
+        _items.add(
+            insertAt,
+            QueueItem(song = song, tier = QueueTier.USER_QUEUE, entryId = newEntryId()),
+        )
     }
 
+    /** Inserts [songs] in order at the head of `USER_QUEUE` (immediately after `currentIndex`). */
     fun playNextAll(songs: List<Song>) {
         if (songs.isEmpty()) return
-        if (_queue.isEmpty()) {
-            setQueue(songs, 0, shuffled = false)
+        if (_items.isEmpty()) {
+            setQueue(songs, 0, shuffled = false, preserveUserQueue = false)
             return
         }
-        val insertAt = (currentIndex + 1).coerceIn(0, _queue.size)
-        _queue.addAll(insertAt, songs)
-        unshuffledOrder = unshuffledOrder + songs
+        val insertAt = (currentIndex + 1).coerceIn(0, _items.size)
+        val entries = songs.map { QueueItem(song = it, tier = QueueTier.USER_QUEUE, entryId = newEntryId()) }
+        _items.addAll(insertAt, entries)
     }
 
+    /**
+     * Inserts [song] at the tail of `USER_QUEUE` (after existing user-queued tracks,
+     * strictly ahead of upcoming `CONTEXT` and `AUTOPLAY` tracks — matching BitChord).
+     */
     fun addToQueue(song: Song) {
-        if (_queue.isEmpty()) {
-            setQueue(listOf(song), 0)
+        if (_items.isEmpty()) {
+            setQueue(listOf(song), 0, shuffled = false, preserveUserQueue = false)
             return
         }
-        _queue.add(song)
-        unshuffledOrder = unshuffledOrder + song
+        val insertAt = findUserQueueTailInsertionIndex()
+        _items.add(
+            insertAt,
+            QueueItem(song = song, tier = QueueTier.USER_QUEUE, entryId = newEntryId()),
+        )
     }
 
+    /** Inserts [songs] in order at the tail of `USER_QUEUE` (ahead of `CONTEXT` and `AUTOPLAY`). */
     fun addAllToQueue(songs: List<Song>) {
         if (songs.isEmpty()) return
-        if (_queue.isEmpty()) {
-            setQueue(songs, 0, shuffled = false)
+        if (_items.isEmpty()) {
+            setQueue(songs, 0, shuffled = false, preserveUserQueue = false)
             return
         }
-        _queue.addAll(songs)
-        unshuffledOrder = unshuffledOrder + songs
+        val insertAt = findUserQueueTailInsertionIndex()
+        val entries = songs.map { QueueItem(song = it, tier = QueueTier.USER_QUEUE, entryId = newEntryId()) }
+        _items.addAll(insertAt, entries)
     }
 
+    /**
+     * Appends AutoPlay suggestions at the tail of the queue as [QueueTier.AUTOPLAY],
+     * deduplicating against currently queued recordings and enforcing [maxUpcomingAutoplay].
+     */
+    fun appendAutoplaySongs(
+        songs: List<Song>,
+        maxUpcomingAutoplay: Int = QueueBuilder.MAX_QUEUED_AUTOPLAY,
+    ): List<QueueItem> {
+        if (songs.isEmpty() || _items.isEmpty()) return emptyList()
+        val room = (maxUpcomingAutoplay - upcomingAutoplayCount).coerceAtLeast(0)
+        if (room <= 0) return emptyList()
+        val existingSongs = _items.map { it.song }
+        val fresh = mutableListOf<QueueItem>()
+        for (candidate in songs) {
+            if (fresh.size >= room) break
+            if (existingSongs.any { QueueBuilder.isSameRecording(it, candidate) }) continue
+            if (fresh.any { QueueBuilder.isSameRecording(it.song, candidate) }) continue
+            fresh += QueueItem(
+                song = candidate,
+                tier = QueueTier.AUTOPLAY,
+                entryId = newEntryId(),
+                canonicalIndex = null,
+            )
+        }
+        if (fresh.isNotEmpty()) {
+            _items.addAll(fresh)
+        }
+        return fresh
+    }
+
+    /** Legacy helper delegating to [appendAutoplaySongs]. */
     fun appendSongs(songs: List<Song>) {
         if (songs.isEmpty()) return
-        val existingIds = _queue.map { it.videoId }.toSet()
-        val fresh = songs.filter { it.videoId !in existingIds }
-        if (fresh.isEmpty()) return
-        if (_queue.isEmpty()) {
-            setQueue(fresh, 0)
+        if (_items.isEmpty()) {
+            setQueue(songs, 0, shuffled = false, preserveUserQueue = false)
         } else {
-            _queue.addAll(fresh)
-            unshuffledOrder = unshuffledOrder + fresh
+            appendAutoplaySongs(songs)
         }
+    }
+
+    /**
+     * Removes all upcoming [QueueTier.AUTOPLAY] items strictly after [currentIndex]
+     * and returns them in queue order.
+     */
+    fun dropAutoplayTracks(): List<QueueItem> {
+        if (currentIndex !in _items.indices) return emptyList()
+        val dropped = mutableListOf<QueueItem>()
+        for (i in _items.lastIndex downTo currentIndex + 1) {
+            if (_items[i].tier == QueueTier.AUTOPLAY) {
+                dropped += _items.removeAt(i)
+            }
+        }
+        return dropped.reversed()
+    }
+
+    /**
+     * Stashes upcoming [QueueTier.AUTOPLAY] tracks out of the live queue for the duration of
+     * [RepeatMode.ALL]. Does not overwrite an already-held stash on repeated mode changes.
+     */
+    fun stashAutoplayTracks(): Boolean {
+        if (repeatAllStash.isNotEmpty()) return false
+        val dropped = dropAutoplayTracks()
+        if (dropped.isEmpty()) return false
+        repeatAllStash = dropped
+        repeatAllStashSeedVideoId = currentSong?.videoId
+        return true
+    }
+
+    /**
+     * Restores stashed [QueueTier.AUTOPLAY] tracks when leaving [RepeatMode.ALL], provided
+     * [autoplayEnabled] is still true and playback is still on the track the stash was taken behind.
+     */
+    fun restoreAutoplayTracks(autoplayEnabled: Boolean): Boolean {
+        val stashed = repeatAllStash
+        val seed = repeatAllStashSeedVideoId
+        repeatAllStash = emptyList()
+        repeatAllStashSeedVideoId = null
+        if (stashed.isEmpty() || !autoplayEnabled) return false
+        if (currentSong?.videoId != seed) return false
+
+        val existingSongs = _items.map { it.song }
+        val toRestore = stashed.filterNot { candidate ->
+            existingSongs.any { QueueBuilder.isSameRecording(it, candidate.song) }
+        }
+        if (toRestore.isEmpty()) return false
+        _items.addAll(toRestore)
+        return true
+    }
+
+    /** Discards any stashed AutoPlay tracks (e.g. when AutoPlay is switched OFF). */
+    fun clearAutoplayStash() {
+        repeatAllStash = emptyList()
+        repeatAllStashSeedVideoId = null
+    }
+
+    /**
+     * Clears only upcoming [QueueTier.USER_QUEUE] items (matching BitChord's "Clear" action
+     * on the "Next in queue" section). `CONTEXT` and `AUTOPLAY` remain untouched.
+     */
+    fun clearUserQueue(): Boolean {
+        if (currentIndex !in _items.indices) return false
+        var removed = false
+        for (i in _items.lastIndex downTo currentIndex + 1) {
+            if (_items[i].tier == QueueTier.USER_QUEUE) {
+                val entry = _items.removeAt(i)
+                originalOrderKeys = originalOrderKeys.filterNot { it == entry.entryId }
+                removed = true
+            }
+        }
+        return removed
+    }
+
+    /** Clears all upcoming items after [currentIndex]. */
+    fun clearUpcomingQueue(): Boolean {
+        if (currentIndex !in _items.indices || currentIndex >= _items.lastIndex) return false
+        val removedIds = _items.subList(currentIndex + 1, _items.size).mapTo(HashSet()) { it.entryId }
+        _items.subList(currentIndex + 1, _items.size).clear()
+        originalOrderKeys = originalOrderKeys.filterNot { it in removedIds }
+        return true
+    }
+
+    /**
+     * Prunes played [QueueTier.USER_QUEUE] items before [currentIndex] once playback enters
+     * a [QueueTier.CONTEXT] item, so `REPEAT_MODE_ALL` loops only collection tracks.
+     */
+    fun consumePlayedUserQueue(): Boolean {
+        if (currentIndex <= 0 || currentIndex !in _items.indices) return false
+        if (_items[currentIndex].tier != QueueTier.CONTEXT) return false
+        var removedCount = 0
+        for (i in (currentIndex - 1) downTo 0) {
+            if (_items[i].tier == QueueTier.USER_QUEUE) {
+                val entry = _items.removeAt(i)
+                originalOrderKeys = originalOrderKeys.filterNot { it == entry.entryId }
+                removedCount++
+            }
+        }
+        if (removedCount > 0) {
+            currentIndex -= removedCount
+            return true
+        }
+        return false
     }
 
     fun move(fromIndex: Int, toIndex: Int) {
-        if (fromIndex !in _queue.indices || toIndex !in _queue.indices || fromIndex == toIndex) return
-        val item = _queue.removeAt(fromIndex)
-        _queue.add(toIndex, item)
+        if (fromIndex !in _items.indices || toIndex !in _items.indices || fromIndex == toIndex) return
+        val item = _items.removeAt(fromIndex)
+        _items.add(toIndex, item)
         currentIndex = when {
             currentIndex == fromIndex -> toIndex
             fromIndex < currentIndex && toIndex >= currentIndex -> currentIndex - 1
             fromIndex > currentIndex && toIndex <= currentIndex -> currentIndex + 1
             else -> currentIndex
         }
-        if (!shuffleEnabled) unshuffledOrder = _queue.toList()
+        if (!shuffleEnabled && item.tier == QueueTier.CONTEXT) {
+            rebuildCanonicalFromCurrentContext()
+        }
     }
 
     fun removeAt(index: Int) {
-        if (index !in _queue.indices) return
-        val removed = _queue.removeAt(index)
-        val rmIdx = unshuffledOrder.indexOfLast { it.videoId == removed.videoId }
-        if (rmIdx >= 0) {
-            unshuffledOrder = unshuffledOrder.toMutableList().apply { removeAt(rmIdx) }
-        }
+        if (index !in _items.indices) return
+        val removed = _items.removeAt(index)
+        originalOrderKeys = originalOrderKeys.filterNot { it == removed.entryId }
         currentIndex = when {
-            _queue.isEmpty() -> -1
+            _items.isEmpty() -> -1
             index < currentIndex -> currentIndex - 1
-            index == currentIndex -> currentIndex.coerceAtMost(_queue.lastIndex)
+            index == currentIndex -> currentIndex.coerceAtMost(_items.lastIndex)
             else -> currentIndex
         }
     }
 
-    fun toggleShuffle() {
-        shuffleEnabled = !shuffleEnabled
-        if (_queue.size <= 1) return
-        if (shuffleEnabled) {
-            unshuffledOrder = _queue.toList()
-            applyShuffleKeepingCurrentFirst()
-        } else {
-            val active = currentSong
-            _queue.clear()
-            _queue.addAll(unshuffledOrder)
-            currentIndex = active?.let { s ->
-                _queue.indexOfFirst { it.videoId == s.videoId }.takeIf { it >= 0 }
-            } ?: 0
+    /**
+     * BitChord-exact in-place Shuffle / Unshuffle toggle:
+     * - Turning Shuffle ON leaves history (`0..currentIndex`) untouched, pins `USER_QUEUE`
+     *   immediately after `currentIndex`, shuffles upcoming `CONTEXT` with anti-identity
+     *   protection, and leaves `AUTOPLAY` at the tail.
+     * - Turning Shuffle OFF restores canonical collection order around the active track without
+     *   resurrecting removed/trimmed history, keeping `USER_QUEUE` pinned and `AUTOPLAY` at tail.
+     * - When [preserveImmediateNext] is true (e.g. within 5s of track end or crossfade active),
+     *   `currentIndex + 1` is kept in place to avoid tearing down a prebuffered/blending transition.
+     */
+    fun toggleShuffle(preserveImmediateNext: Boolean = false): Boolean {
+        if (!isCanonicalContextValid()) {
+            clearCanonicalContext()
         }
+        if (shuffleEnabled) {
+            restoreFromShuffle(preserveImmediateNext)
+        } else {
+            applyShuffle(preserveImmediateNext)
+        }
+        return shuffleEnabled
     }
 
     fun cycleRepeatMode(): RepeatMode {
@@ -170,38 +441,385 @@ class QueueManager(
         return repeatMode
     }
 
+    fun setRepeatMode(mode: RepeatMode) {
+        repeatMode = mode
+    }
+
     fun nextIndex(manualSkip: Boolean = false): Int? {
-        if (_queue.isEmpty() || currentIndex !in _queue.indices) return null
+        if (_items.isEmpty() || currentIndex !in _items.indices) return null
         if (repeatMode == RepeatMode.ONE && !manualSkip) return currentIndex
         return when {
-            currentIndex + 1 < _queue.size -> currentIndex + 1
+            currentIndex + 1 < _items.size -> currentIndex + 1
             repeatMode == RepeatMode.ALL -> 0
             else -> null
         }
     }
 
     fun previousIndex(): Int? {
-        if (_queue.isEmpty() || currentIndex !in _queue.indices) return null
+        if (_items.isEmpty() || currentIndex !in _items.indices) return null
         return when {
             currentIndex - 1 >= 0 -> currentIndex - 1
-            repeatMode == RepeatMode.ALL -> _queue.lastIndex
+            repeatMode == RepeatMode.ALL -> _items.lastIndex
             else -> 0
         }
     }
 
+    /** Pure index move used by automatic transitions, skips, and crossfade handoff. */
     fun selectIndex(index: Int): Song? {
-        if (index !in _queue.indices) return null
+        if (index !in _items.indices) return null
         currentIndex = index
-        return _queue[index]
+        return _items[index].song
     }
 
-    private fun applyShuffleKeepingCurrentFirst() {
-        val current = currentSong ?: return
-        val rest = _queue.toMutableList().apply { removeAt(currentIndex) }
-        rest.shuffle(random)
-        _queue.clear()
-        _queue.add(current)
-        _queue.addAll(rest)
-        currentIndex = 0
+    /**
+     * BitChord-exact semantic queue jump when a user taps a row in the Queue panel:
+     * - History or same row (`targetIndex <= currentIndex`): pure select.
+     * - Upcoming `CONTEXT`: if any `USER_QUEUE` rows were crossed, preserves them pinned right
+     *   after the tapped track instead of dropping/bypassing them.
+     * - Upcoming `USER_QUEUE`: prunes bypassed `USER_QUEUE` rows before target while preserving
+     *   subsequent `USER_QUEUE`, `CONTEXT`, and `AUTOPLAY`.
+     * - Upcoming `AUTOPLAY`: promotes tapped track to `CONTEXT` (station pivot), preserves
+     *   upcoming `USER_QUEUE` behind it, and drops old context & bypassed autoplay.
+     */
+    fun jumpToQueueIndex(targetIndex: Int): Song? {
+        if (currentIndex !in _items.indices || targetIndex !in _items.indices) return null
+        if (targetIndex <= currentIndex) {
+            currentIndex = targetIndex
+            return _items[targetIndex].song
+        }
+
+        val target = _items[targetIndex]
+        when (target.tier) {
+            QueueTier.CONTEXT -> {
+                val crossedUserQueue = ((currentIndex + 1) until targetIndex)
+                    .filter { _items[it].tier == QueueTier.USER_QUEUE }
+                if (crossedUserQueue.isEmpty()) {
+                    currentIndex = targetIndex
+                    return _items[targetIndex].song
+                }
+                val precedingHistory = _items.subList(0, currentIndex + 1).toList()
+                val bypassedContext = ((currentIndex + 1) until targetIndex)
+                    .filter { _items[it].tier == QueueTier.CONTEXT }
+                    .map { _items[it] }
+                val followingUserQueue = ((targetIndex + 1) until _items.size)
+                    .filter { _items[it].tier == QueueTier.USER_QUEUE }
+                    .map { _items[it] }
+                val allUpcomingUserQueue = crossedUserQueue.map { _items[it] } + followingUserQueue
+                val followingContext = ((targetIndex + 1) until _items.size)
+                    .filter { _items[it].tier == QueueTier.CONTEXT }
+                    .map { _items[it] }
+                val followingAutoplay = ((targetIndex + 1) until _items.size)
+                    .filter { _items[it].tier == QueueTier.AUTOPLAY }
+                    .map { _items[it] }
+
+                _items.clear()
+                _items.addAll(precedingHistory)
+                _items.addAll(bypassedContext)
+                _items.add(target)
+                _items.addAll(allUpcomingUserQueue)
+                _items.addAll(followingContext)
+                _items.addAll(followingAutoplay)
+                currentIndex = precedingHistory.size + bypassedContext.size
+            }
+
+            QueueTier.USER_QUEUE -> {
+                val history = _items.subList(0, currentIndex + 1).toList()
+                val subsequentUserQueue = ((targetIndex + 1) until _items.size)
+                    .filter { _items[it].tier == QueueTier.USER_QUEUE }
+                    .map { _items[it] }
+                val upcomingContext = ((currentIndex + 1) until _items.size)
+                    .filter { _items[it].tier == QueueTier.CONTEXT }
+                    .map { _items[it] }
+                val upcomingAutoplay = ((currentIndex + 1) until _items.size)
+                    .filter { _items[it].tier == QueueTier.AUTOPLAY }
+                    .map { _items[it] }
+
+                _items.clear()
+                _items.addAll(history)
+                _items.add(target)
+                _items.addAll(subsequentUserQueue)
+                _items.addAll(upcomingContext)
+                _items.addAll(upcomingAutoplay)
+                currentIndex = history.size
+            }
+
+            QueueTier.AUTOPLAY -> {
+                val history = _items.subList(0, currentIndex + 1).toList()
+                val promotedTarget = target.copy(tier = QueueTier.CONTEXT, canonicalIndex = null)
+                val preservedUserQueue = ((currentIndex + 1) until _items.size)
+                    .filter { _items[it].tier == QueueTier.USER_QUEUE }
+                    .map { _items[it] }
+                val subsequentAutoplay = ((targetIndex + 1) until _items.size)
+                    .filter { _items[it].tier == QueueTier.AUTOPLAY }
+                    .map { _items[it] }
+
+                clearCanonicalContext()
+                _items.clear()
+                _items.addAll(history)
+                _items.add(promotedTarget)
+                _items.addAll(preservedUserQueue)
+                _items.addAll(subsequentAutoplay)
+                currentIndex = history.size
+            }
+        }
+        return _items.getOrNull(currentIndex)?.song
+    }
+
+    // ---- Internal Shuffle / Canonical Context Helpers ----
+
+    private fun applyShuffle(preserveImmediateNext: Boolean) {
+        originalOrderKeys = _items.map { it.entryId }
+        val from = if (preserveImmediateNext) currentIndex + 2 else currentIndex + 1
+
+        if (currentIndex !in _items.indices || from >= _items.size) {
+            shuffleEnabled = true
+            return
+        }
+
+        if (canonicalSize == 0) {
+            rebuildCanonicalFromCurrentContext()
+        }
+
+        val upcoming = _items.subList(from, _items.size).toList()
+        val userQueue = upcoming.filter { it.tier == QueueTier.USER_QUEUE }
+        val context = upcoming.filter { it.tier == QueueTier.CONTEXT }
+        val autoplay = upcoming.filter { it.tier == QueueTier.AUTOPLAY }
+
+        val shuffledContext = if (context.size > 1) {
+            avoidIdentityShuffle(context, context.shuffled(random))
+        } else {
+            context
+        }
+
+        _items.subList(from, _items.size).clear()
+        _items.addAll(userQueue)
+        _items.addAll(shuffledContext)
+        _items.addAll(autoplay)
+        shuffleEnabled = true
+    }
+
+    private fun restoreFromShuffle(preserveImmediateNext: Boolean) {
+        val cur = currentIndex
+        if (cur !in _items.indices || _items.size <= 1) {
+            originalOrderKeys = emptyList()
+            shuffleEnabled = false
+            return
+        }
+
+        val currentEntry = _items[cur]
+        val isCurrentContext = currentEntry.tier == QueueTier.CONTEXT
+        var resolvedCanonical: Int? = null
+
+        if (isCurrentContext) {
+            resolvedCanonical = resolveCanonicalIndex(currentEntry)
+        } else {
+            for (i in (cur - 1) downTo 0) {
+                val entry = _items[i]
+                if (entry.tier == QueueTier.CONTEXT) {
+                    val cIdx = resolveCanonicalIndex(entry)
+                    if (cIdx != null) {
+                        resolvedCanonical = cIdx
+                        break
+                    }
+                }
+            }
+            if (resolvedCanonical == null) {
+                for (i in (cur + 1) until _items.size) {
+                    val entry = _items[i]
+                    if (entry.tier == QueueTier.CONTEXT) {
+                        val cIdx = resolveCanonicalIndex(entry)
+                        if (cIdx != null) {
+                            resolvedCanonical = cIdx - 1
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        if (resolvedCanonical == null || canonicalSize == 0) {
+            // Ad-hoc / radio fallback: restore upcoming strictly forward after current
+            val from = if (preserveImmediateNext) cur + 2 else cur + 1
+            if (from < _items.size) {
+                val upcoming = _items.subList(from, _items.size).toList()
+                val anchorKey = if (preserveImmediateNext) _items[cur + 1].entryId else currentEntry.entryId
+                val restoredIndices = restoreForwardOrder(
+                    upcomingKeys = upcoming.map { it.entryId },
+                    originalKeys = originalOrderKeys,
+                    anchorKey = anchorKey,
+                )
+                val sectioned = restoredIndices.filter { upcoming[it].tier == QueueTier.USER_QUEUE } +
+                    restoredIndices.filter { upcoming[it].tier == QueueTier.CONTEXT } +
+                    restoredIndices.filter { upcoming[it].tier == QueueTier.AUTOPLAY }
+                val reordered = sectioned.map { upcoming[it] }
+                _items.subList(from, _items.size).clear()
+                _items.addAll(reordered)
+            }
+            originalOrderKeys = emptyList()
+            shuffleEnabled = false
+            return
+        }
+
+        val existingByCanonical = HashMap<Int, QueueItem>()
+        val unplacedHistory = ArrayList<QueueItem>()
+        val unplacedUpcoming = ArrayList<QueueItem>()
+
+        for (i in _items.indices) {
+            if (i == cur) continue
+            val entry = _items[i]
+            if (entry.tier == QueueTier.CONTEXT) {
+                val idx = resolveCanonicalIndex(entry)
+                if (idx != null && idx in 0 until canonicalSize && !existingByCanonical.containsKey(idx)) {
+                    existingByCanonical[idx] = entry
+                } else if (i < cur) {
+                    unplacedHistory += entry
+                } else {
+                    unplacedUpcoming += entry
+                }
+            }
+        }
+
+        val precedingRange = if (isCurrentContext) {
+            0 until resolvedCanonical
+        } else {
+            0 until (resolvedCanonical + 1).coerceAtLeast(0)
+        }
+        val followingRange = (resolvedCanonical + 1).coerceAtLeast(0) until canonicalSize
+
+        val precedingContext = unplacedHistory + precedingRange.mapNotNull { existingByCanonical[it] }
+        val followingContext = followingRange.mapNotNull { existingByCanonical[it] } + unplacedUpcoming
+        val historyUserQueue = _items.subList(0, cur).filter { it.tier == QueueTier.USER_QUEUE }
+        val upcomingUserQueue = _items.subList(cur + 1, _items.size).filter { it.tier == QueueTier.USER_QUEUE }
+        val upcomingAutoplay = _items.subList(cur + 1, _items.size).filter { it.tier == QueueTier.AUTOPLAY }
+
+        if (preserveImmediateNext && cur + 1 < _items.size) {
+            val nextEntry = _items[cur + 1]
+            val nextId = nextEntry.entryId
+            val cleanHistory = historyUserQueue + precedingContext.filter { it.entryId != nextId }
+            val cleanUpcoming = upcomingUserQueue.filter { it.entryId != nextId } +
+                followingContext.filter { it.entryId != nextId } +
+                upcomingAutoplay.filter { it.entryId != nextId }
+
+            _items.clear()
+            _items.addAll(cleanHistory)
+            _items.add(currentEntry)
+            _items.add(nextEntry)
+            _items.addAll(cleanUpcoming)
+            currentIndex = cleanHistory.size
+        } else {
+            val newHistory = historyUserQueue + precedingContext
+            val newUpcoming = upcomingUserQueue + followingContext + upcomingAutoplay
+
+            _items.clear()
+            _items.addAll(newHistory)
+            _items.add(currentEntry)
+            _items.addAll(newUpcoming)
+            currentIndex = newHistory.size
+        }
+
+        originalOrderKeys = emptyList()
+        shuffleEnabled = false
+    }
+
+    private fun findUserQueueTailInsertionIndex(): Int {
+        if (_items.isEmpty()) return 0
+        val start = (currentIndex + 1).coerceIn(0, _items.size)
+        for (i in start until _items.size) {
+            if (_items[i].tier != QueueTier.USER_QUEUE) return i
+        }
+        return _items.size
+    }
+
+    private fun recordCanonicalContext(contextItems: List<QueueItem>) {
+        canonicalByEntryId = HashMap(contextItems.size)
+        canonicalByVideoId = HashMap(contextItems.size)
+        contextItems.forEachIndexed { idx, item ->
+            canonicalByEntryId[item.entryId] = idx
+            canonicalByVideoId.putIfAbsent(item.song.videoId, idx)
+        }
+        canonicalSize = contextItems.size
+    }
+
+    private fun rebuildCanonicalFromCurrentContext() {
+        var idx = 0
+        val byEntry = HashMap<String, Int>()
+        val byVideo = HashMap<String, Int>()
+        for (i in _items.indices) {
+            val item = _items[i]
+            if (item.tier == QueueTier.CONTEXT) {
+                val stamped = item.copy(canonicalIndex = idx)
+                _items[i] = stamped
+                byEntry[stamped.entryId] = idx
+                byVideo.putIfAbsent(stamped.song.videoId, idx)
+                idx++
+            }
+        }
+        canonicalByEntryId = byEntry
+        canonicalByVideoId = byVideo
+        canonicalSize = idx
+    }
+
+    private fun clearCanonicalContext() {
+        canonicalByEntryId.clear()
+        canonicalByVideoId.clear()
+        canonicalSize = 0
+    }
+
+    private fun isCanonicalContextValid(): Boolean {
+        if (canonicalSize == 0) return false
+        val current = currentItem ?: return true
+        if (current.tier != QueueTier.CONTEXT) return true
+        return current.canonicalIndex != null ||
+            canonicalByEntryId.containsKey(current.entryId) ||
+            canonicalByVideoId.containsKey(current.song.videoId)
+    }
+
+    private fun resolveCanonicalIndex(item: QueueItem): Int? {
+        item.canonicalIndex?.takeIf { it >= 0 }?.let { return it }
+        canonicalByEntryId[item.entryId]?.let { return it }
+        return canonicalByVideoId[item.song.videoId]
+    }
+
+    private fun <T> avoidIdentityShuffle(original: List<T>, shuffled: List<T>): List<T> {
+        if (original.size <= 1 || shuffled != original) return shuffled
+        return shuffled.drop(1) + shuffled.first()
+    }
+
+    private fun newEntryId(): String = UUID.randomUUID().toString()
+
+    companion object {
+        /**
+         * Restores [upcomingKeys] strictly forward after [anchorKey] using [originalKeys]
+         * without wrapping around to already-played history.
+         */
+        internal fun restoreForwardOrder(
+            upcomingKeys: List<String>,
+            originalKeys: List<String>,
+            anchorKey: String?,
+        ): List<Int> {
+            val positions = HashMap<String, ArrayDeque<Int>>(upcomingKeys.size)
+            upcomingKeys.forEachIndexed { index, key ->
+                positions.getOrPut(key) { ArrayDeque() }.addLast(index)
+            }
+            val placed = BooleanArray(upcomingKeys.size)
+            val out = ArrayList<Int>(upcomingKeys.size)
+
+            val anchorIdx = if (anchorKey != null) originalKeys.indexOf(anchorKey) else -1
+            val searchOrder: Iterable<String> = if (anchorIdx in originalKeys.indices) {
+                originalKeys.subList(anchorIdx + 1, originalKeys.size)
+            } else {
+                originalKeys
+            }
+
+            for (key in searchOrder) {
+                val index = positions[key]?.removeFirstOrNull() ?: continue
+                placed[index] = true
+                out += index
+            }
+            for (index in upcomingKeys.indices) {
+                if (!placed[index]) out += index
+            }
+            return out
+        }
     }
 }

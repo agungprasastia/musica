@@ -513,6 +513,13 @@
     <string name="a11y_repeat_off">Ulangi mati</string>
     <string name="a11y_repeat_all">Ulangi semua</string>
     <string name="a11y_repeat_one">Ulangi satu lagu</string>
+    <string name="a11y_autoplay_on">Putar otomatis aktif</string>
+    <string name="a11y_autoplay_off">Putar otomatis nonaktif</string>
+    <string name="queue_previously_played">Sebelumnya diputar</string>
+    <string name="queue_next_in_queue">Berikutnya di antrean</string>
+    <string name="queue_next_from">Berikutnya dari: %1$s</string>
+    <string name="queue_autoplay_active_desc">Musik serupa, dipilih untuk diputar berikutnya</string>
+    <string name="queue_autoplay_empty_desc">Musik serupa akan terus diputar</string>
     <string name="a11y_toggle_remaining_time">Ganti tampilan sisa waktu</string>
     <string name="action_undo">Urungkan</string>
     <string name="action_dismiss">Tutup</string>

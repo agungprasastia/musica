@@ -15,6 +15,7 @@ import com.music.musica.core.model.AppLanguage
 import com.music.musica.core.model.AudioQuality
 import com.music.musica.core.model.LyricsSourceId
 import com.music.musica.core.model.PlayerTheme
+import com.music.musica.core.model.RepeatMode
 import com.music.musica.core.model.ThemeMode
 import com.music.musica.playback.EqCurve
 import com.music.musica.playback.EqLayout
@@ -55,6 +56,8 @@ data class UserSettings(
     val crossfadeSeconds: Int = 0,
     val skipSilence: Boolean = false,
     val autoplayEnabled: Boolean = true,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
     val playbackSpeed: Float = 1.0f,
     val preferWordSyncedLyrics: Boolean = true,
     val enabledLyricsSources: Set<LyricsSourceId> = LyricsSourceId.entries.toSet(),
@@ -109,6 +112,8 @@ class SettingsStore internal constructor(
         val CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
         val SKIP_SILENCE = booleanPreferencesKey("skip_silence")
         val AUTOPLAY = booleanPreferencesKey("autoplay")
+        val SHUFFLE_ENABLED = booleanPreferencesKey("shuffle_enabled")
+        val REPEAT_MODE = stringPreferencesKey("repeat_mode")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val PREFER_WORD_LYRICS = booleanPreferencesKey("prefer_word_lyrics")
         val ENABLED_LYRICS = stringPreferencesKey("enabled_lyrics")
@@ -189,6 +194,9 @@ class SettingsStore internal constructor(
             crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 0).coerceIn(0, 12),
             skipSilence = prefs[Keys.SKIP_SILENCE] ?: false,
             autoplayEnabled = prefs[Keys.AUTOPLAY] ?: true,
+            shuffleEnabled = prefs[Keys.SHUFFLE_ENABLED] ?: false,
+            repeatMode = prefs[Keys.REPEAT_MODE]?.let { runCatching { RepeatMode.valueOf(it) }.getOrNull() }
+                ?: RepeatMode.OFF,
             playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f),
             preferWordSyncedLyrics = prefs[Keys.PREFER_WORD_LYRICS] ?: true,
             enabledLyricsSources = enabledLyrics,
@@ -318,6 +326,14 @@ class SettingsStore internal constructor(
         dataStore.edit { it[Keys.AUTOPLAY] = enabled }
     }
 
+    suspend fun setShuffleEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.SHUFFLE_ENABLED] = enabled }
+    }
+
+    suspend fun setRepeatMode(mode: RepeatMode) {
+        dataStore.edit { it[Keys.REPEAT_MODE] = mode.name }
+    }
+
     suspend fun setPlaybackSpeed(speed: Float) {
         dataStore.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.5f, 2.0f) }
     }
@@ -438,6 +454,8 @@ class SettingsStore internal constructor(
             prefs[Keys.CROSSFADE_SECONDS] = restored.crossfadeSeconds.coerceIn(0, 12)
             prefs[Keys.SKIP_SILENCE] = restored.skipSilence
             prefs[Keys.AUTOPLAY] = restored.autoplayEnabled
+            prefs[Keys.SHUFFLE_ENABLED] = restored.shuffleEnabled
+            prefs[Keys.REPEAT_MODE] = restored.repeatMode.name
             prefs[Keys.PLAYBACK_SPEED] = restored.playbackSpeed.coerceIn(0.5f, 2.0f)
             prefs[Keys.PREFER_WORD_LYRICS] = restored.preferWordSyncedLyrics
             prefs[Keys.ENABLED_LYRICS] = restored.enabledLyricsSources.joinToString(",") { it.name }

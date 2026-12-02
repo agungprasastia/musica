@@ -2,6 +2,7 @@ package com.music.musica.playback
 
 import android.content.Context
 import android.util.Log
+import com.music.musica.core.model.QueueTier
 import com.music.musica.core.model.RepeatMode
 import com.music.musica.core.model.Song
 import com.music.musica.core.network.HttpClients
@@ -13,6 +14,8 @@ import java.io.File
 data class LastPlayedSnapshot(
     val version: Int = CURRENT_VERSION,
     val queue: List<Song> = emptyList(),
+    val queueTiers: List<QueueTier> = emptyList(),
+    val queueEntryIds: List<String> = emptyList(),
     val currentIndex: Int = -1,
     val positionMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
@@ -104,8 +107,20 @@ class LastPlayedStore internal constructor(
             val maxStart = (queue.size - maxTracks).coerceAtLeast(0)
             val windowStart = idealStart.coerceAtMost(maxStart)
             val windowEnd = (windowStart + maxTracks).coerceAtMost(queue.size)
+            val boundedTiers = if (snapshot.queueTiers.size == queue.size) {
+                snapshot.queueTiers.subList(windowStart, windowEnd)
+            } else {
+                emptyList()
+            }
+            val boundedEntryIds = if (snapshot.queueEntryIds.size == queue.size) {
+                snapshot.queueEntryIds.subList(windowStart, windowEnd)
+            } else {
+                emptyList()
+            }
             return snapshot.copy(
                 queue = queue.subList(windowStart, windowEnd),
+                queueTiers = boundedTiers,
+                queueEntryIds = boundedEntryIds,
                 currentIndex = safeCurrent - windowStart,
                 positionMs = snapshot.positionMs.coerceAtLeast(0L),
             )

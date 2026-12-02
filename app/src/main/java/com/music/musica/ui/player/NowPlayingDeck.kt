@@ -96,6 +96,13 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
+ * Tap-debounce windows matching BitChord's `PlayerControls`: prevents a quick double-tap
+ * from racing an in-flight Shuffle reorder or AutoPlay teardown/fetch across the session boundary.
+ */
+private const val SHUFFLE_TAP_WINDOW_MS = 400L
+private const val AUTOPLAY_TAP_WINDOW_MS = 700L
+
+/**
  * Adaptive 8-step top status-bar scrim plus the interactive dismiss strip and
  * `"Playing from <source>"` caption.
  */
@@ -483,11 +490,25 @@ internal fun NowPlayingLowerDeck(
                     contentAlignment = Alignment.TopCenter,
                 ) {
                     if (queueMode) {
+                        val shuffleStateDesc = stringResource(
+                            if (playerState.shuffleEnabled) {
+                                R.string.notification_action_shuffle_on
+                            } else {
+                                R.string.notification_action_shuffle_off
+                            },
+                        )
                         val repeatStateDesc = when (playerState.repeatMode) {
                             RepeatMode.OFF -> stringResource(R.string.a11y_repeat_off)
                             RepeatMode.ALL -> stringResource(R.string.a11y_repeat_all)
                             RepeatMode.ONE -> stringResource(R.string.a11y_repeat_one)
                         }
+                        val autoplayStateDesc = stringResource(
+                            if (playerState.autoplayEnabled) {
+                                R.string.a11y_autoplay_on
+                            } else {
+                                R.string.a11y_autoplay_off
+                            },
+                        )
                         Row(
                             modifier = Modifier
                                 .lightweightGlass(RoundedCornerShape(percent = 50), onDarkBackdrop = true)
@@ -499,6 +520,8 @@ internal fun NowPlayingLowerDeck(
                                 icon = Icons.Rounded.Shuffle,
                                 contentDescription = stringResource(R.string.action_shuffle),
                                 active = playerState.shuffleEnabled,
+                                stateDesc = shuffleStateDesc,
+                                tapWindowMs = SHUFFLE_TAP_WINDOW_MS,
                                 onClick = {
                                     haptics.play(if (playerState.shuffleEnabled) MusicaHaptic.ToggleOff else MusicaHaptic.ToggleOn)
                                     onToggleShuffle()
@@ -510,7 +533,12 @@ internal fun NowPlayingLowerDeck(
                                 active = playerState.repeatMode != RepeatMode.OFF,
                                 stateDesc = repeatStateDesc,
                                 onClick = {
-                                    haptics.play(MusicaHaptic.Select)
+                                    val repeatHaptic = when (playerState.repeatMode) {
+                                        RepeatMode.OFF -> MusicaHaptic.ToggleOn
+                                        RepeatMode.ONE -> MusicaHaptic.ToggleOff
+                                        RepeatMode.ALL -> MusicaHaptic.Select
+                                    }
+                                    haptics.play(repeatHaptic)
                                     onCycleRepeat()
                                 },
                             )
@@ -518,6 +546,8 @@ internal fun NowPlayingLowerDeck(
                                 icon = Icons.Rounded.AllInclusive,
                                 contentDescription = stringResource(R.string.player_autoplay),
                                 active = playerState.autoplayEnabled,
+                                stateDesc = autoplayStateDesc,
+                                tapWindowMs = AUTOPLAY_TAP_WINDOW_MS,
                                 onClick = {
                                     haptics.play(if (playerState.autoplayEnabled) MusicaHaptic.ToggleOff else MusicaHaptic.ToggleOn)
                                     onToggleAutoplay(!playerState.autoplayEnabled)

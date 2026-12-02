@@ -212,6 +212,20 @@ class YtMusicRepository(
     suspend fun upNext(videoId: String, playlistId: String? = null): List<Song> =
         runCatching { client.upNext(videoId, playlistId) }.getOrDefault(emptyList())
 
+    /**
+     * Fetches the YouTube Music radio mix (`RDAMVM<videoId>`) for AutoPlay suggestions,
+     * preferring official audio catalogue cuts over music video uploads (matching BitChord).
+     */
+    suspend fun radio(videoId: String): List<Song> =
+        runCatching {
+            client.nextWatchQueue(
+                playlistId = "RDAMVM$videoId",
+                videoId = videoId,
+                params = null,
+                preferAudio = true,
+            )
+        }.getOrDefault(emptyList())
+
     suspend fun loadWatchQueue(target: WatchTarget, preferAudio: Boolean = false): Result<List<Song>> =
         runCatching {
             client.nextWatchQueue(

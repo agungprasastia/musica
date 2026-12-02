@@ -135,6 +135,10 @@ class MusicaPlaybackService : MediaSessionService() {
     // Tracks the sleepAfterTrack value already applied to ExoPlayer's timeline
     private var appliedSleepAfterTrack: Boolean = false
 
+    // Tracks AutoPlay preference transitions and upcoming AutoPlay count for tail-shrink top-ups
+    private var lastObservedAutoplayEnabled: Boolean? = null
+    private var autoplayAheadSeen: Int = 0
+
     // Origin metadata ("Playing from ...") and preferred ExoPlayer audio output device
     private var currentSourceLabel: String? = null
     private var currentSourceBrowseId: String? = null
@@ -321,10 +325,14 @@ class MusicaPlaybackService : MediaSessionService() {
             currentIndex = restored.currentIndex,
             shuffleEnabled = restored.shuffleEnabled,
             repeatMode = restored.repeatMode,
+            tiers = restored.queueTiers,
+            entryIds = restored.queueEntryIds,
         )
+        autoplayAheadSeen = queueManager.upcomingAutoplayCount
         pendingResumePositionMs = restored.positionMs.coerceAtLeast(0L)
         val song = queueManager.currentSong
         if (song != null) {
+            container.autoplayController.recordPlayed(song)
             _progress.value = PlaybackProgress(
                 positionMs = pendingResumePositionMs,
                 durationMs = song.durationMs,
@@ -394,6 +402,7 @@ class MusicaPlaybackService : MediaSessionService() {
             }
 
             MusicaSessionCommands.CMD_CLEAR_UPCOMING -> clearUpcomingQueue()
+            MusicaSessionCommands.CMD_CLEAR_USER_QUEUE -> clearUserQueue()
             MusicaSessionCommands.CMD_TOGGLE_PLAY_PAUSE -> togglePlayPause()
             MusicaSessionCommands.CMD_SKIP_NEXT -> skipNext(manual = true)
             MusicaSessionCommands.CMD_SKIP_PREVIOUS -> skipPrevious()
@@ -402,6 +411,7 @@ class MusicaPlaybackService : MediaSessionService() {
             }
 
             MusicaSessionCommands.CMD_TOGGLE_SHUFFLE -> toggleShuffle()
+            MusicaSessionCommands.CMD_TOGGLE_AUTOPLAY -> toggleAutoplay()
             MusicaSessionCommands.CMD_TOGGLE_FAVORITE -> toggleCurrentSongFavorite()
             MusicaSessionCommands.CMD_CYCLE_REPEAT -> cycleRepeatMode()
             MusicaSessionCommands.CMD_SET_SPEED -> {
@@ -442,13 +452,19 @@ class MusicaPlaybackService : MediaSessionService() {
         cancelCrossfade()
         cancelSleepFade()
         autoplayJob?.cancel()
+        autoplayJob = null
         retryJob?.cancel()
         pendingResumePositionMs = 0L
         consecutiveAutoSkips = 0
         currentSourceLabel = sourceLabel?.takeIf { it.isNotBlank() }
         currentSourceBrowseId = sourceBrowseId?.takeIf { it.isNotBlank() }
-        container.autoplayController.reset()
+        container.autoplayController.clearSeed()
+        if (shuffled != null) {
+            serviceScope.launch { container.settingsStore.setShuffleEnabled(shuffled) }
+        }
         queueManager.setQueue(songs, startIndex, shuffled)
+        queueManager.currentSong?.let { container.autoplayController.recordPlayed(it) }
+        autoplayAheadSeen = queueManager.upcomingAutoplayCount
         loadCurrentFromQueue(autoPlay = true)
         syncUiState()
         maybeFetchAutoplay()
@@ -475,10 +491,15 @@ class MusicaPlaybackService : MediaSessionService() {
         cancelCrossfade()
         cancelSleepFade()
         autoplayJob?.cancel()
+        autoplayJob = null
         retryJob?.cancel()
         pendingResumePositionMs = 0L
         consecutiveAutoSkips = 0
-        if (queueManager.selectIndex(index) != null) {
+        if (queueManager.jumpToQueueIndex(index) != null) {
+            queueManager.consumePlayedUserQueue()
+            container.autoplayController.clearSeed()
+            queueManager.currentSong?.let { container.autoplayController.recordPlayed(it) }
+            autoplayAheadSeen = queueManager.upcomingAutoplayCount
             loadCurrentFromQueue(autoPlay = true)
             syncUiState()
             maybeFetchAutoplay()
@@ -551,9 +572,14 @@ class MusicaPlaybackService : MediaSessionService() {
         cancelCrossfade()
         queueManager.removeAt(index)
         if (removingCurrent) {
+            autoplayJob?.cancel()
+            autoplayJob = null
+            container.autoplayController.clearSeed()
             retryJob?.cancel()
             pendingResumePositionMs = 0L
             if (queueManager.currentSong != null) {
+                queueManager.consumePlayedUserQueue()
+                queueManager.currentSong?.let { container.autoplayController.recordPlayed(it) }
                 loadCurrentFromQueue(autoPlay = activePlayer.playWhenReady)
             } else {
                 activePlayer.stop()
@@ -565,18 +591,27 @@ class MusicaPlaybackService : MediaSessionService() {
             prefetchNextTrack()
         }
         syncUiState()
+        refreshAutoplayIfQueueEmpty()
         scheduleSaveLastPlayed()
+    }
+
+    fun clearUserQueue() {
+        cancelCrossfade()
+        if (queueManager.clearUserQueue()) {
+            syncUpcomingTimelineItems()
+            prefetchNextTrack()
+            syncUiState()
+            refreshAutoplayIfQueueEmpty()
+            scheduleSaveLastPlayed()
+        }
     }
 
     fun clearUpcomingQueue() {
         cancelCrossfade()
-        val cur = queueManager.currentIndex
-        if (cur >= 0) {
-            while (queueManager.queue.size > cur + 1) {
-                queueManager.removeAt(queueManager.queue.lastIndex)
-            }
+        if (queueManager.clearUpcomingQueue()) {
             syncUpcomingTimelineItems()
             syncUiState()
+            refreshAutoplayIfQueueEmpty()
             scheduleSaveLastPlayed()
         }
     }
@@ -594,6 +629,7 @@ class MusicaPlaybackService : MediaSessionService() {
                     pendingResumePositionMs = 0L
                     consecutiveAutoSkips = 0
                     loadCurrentFromQueue(autoPlay = true, resumeAtMs = resumeMs)
+                    maybeFetchAutoplay()
                 }
                 activePlayer.playbackState == Player.STATE_ENDED && queueManager.currentSong != null -> {
                     activePlayer.seekTo(0L)
@@ -610,17 +646,23 @@ class MusicaPlaybackService : MediaSessionService() {
         cancelCrossfade()
         cancelSleepFade()
         autoplayJob?.cancel()
+        autoplayJob = null
         retryJob?.cancel()
         pendingResumePositionMs = 0L
         if (resetAutoSkip) consecutiveAutoSkips = 0
         val next = queueManager.nextIndex(manualSkip = manual)
         if (next != null) {
             queueManager.selectIndex(next)
+            queueManager.consumePlayedUserQueue()
+            container.autoplayController.clearSeed()
+            queueManager.currentSong?.let { container.autoplayController.recordPlayed(it) }
+            autoplayAheadSeen = queueManager.upcomingAutoplayCount
             loadCurrentFromQueue(autoPlay = true)
             syncUiState()
             maybeFetchAutoplay()
             scheduleSaveLastPlayed(immediate = true)
-        } else if (stateFlow.value.autoplayEnabled) {
+        } else if (stateFlow.value.autoplayEnabled && queueManager.repeatMode != RepeatMode.ALL) {
+            container.autoplayController.clearSeed()
             maybeFetchAutoplay(playWhenLoaded = true)
         }
     }
@@ -684,9 +726,24 @@ class MusicaPlaybackService : MediaSessionService() {
         scheduleSaveLastPlayed()
     }
 
+    private fun isNextTransitionImminent(): Boolean {
+        if (crossfadeStateMachine.isActive) return true
+        val duration = activePlayer.duration
+        val position = activePlayer.currentPosition
+        if (duration > 0L && duration != C.TIME_UNSET && position >= 0L) {
+            val remaining = duration - position
+            if (remaining in 0L..IMMINENT_TRANSITION_WINDOW_MS) return true
+        }
+        return false
+    }
+
     fun toggleShuffle() {
-        cancelCrossfade()
-        queueManager.toggleShuffle()
+        val imminent = isNextTransitionImminent()
+        if (!imminent) {
+            cancelCrossfade()
+        }
+        val enabled = queueManager.toggleShuffle(preserveImmediateNext = imminent)
+        serviceScope.launch { container.settingsStore.setShuffleEnabled(enabled) }
         syncUpcomingTimelineItems()
         prefetchNextTrack()
         syncUiState()
@@ -695,11 +752,58 @@ class MusicaPlaybackService : MediaSessionService() {
 
     fun cycleRepeatMode() {
         cancelCrossfade()
-        queueManager.cycleRepeatMode()
+        val previous = queueManager.repeatMode
+        val next = queueManager.cycleRepeatMode()
+        serviceScope.launch { container.settingsStore.setRepeatMode(next) }
+        when {
+            next == RepeatMode.ALL -> {
+                autoplayJob?.cancel()
+                autoplayJob = null
+                queueManager.stashAutoplayTracks()
+                autoplayAheadSeen = queueManager.upcomingAutoplayCount
+            }
+            previous == RepeatMode.ALL -> {
+                queueManager.restoreAutoplayTracks(autoplayEnabled = _uiState.value.autoplayEnabled)
+                autoplayAheadSeen = queueManager.upcomingAutoplayCount
+                autoplayJob?.cancel()
+                autoplayJob = null
+                container.autoplayController.clearSeed()
+            }
+        }
         syncUpcomingTimelineItems()
         prefetchNextTrack()
         syncUiState()
         scheduleSaveLastPlayed()
+        if (next != RepeatMode.ALL) {
+            maybeFetchAutoplay()
+        }
+    }
+
+    fun toggleAutoplay() {
+        val next = !_uiState.value.autoplayEnabled
+        lastObservedAutoplayEnabled = next
+        _uiState.update { it.copy(autoplayEnabled = next) }
+        serviceScope.launch { container.settingsStore.setAutoplay(next) }
+        onAutoplaySettingChanged(next)
+    }
+
+    private fun onAutoplaySettingChanged(enabled: Boolean) {
+        autoplayJob?.cancel()
+        autoplayJob = null
+        container.autoplayController.clearSeed()
+        if (enabled) {
+            maybeFetchAutoplay()
+        } else {
+            val dropped = queueManager.dropAutoplayTracks()
+            queueManager.clearAutoplayStash()
+            autoplayAheadSeen = queueManager.upcomingAutoplayCount
+            if (dropped.isNotEmpty()) {
+                syncUpcomingTimelineItems()
+                prefetchNextTrack()
+                syncUiState()
+                scheduleSaveLastPlayed()
+            }
+        }
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -823,6 +927,14 @@ class MusicaPlaybackService : MediaSessionService() {
         serviceScope.launch {
             container.settingsStore.settings.collect { settings ->
                 val prevCrossfade = _uiState.value.crossfadeSeconds
+                val prevAutoplay = lastObservedAutoplayEnabled
+                lastObservedAutoplayEnabled = settings.autoplayEnabled
+                if (prevAutoplay == null && queueManager.queue.isEmpty()) {
+                    queueManager.setInitialModes(
+                        shuffleEnabled = settings.shuffleEnabled,
+                        repeatMode = settings.repeatMode,
+                    )
+                }
                 if (settings.crossfadeSeconds <= 0 && crossfadeStateMachine.isActive) {
                     cancelCrossfade()
                 }
@@ -846,8 +958,13 @@ class MusicaPlaybackService : MediaSessionService() {
                         playbackSpeed = settings.playbackSpeed,
                         skipSilence = settings.skipSilence,
                         autoplayEnabled = settings.autoplayEnabled,
+                        shuffleEnabled = queueManager.shuffleEnabled,
+                        repeatMode = queueManager.repeatMode,
                         crossfadeSeconds = settings.crossfadeSeconds,
                     )
+                }
+                if (prevAutoplay != null && prevAutoplay != settings.autoplayEnabled) {
+                    onAutoplaySettingChanged(settings.autoplayEnabled)
                 }
                 if ((prevCrossfade > 0) != (settings.crossfadeSeconds > 0)) {
                     syncUpcomingTimelineItems()
@@ -1046,7 +1163,11 @@ class MusicaPlaybackService : MediaSessionService() {
                     val targetIdx = resolveTransitionedQueueIndex(transitionedId)
                     if (targetIdx != null) {
                         queueManager.selectIndex(targetIdx)
+                        queueManager.consumePlayedUserQueue()
                     }
+                    autoplayJob?.cancel()
+                    autoplayJob = null
+                    container.autoplayController.clearSeed()
                     accumulatedPlayMs = 0L
                     playSegmentStartMs = if (activePlayer.isPlaying) System.currentTimeMillis() else 0L
                     lastRetriedVideoId = null
@@ -1054,6 +1175,7 @@ class MusicaPlaybackService : MediaSessionService() {
                     consecutiveAutoSkips = 0
 
                     queueManager.currentSong?.let { song ->
+                        container.autoplayController.recordPlayed(song)
                         applyTrackLoudnessGain(activeEqProcessor, song.videoId, snap = true)
                         updateNerdStatsBase(song.videoId)
                         if (activePlayer.isPlaying) {
@@ -1061,6 +1183,7 @@ class MusicaPlaybackService : MediaSessionService() {
                             container.playbackTracker.onPlaying(song.videoId)
                         }
                     }
+                    autoplayAheadSeen = queueManager.upcomingAutoplayCount
                     val remainingInTimeline = activePlayer.mediaItemCount - 1 - activePlayer.currentMediaItemIndex
                     if (remainingInTimeline <= TIMELINE_TOP_UP_THRESHOLD) {
                         syncUpcomingTimelineItems()
@@ -1792,6 +1915,10 @@ class MusicaPlaybackService : MediaSessionService() {
         preferredAudioDeviceId?.let { devId -> setPreferredAudioDevice(devId) }
 
         queueManager.selectIndex(nextIdx)
+        queueManager.consumePlayedUserQueue()
+        autoplayJob?.cancel()
+        autoplayJob = null
+        container.autoplayController.clearSeed()
         accumulatedPlayMs = 0L
         playSegmentStartMs = if (activePlayer.isPlaying) System.currentTimeMillis() else 0L
         lastRetriedVideoId = null
@@ -1800,6 +1927,7 @@ class MusicaPlaybackService : MediaSessionService() {
         crossfadeStateMachine.resetAfterSwap()
         syncUpcomingTimelineItems()
         queueManager.currentSong?.let { song ->
+            container.autoplayController.recordPlayed(song)
             applyTrackLoudnessGain(activeEqProcessor, song.videoId, snap = false)
             updateNerdStatsBase(song.videoId)
             if (activePlayer.isPlaying) {
@@ -1807,6 +1935,7 @@ class MusicaPlaybackService : MediaSessionService() {
                 container.playbackTracker.onPlaying(song.videoId)
             }
         }
+        autoplayAheadSeen = queueManager.upcomingAutoplayCount
         syncUiState()
         prefetchNextTrack()
         maybeFetchAutoplay()
@@ -1830,34 +1959,120 @@ class MusicaPlaybackService : MediaSessionService() {
         }
     }
 
+    /**
+     * BitChord-exact AutoPlay top-up loader:
+     * - Maintains up to [QueueBuilder.MAX_QUEUED_AUTOPLAY] AutoPlay tracks ahead of the current track.
+     * - Strictly disabled while [RepeatMode.ALL] is active (stashed tracks return when the loop ends).
+     * - Retries on empty radio responses when stuck at the end of the queue and falls back to earlier
+     *   seeds on a bounded watchdog only while playing at the end of the queue.
+     */
     private fun maybeFetchAutoplay(playWhenLoaded: Boolean = false) {
-        if (!_uiState.value.autoplayEnabled) return
+        if (!_uiState.value.autoplayEnabled || queueManager.repeatMode == RepeatMode.ALL) return
         val current = queueManager.currentSong ?: return
-        val remaining = queueManager.queue.size - 1 - queueManager.currentIndex
-        if (remaining > 2 && !playWhenLoaded) return
+        container.autoplayController.recordPlayed(current)
 
-        val queueSnapshot = queueManager.queue
+        val queuedAutoplay = queueManager.upcomingAutoplayCount
+        val needed = QueueBuilder.MAX_QUEUED_AUTOPLAY - queuedAutoplay
+        if (needed <= 0 && !playWhenLoaded) return
+        if (!playWhenLoaded && container.autoplayController.currentSeedVideoId() == current.videoId) return
+
+        container.autoplayController.markSeedLoading(current.videoId)
         autoplayJob?.cancel()
-        autoplayJob = serviceScope.launch(Dispatchers.IO) {
-            val more = runCatching {
-                container.autoplayController.fetchNextSuggestions(current, queueSnapshot)
-            }.getOrDefault(emptyList())
-            if (more.isNotEmpty()) {
-                launch(Dispatchers.Main.immediate) {
-                    val wasAtEnd = queueManager.currentIndex == queueManager.queue.lastIndex
-                    queueManager.appendSongs(more)
-                    if (playWhenLoaded && wasAtEnd && queueManager.currentIndex + 1 < queueManager.queue.size) {
-                        queueManager.selectIndex(queueManager.currentIndex + 1)
-                        loadCurrentFromQueue(autoPlay = true)
-                    } else {
-                        syncUpcomingTimelineItems()
-                        prefetchNextTrack()
-                    }
-                    syncUiState()
-                    scheduleSaveLastPlayed()
+        autoplayJob = serviceScope.launch {
+            var remaining = needed.coerceAtLeast(if (playWhenLoaded) QueueBuilder.MAX_QUEUED_AUTOPLAY else 0)
+            var emptyRefreshesRemaining = MAX_AUTOPLAY_EMPTY_REFRESHES
+            var seedBack = 0
+            while (isActive) {
+                if (!_uiState.value.autoplayEnabled ||
+                    queueManager.repeatMode == RepeatMode.ALL ||
+                    queueManager.currentSong?.videoId != current.videoId
+                ) {
+                    return@launch
                 }
+                val queueSnapshot = queueManager.queue
+                val curIdx = queueManager.currentIndex
+                val seedSong = if (seedBack == 0) {
+                    current
+                } else {
+                    queueSnapshot.getOrNull(curIdx - seedBack) ?: current
+                }
+                val fetched = withContext(Dispatchers.IO) {
+                    runCatching {
+                        container.autoplayController.fetchNextSuggestions(
+                            seed = seedSong,
+                            existingQueue = queueSnapshot,
+                            limit = remaining,
+                        )
+                    }.getOrDefault(emptyList())
+                }
+                if (!_uiState.value.autoplayEnabled ||
+                    queueManager.repeatMode == RepeatMode.ALL ||
+                    queueManager.currentSong?.videoId != current.videoId
+                ) {
+                    return@launch
+                }
+                if (fetched.isNotEmpty()) {
+                    val wasAtEnd = queueManager.currentIndex == queueManager.queue.lastIndex
+                    val added = queueManager.appendAutoplaySongs(fetched)
+                    if (added.isNotEmpty()) {
+                        container.autoplayController.recordSuggested(added.map { it.song })
+                        autoplayAheadSeen = queueManager.upcomingAutoplayCount
+                        if (playWhenLoaded && wasAtEnd && queueManager.currentIndex + 1 < queueManager.queue.size) {
+                            queueManager.selectIndex(queueManager.currentIndex + 1)
+                            queueManager.currentSong?.let { container.autoplayController.recordPlayed(it) }
+                            loadCurrentFromQueue(autoPlay = true)
+                        } else {
+                            syncUpcomingTimelineItems()
+                            prefetchNextTrack()
+                        }
+                        syncUiState()
+                        scheduleSaveLastPlayed()
+                    }
+                    return@launch
+                }
+
+                // Empty/failed response while at the very end of the queue: retry once quickly,
+                // then walk back to earlier seeds on a bounded watchdog while actively playing.
+                val at = queueManager.currentIndex
+                if (at < 0 || at != queueManager.queue.lastIndex) return@launch
+                if (emptyRefreshesRemaining-- > 0) {
+                    delay(AUTOPLAY_EMPTY_REFRESH_DELAY_MS)
+                } else {
+                    delay(AUTOPLAY_WATCHDOG_MS)
+                    while (isActive && !activePlayer.playWhenReady) {
+                        delay(AUTOPLAY_WATCHDOG_MS)
+                    }
+                    seedBack = if (at - (seedBack + 1) >= 0) seedBack + 1 else 0
+                }
+                remaining = QueueBuilder.MAX_QUEUED_AUTOPLAY
             }
         }
+    }
+
+    /** Re-arms AutoPlay when a queue edit empties or shrinks its AutoPlay tail. */
+    private fun refreshAutoplayIfQueueEmpty() {
+        val aheadNow = queueManager.upcomingAutoplayCount
+        val tailShrank = aheadNow < autoplayAheadSeen
+        autoplayAheadSeen = aheadNow
+        val enabled = _uiState.value.autoplayEnabled
+        val repeatAll = queueManager.repeatMode == RepeatMode.ALL
+        val loadInProgress = autoplayJob?.isActive == true
+        val needsEmptyRefresh = QueueBuilder.autoplayQueueNeedsRefresh(
+            enabled = enabled,
+            repeatAll = repeatAll,
+            currentIndex = queueManager.currentIndex,
+            itemCount = queueManager.queue.size,
+            loadInProgress = loadInProgress,
+        )
+        val needsShrinkTopUp = tailShrank &&
+            aheadNow < QueueBuilder.MAX_QUEUED_AUTOPLAY &&
+            enabled &&
+            !repeatAll &&
+            !loadInProgress
+        if (!needsEmptyRefresh && !needsShrinkTopUp) return
+        autoplayJob = null
+        container.autoplayController.clearSeed()
+        maybeFetchAutoplay()
     }
 
     private fun scheduleSaveLastPlayed(immediate: Boolean = false) {
@@ -1886,16 +2101,18 @@ class MusicaPlaybackService : MediaSessionService() {
     }
 
     private fun buildLastPlayedSnapshot(): LastPlayedSnapshot? {
-        val queue = queueManager.queue
+        val items = queueManager.items
         val idx = queueManager.currentIndex
-        if (queue.isEmpty() || idx !in queue.indices) return null
+        if (items.isEmpty() || idx !in items.indices) return null
         val position = if (activePlayer.playbackState == Player.STATE_IDLE) {
             pendingResumePositionMs
         } else {
             activePlayer.currentPosition.coerceAtLeast(0L)
         }
         return LastPlayedSnapshot(
-            queue = queue,
+            queue = items.map { it.song },
+            queueTiers = items.map { it.tier },
+            queueEntryIds = items.map { it.entryId },
             currentIndex = idx,
             positionMs = position,
             shuffleEnabled = queueManager.shuffleEnabled,
@@ -2031,6 +2248,7 @@ class MusicaPlaybackService : MediaSessionService() {
             it.copy(
                 currentSong = queueManager.currentSong,
                 queue = queueManager.queue,
+                queueItems = queueManager.items,
                 currentIndex = queueManager.currentIndex,
                 isPlaying = activePlayer.isPlaying,
                 isBuffering = isResolvingCurrent || activePlayer.playbackState == Player.STATE_BUFFERING,
@@ -2133,6 +2351,10 @@ class MusicaPlaybackService : MediaSessionService() {
         private const val TIMELINE_TOP_UP_THRESHOLD = 5
         private const val MAX_PAST_TIMELINE_ITEMS = 3
         private const val HISTORY_CHECKPOINT_INTERVAL_MS = 5_000L
+        private const val IMMINENT_TRANSITION_WINDOW_MS = 5_000L
+        private const val AUTOPLAY_EMPTY_REFRESH_DELAY_MS = 2_000L
+        private const val MAX_AUTOPLAY_EMPTY_REFRESHES = 1
+        private const val AUTOPLAY_WATCHDOG_MS = 15_000L
         const val MUSICA_SCHEME = "musica"
 
         @Volatile
@@ -2157,9 +2379,23 @@ class MusicaPlaybackService : MediaSessionService() {
             pendingRestoredSnapshot = snapshot
             _uiState.update { state ->
                 if (state.currentSong != null) return@update state
+                val validTiers = snapshot.queueTiers.size == snapshot.queue.size
+                val validIds = snapshot.queueEntryIds.size == snapshot.queue.size
+                val items = snapshot.queue.mapIndexed { idx, s ->
+                    QueueItem(
+                        song = s,
+                        tier = if (validTiers) snapshot.queueTiers[idx] else com.music.musica.core.model.QueueTier.CONTEXT,
+                        entryId = if (validIds && snapshot.queueEntryIds[idx].isNotBlank()) {
+                            snapshot.queueEntryIds[idx]
+                        } else {
+                            "restored_${s.videoId}_$idx"
+                        },
+                    )
+                }
                 state.copy(
                     currentSong = song,
                     queue = snapshot.queue,
+                    queueItems = items,
                     currentIndex = snapshot.currentIndex,
                     isPlaying = false,
                     isBuffering = false,

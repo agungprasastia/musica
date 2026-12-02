@@ -519,6 +519,13 @@
     <string name="a11y_repeat_off">Repeat off</string>
     <string name="a11y_repeat_all">Repeat all</string>
     <string name="a11y_repeat_one">Repeat one</string>
+    <string name="a11y_autoplay_on">Autoplay on</string>
+    <string name="a11y_autoplay_off">Autoplay off</string>
+    <string name="queue_previously_played">Previously played</string>
+    <string name="queue_next_in_queue">Next in queue</string>
+    <string name="queue_next_from">Next from: %1$s</string>
+    <string name="queue_autoplay_active_desc">Similar music, selected to play next</string>
+    <string name="queue_autoplay_empty_desc">Similar music will keep playing</string>
     <string name="a11y_toggle_remaining_time">Toggle remaining time</string>
     <string name="action_undo">Undo</string>
     <string name="action_dismiss">Dismiss</string>
