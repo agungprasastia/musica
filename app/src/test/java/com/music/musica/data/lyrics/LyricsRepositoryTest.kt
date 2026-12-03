@@ -1,6 +1,7 @@
 package com.music.musica.data.lyrics
 
 import com.music.musica.core.model.LyricsSourceId
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -14,6 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class LyricsRepositoryTest {
 
     private class FakeLyricsProvider(
@@ -369,5 +371,316 @@ class LyricsRepositoryTest {
             "When at least one provider responded cleanly with no lyrics, treat as genuine not-found",
             notFoundOutcome.allFailedDueToTransport,
         )
+    }
+
+    @Test
+    fun lyricsPlusProvider_singleDeadMirrorDoesNotCancelHealthySiblings() = runTest {
+        val validBody = """
+            {
+              "lyrics": [
+                {
+                  "time": 1000,
+                  "duration": 2000,
+                  "text": "Hello world"
+                }
+              ]
+            }
+        """.trimIndent()
+        val provider = LyricsPlusProvider { url ->
+            if (url.contains("lyricsplus.prjktla.my.id")) {
+                throw IOException("mirror 1 down")
+            }
+            if (url.contains("lyricsplus.atomix.one")) {
+                delay(20L)
+                validBody
+            } else {
+                delay(50L)
+                null
+            }
+        }
+
+        val res = provider.fetch(LyricsQuery("vid1", "Hello", "World", durationMs = 180_000L))
+        assertNotNull("Healthy sibling mirror must survive a dead first mirror", res)
+        assertEquals("Hello world", res!!.lines.single().text)
+    }
+
+    @Test
+    fun lrclibProvider_missingDurationDoesNotOutrankExactDurationMatch() = runTest {
+        val searchPayload = """
+            [
+              {
+                "trackName": "Starlight",
+                "artistName": "Muse",
+                "duration": 0,
+                "syncedLyrics": "[00:01.00]Wrong zero-duration remix"
+              },
+              {
+                "trackName": "Starlight",
+                "artistName": "Muse",
+                "duration": 240,
+                "syncedLyrics": "[00:01.00]Exact studio version"
+              },
+              {
+                "trackName": "Starlight",
+                "artistName": "Muse",
+                "duration": 360,
+                "syncedLyrics": "[00:01.00]Way too long live version"
+              }
+            ]
+        """.trimIndent()
+        val provider = LrclibProvider { url ->
+            if (url.contains("/api/get?")) null else searchPayload
+        }
+
+        val res = provider.fetch(LyricsQuery("vid1", "Starlight", "Muse", durationMs = 240_000L))
+        assertNotNull(res)
+        assertEquals("Exact studio version", res!!.lines.single().text)
+    }
+
+    @Test
+    fun lrcRedProvider_parsesHitsObjectAndFallbackArray() = runTest {
+        val ttml = """
+            <tt xmlns="http://www.w3.org/ns/ttml">
+              <body><div>
+                <p begin="00:00:01.000" end="00:00:03.000">
+                  <span begin="00:00:01.000" end="00:00:02.000">Star</span><span begin="00:00:02.000" end="00:00:03.000">light</span>
+                </p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+        val hitsObject = """
+            {
+              "hits": [
+                {
+                  "isrc": "GBAHT0600001",
+                  "title": "Starlight - 2011 Remaster",
+                  "artist": "Muse",
+                  "duration": 240.2
+                }
+              ],
+              "next": null
+            }
+        """.trimIndent()
+        val provider = LrcRedProvider { url ->
+            when {
+                url.contains("/search.json") -> hitsObject
+                url == "https://lrc.red/s/GBAHT0600001.ttml" -> ttml
+                else -> null
+            }
+        }
+        val res = provider.fetch(LyricsQuery("vid1", "Starlight", "Muse", durationMs = 240_000L))
+        assertNotNull("LrcRed must parse {\"hits\": [...]} search responses", res)
+        assertEquals(LyricsSourceId.LRC_RED, res!!.source)
+        assertTrue(res.isWordSynced)
+        assertEquals("Starlight", res.lines.single().text)
+    }
+
+    @Test
+    fun lrclibProvider_rejectsMismatchedArtistAndVersionInFuzzySearch() = runTest {
+        val searchPayload = """
+            [
+              {
+                "trackName": "Starlight",
+                "artistName": "Wrong Artist",
+                "duration": 240,
+                "syncedLyrics": "[00:01.00]Wrong artist lyrics"
+              },
+              {
+                "trackName": "Starlight (Live)",
+                "artistName": "Muse",
+                "duration": 240,
+                "syncedLyrics": "[00:01.00]Wrong live version"
+              }
+            ]
+        """.trimIndent()
+        val provider = LrclibProvider { url ->
+            if (url.contains("/api/get?")) null else searchPayload
+        }
+        val res = provider.fetch(LyricsQuery("vid1", "Starlight", "Muse", durationMs = 240_000L))
+        assertNull("LRCLIB fuzzy search must reject wrong artist and wrong version hits", res)
+    }
+
+    @Test
+    fun kugouProvider_triesSubsequentHashesWhenFirstHashHasNoLyrics() = runTest {
+        val lrcB64 = java.util.Base64.getEncoder().encodeToString("[00:01.00]Found on hash 2".toByteArray())
+        val provider = KuGouProvider { url ->
+            when {
+                url.contains("mobileservice.kugou.com/api/v3/search/song") ->
+                    """{"data":{"info":[{"hash":"HASH1","duration":200},{"hash":"HASH2","duration":201}]}}"""
+                url.contains("hash=HASH1") -> """{"candidates":[]}"""
+                url.contains("hash=HASH2") -> """{"candidates":[{"id":"42","accesskey":"KEY"}]}"""
+                url.contains("lyrics.kugou.com/download") -> """{"content":"$lrcB64"}"""
+                else -> null
+            }
+        }
+        val res = provider.fetch(LyricsQuery("vid1", "Song", "Artist", durationMs = 200_000L))
+        assertNotNull("KuGou must iterate past empty hashes", res)
+        assertEquals("Found on hash 2", res!!.lines.single().text)
+    }
+
+    @Test
+    fun lyricsPlusProvider_mapsAgentAliasesForDuetAlignment() {
+        val provider = LyricsPlusProvider(httpFetch = { null })
+        val payload = """
+            {
+              "metadata": {
+                "agents": {
+                  "agent_group": { "type": "group", "alias": "chorus" },
+                  "agent_1": { "type": "person", "alias": "singerA" },
+                  "agent_2": { "type": "person", "alias": "singerB" }
+                }
+              },
+              "lyrics": [
+                { "time": 1000, "duration": 1000, "text": "Line A", "element": { "singer": "singerA" } },
+                { "time": 2000, "duration": 1000, "text": "Line B", "element": { "singer": "singerB" } },
+                { "time": 3000, "duration": 1000, "text": "All together", "element": { "singer": "chorus" } }
+              ]
+            }
+        """.trimIndent()
+        val res = provider.parseLyricsPlusJson(payload)
+        assertNotNull(res)
+        assertEquals(LyricAlignment.START, res!!.lines[0].alignment)
+        assertEquals(LyricAlignment.END, res.lines[1].alignment)
+        assertEquals(LyricAlignment.START, res.lines[2].alignment)
+    }
+
+    @Test
+    fun fetchLyrics_cacheRespectsPreferWordSyncedPriorityAndForceRefresh() = runTest {
+        val lineSynced = LyricsResult(
+            source = LyricsSourceId.LRCLIB,
+            lines = listOf(LyricLine(1000L, 2000L, "Cached line")),
+            isSynced = true,
+            isWordSynced = false,
+        )
+        val wordSynced = LyricsResult(
+            source = LyricsSourceId.LRC_RED,
+            lines = listOf(LyricLine(1000L, 2000L, "Fresh word", words = listOf(LyricWord(1000L, 2000L, "Fresh")))),
+            isSynced = true,
+            isWordSynced = true,
+        )
+        var stored: LyricsResult? = lineSynced
+        val lrcRed = FakeLyricsProvider(LyricsSourceId.LRC_RED, result = wordSynced)
+        val lrclib = FakeLyricsProvider(LyricsSourceId.LRCLIB, result = lineSynced)
+        val repo = LyricsRepository(
+            providers = listOf(lrcRed, lrclib),
+            cacheRead = { stored },
+            cacheWrite = { _, res -> stored = res },
+            staggerStepMs = 0L,
+        )
+
+        // Cached LRCLIB is line-synced while preferWordSynced=true and LRC_RED is enabled -> upgrades!
+        val upgraded = repo.fetchLyrics(
+            query = LyricsQuery("vid_upgrade", "Song", "Artist"),
+            enabledSources = setOf(LyricsSourceId.LRC_RED, LyricsSourceId.LRCLIB),
+            priorityOrder = listOf(LyricsSourceId.LRCLIB, LyricsSourceId.LRC_RED),
+            preferWordSynced = true,
+        )
+        assertEquals(LyricsSourceId.LRC_RED, upgraded?.source)
+        assertEquals(1, lrcRed.calls)
+
+        // forceRefresh=true bypasses cache and queries providers again
+        val refreshed = repo.fetchLyrics(
+            query = LyricsQuery("vid_upgrade", "Song", "Artist"),
+            enabledSources = setOf(LyricsSourceId.LRC_RED, LyricsSourceId.LRCLIB),
+            priorityOrder = listOf(LyricsSourceId.LRC_RED, LyricsSourceId.LRCLIB),
+            preferWordSynced = true,
+            forceRefresh = true,
+        )
+        assertEquals(LyricsSourceId.LRC_RED, refreshed?.source)
+        assertEquals(2, lrcRed.calls)
+    }
+
+    @Test
+    fun sharedDocumentsIoException_doesNotCrashOrCancelSiblingProviders_andUpgradePreservesOffset() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val cachedLineSynced = LyricsResult(
+            source = LyricsSourceId.LRCLIB,
+            lines = listOf(LyricLine(1000L, 2000L, "Cached line")),
+            isSynced = true,
+            isWordSynced = false,
+            offsetMs = 600L,
+        )
+        val wordSynced = LyricsResult(
+            source = LyricsSourceId.BETTER_LYRICS,
+            lines = listOf(LyricLine(1000L, 2000L, "Fresh word", words = listOf(LyricWord(1000L, 2000L, "Fresh")))),
+            isSynced = true,
+            isWordSynced = true,
+            offsetMs = 0L,
+        )
+        val throwingSharedDocProvider = LrcRedProvider(httpFetch = { null })
+        val healthySibling = FakeLyricsProvider(
+            sourceId = LyricsSourceId.BETTER_LYRICS,
+            delayMs = 50L,
+            result = wordSynced,
+        )
+        val repo = LyricsRepository(
+            providers = listOf(throwingSharedDocProvider, healthySibling),
+            cacheRead = { cachedLineSynced },
+            documentFetcher = { throw IOException("Lyrics HTTP 500") },
+            ioDispatcher = dispatcher,
+            priorityGraceWindowMs = 200L,
+            staggerStepMs = 0L,
+        )
+
+        val outcome = repo.fetchLyricsDetailed(
+            query = LyricsQuery("vid_shared_500", "Song", "Artist", isrc = "USRC17607839"),
+            enabledSources = setOf(LyricsSourceId.LRC_RED, LyricsSourceId.BETTER_LYRICS, LyricsSourceId.LRCLIB),
+            priorityOrder = listOf(LyricsSourceId.LRC_RED, LyricsSourceId.BETTER_LYRICS, LyricsSourceId.LRCLIB),
+            preferWordSynced = true,
+        )
+        assertEquals(LyricsSourceId.BETTER_LYRICS, outcome.result?.source)
+        assertEquals("Upgrading cached lyrics must preserve user offsetMs", 600L, outcome.result?.offsetMs)
+    }
+
+    @Test
+    fun sharedDocuments_cancelledImmediatelyOnFastWinner_andForceRefreshPreservesOffset() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val cachedWithOffset = LyricsResult(
+            source = LyricsSourceId.LRCLIB,
+            lines = listOf(LyricLine(1000L, 2000L, "Cached")),
+            isSynced = true,
+            isWordSynced = false,
+            offsetMs = 750L,
+        )
+        val wordSynced = LyricsResult(
+            source = LyricsSourceId.BETTER_LYRICS,
+            lines = listOf(LyricLine(1000L, 2000L, "Fresh", words = listOf(LyricWord(1000L, 2000L, "Fresh")))),
+            isSynced = true,
+            isWordSynced = true,
+            offsetMs = 0L,
+        )
+        var docCancelled = false
+        val slowSharedProvider = LrcRedProvider(httpFetch = { null })
+        val fastProvider = FakeLyricsProvider(
+            sourceId = LyricsSourceId.BETTER_LYRICS,
+            delayMs = 20L,
+            result = wordSynced,
+        )
+        val repo = LyricsRepository(
+            providers = listOf(slowSharedProvider, fastProvider),
+            cacheRead = { cachedWithOffset },
+            documentFetcher = {
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    docCancelled = true
+                    throw ce
+                }
+            },
+            ioDispatcher = dispatcher,
+            priorityGraceWindowMs = 100L,
+            staggerStepMs = 0L,
+        )
+
+        val outcome = repo.fetchLyricsDetailed(
+            query = LyricsQuery("vid_cancel_shared", "Song", "Artist", isrc = "USRC17607839"),
+            enabledSources = setOf(LyricsSourceId.LRC_RED, LyricsSourceId.BETTER_LYRICS),
+            priorityOrder = listOf(LyricsSourceId.LRC_RED, LyricsSourceId.BETTER_LYRICS),
+            preferWordSynced = true,
+            forceRefresh = true,
+        )
+        assertEquals(LyricsSourceId.BETTER_LYRICS, outcome.result?.source)
+        assertTrue("Slow SharedDocuments fetch must be cancelled when fast winner returns", docCancelled)
+        assertEquals("forceRefresh must preserve existing cached offsetMs in returned result", 750L, outcome.result?.offsetMs)
     }
 }

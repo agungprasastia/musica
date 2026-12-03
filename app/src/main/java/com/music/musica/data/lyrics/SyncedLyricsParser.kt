@@ -36,7 +36,7 @@ object SyncedLyricsParser {
 
     private val LINE_TAG_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
     private val WORD_TAG_REGEX = Regex("""<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>([^<]*)""")
-    private val QRC_LINE_REGEX = Regex("""^\[(\d+),(\d+)](.+)$""")
+    private val QRC_LINE_REGEX = Regex("""^\[(\d+),(\d+)](.+)$""", RegexOption.MULTILINE)
     private val QRC_PREFIX_TOKEN = Regex("""\((\d+),(\d+)(?:,\d+)?\)([^()\r\n]+)""")
     private val QRC_SUFFIX_TOKEN = Regex("""([^()\r\n]+)\((\d+),(\d+)(?:,\d+)?\)""")
     private val QRC_LYRIC_CONTENT_ATTR = Regex("""LyricContent="([^"]+)"""")
@@ -46,21 +46,31 @@ object SyncedLyricsParser {
     private val PACKAGING_TAG_REGEX = Regex(
         """(?i)\s*[\[(](?:official\s*(?:music\s*)?(?:video|audio|visualizer|lyric\s*video|mv)?|music\s*video|lyric\s*video|audio|visualizer|mv|hd|hq|4k|full\s*song|explicit|clean)[\])]""",
     )
+    private val TRAILING_EDITION_SUFFIX_REGEX = Regex(
+        """(?i)\s+-\s+(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|(?:super\s+)?deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|expanded(?:\s+edition)?|special\s+edition|bonus\s+track(?:\s+version)?|mono|stereo|explicit|clean).*$""",
+    )
     private val TOPIC_SUFFIX_REGEX = Regex("""(?i)\s*-\s*topic$""")
     private val HTML_HEX_ENTITY = Regex("""&#x([0-9a-fA-F]{1,6});""")
     private val HTML_DEC_ENTITY = Regex("""&#(\d{1,7});""")
+    private val HTML_DOCUMENT_REGEX = Regex("""(?i)<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<script[\s>]|<style[\s>]""")
+    private val ERROR_PHRASE_REGEX = Regex(
+        """(?i)\b(?:lyrics?\s+(?:not\s+found|unavailable)|no\s+lyrics\s+(?:found|available)|just\s+a\s+moment|access\s+denied|bad\s+gateway|service\s+unavailable|rate\s+limit(?:ed)?|too\s+many\s+requests|cloudflare|404\s+not\s+found|502\s+bad\s+gateway|503\s+service\s+unavailable)\b""",
+    )
+    private val SHORT_ERROR_REGEX = Regex("""(?i)\b(?:error|not\s+found|forbidden|unauthorized|unavailable)\b""")
     private val CREDIT_LINE_REGEX = Regex("""^(?:作词|作曲|编曲|制作人|混音|母带|词|曲|演唱|歌手|lyricist|composer|arranger|producer|written\s+by|mixed\s+by|mastered\s+by)\s*[:：].+$""", RegexOption.IGNORE_CASE)
     private val INSTRUMENTAL_NOTICE_REGEX = Regex("""纯音乐.*欣赏|instrumental\s+only|no\s+lyrics\s+available""", RegexOption.IGNORE_CASE)
     private val SECTION_HEADER_REGEX = Regex("""^\[[^\]]{1,58}]$""")
+    private val LRC_METADATA_TAG_REGEX = Regex("""^\[[A-Za-z]{2,12}:.*]$""")
 
     private val VERSION_WORDS = setOf(
-        "live", "remix", "acoustic", "sped", "slowed", "nightcore", "reverb",
-        "instrumental", "karaoke", "demo", "unplugged", "radio", "edit", "extended",
-        "deluxe", "remastered", "remaster", "stripped", "piano", "orchestral", "cover",
+        "live", "remix", "remixed", "mix", "acoustic", "sped", "slowed", "nightcore", "reverb",
+        "instrumental", "karaoke", "cappella", "acapella", "demo", "unplugged", "radio", "edit",
+        "extended", "stripped", "piano", "orchestral", "cover", "lofi", "version",
     )
 
     const val MIN_GAP_MS = 4_000L
     private const val TAIL_WORD_MS = 800L
+    private const val MAX_UNMARKED_TAIL_MS = 6_000L
     private const val MOSTLY_RIGHT_RATIO = 0.85f
 
     // ---- Query Cleaning & Catalog Match Helpers -----------------------------
@@ -78,6 +88,7 @@ object SyncedLyricsParser {
 
     fun normalizeCore(raw: String): String {
         val cleaned = cleanTitleForLyrics(raw)
+            .replace(TRAILING_EDITION_SUFFIX_REGEX, "")
             .replace(Regex("""[\[(][^)\]]*[)\]]"""), " ")
             .lowercase(Locale.ROOT)
         return Normalizer.normalize(cleaned, Normalizer.Form.NFD)
@@ -106,14 +117,18 @@ object SyncedLyricsParser {
         candDurationMs: Long,
         maxDurationDeltaMs: Long = 3_000L,
     ): Boolean {
-        val qCore = normalizeCore(queryTitle)
-        val cCore = normalizeCore(candTitle)
+        val qCore = normalizeCore(queryTitle.substringBefore(" - ").ifBlank { queryTitle })
+        val cCore = normalizeCore(candTitle.substringBefore(" - ").ifBlank { candTitle })
         if (qCore.isEmpty() || qCore != cCore) return false
         if (extractVersionWords(queryTitle) != extractVersionWords(candTitle)) return false
         val qArtists = splitArtistsNormalized(cleanArtistForLyrics(queryArtist))
         val cArtists = splitArtistsNormalized(cleanArtistForLyrics(candArtist))
         if (qArtists.isNotEmpty() && cArtists.isNotEmpty()) {
-            val shared = qArtists.any { qa -> cArtists.any { ca -> qa == ca || qa.contains(ca) || ca.contains(qa) } }
+            val shared = qArtists.any { qa ->
+                cArtists.any { ca ->
+                    qa == ca || (qa.length >= 3 && ca.length >= 3 && (qa.contains(ca) || ca.contains(qa)))
+                }
+            }
             if (!shared) return false
         }
         if (queryDurationMs > 0L && candDurationMs > 0L) {
@@ -134,9 +149,8 @@ object SyncedLyricsParser {
 
         if (stripped.startsWith('{') || stripped.startsWith('[')) {
             val root = runCatching { HttpClients.json.parseToJsonElement(stripped) }.getOrNull()
-            if (root != null) {
-                val unwrapped = unwrapJsonPayload(root, depth = 0)
-                if (unwrapped.isNotEmpty()) return unwrapped
+            if (root is JsonObject || root is JsonArray) {
+                return unwrapJsonPayload(root, depth = 0)
             }
         }
 
@@ -146,19 +160,43 @@ object SyncedLyricsParser {
             stripped
         }
 
-        if (unescaped.contains("<tt", ignoreCase = true) && unescaped.contains("<p", ignoreCase = true)) {
-            val ttml = parseTtml(unescaped)
-            if (ttml.isNotEmpty()) return ttml
+        if ((unescaped.contains("<tt", ignoreCase = true) && unescaped.contains("<p", ignoreCase = true)) ||
+            unescaped.contains("http://www.w3.org/ns/ttml", ignoreCase = true)
+        ) {
+            return parseTtml(unescaped)
         }
         if (unescaped.contains("LyricContent=") || QRC_LINE_REGEX.containsMatchIn(unescaped)) {
             val karaoke = parseKaraokeLrc(unescaped)
             if (karaoke.isNotEmpty()) return karaoke
         }
+        if (looksLikeHtmlPayload(unescaped)) {
+            return emptyList()
+        }
         if (LINE_TAG_REGEX.containsMatchIn(unescaped)) {
             val lrc = parseLrc(unescaped)
             if (lrc.isNotEmpty()) return lrc
         }
+        if (looksLikeErrorPayload(unescaped)) {
+            return emptyList()
+        }
         return parsePlainText(unescaped)
+            .filterNot { LRC_METADATA_TAG_REGEX.matches(it.text) }
+    }
+
+    private fun looksLikeHtmlPayload(text: String): Boolean {
+        val trimmed = text.trimStart()
+        if (trimmed.startsWith("<")) return true
+        return HTML_DOCUMENT_REGEX.containsMatchIn(trimmed)
+    }
+
+    private fun looksLikeErrorPayload(text: String): Boolean {
+        val nonBlankLines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (nonBlankLines.isEmpty()) return true
+        if (ERROR_PHRASE_REGEX.containsMatchIn(text)) return true
+        if (nonBlankLines.size <= 4 && nonBlankLines.all { it.length <= 160 } && SHORT_ERROR_REGEX.containsMatchIn(text)) {
+            return true
+        }
+        return false
     }
 
     private fun unwrapJsonPayload(element: JsonElement, depth: Int): List<LyricLine> {
@@ -227,17 +265,35 @@ object SyncedLyricsParser {
 
     // ---- LRC & Enhanced LRC A2 Parser ---------------------------------------
 
+    private data class PendingLrcLine(
+        val startMs: Long,
+        val text: String,
+        val words: List<LyricWord>,
+        val hasExplicitEnd: Boolean,
+        val explicitEndMs: Long?,
+    )
+
+    private data class ParsedEnhancedWords(
+        val words: List<LyricWord>,
+        val hasExplicitClosingTag: Boolean,
+    )
+
     fun parseLrc(raw: String): List<LyricLine> {
         if (raw.isBlank()) return emptyList()
-        val parsed = mutableListOf<LyricLine>()
+        val pending = mutableListOf<PendingLrcLine>()
         val closingMarks = mutableListOf<Long>()
 
         raw.lineSequence().forEach { rawLine ->
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) return@forEach
 
-            val lineMatches = LINE_TAG_REGEX.findAll(trimmed).toList()
-            if (lineMatches.isEmpty()) return@forEach
+            val firstMatch = LINE_TAG_REGEX.find(trimmed) ?: return@forEach
+            if (firstMatch.range.first != 0) return@forEach
+            val lineMatches = generateSequence(firstMatch) { prev ->
+                LINE_TAG_REGEX.find(trimmed, prev.range.last + 1)?.takeIf {
+                    trimmed.substring(prev.range.last + 1, it.range.first).isBlank()
+                }
+            }.toList()
 
             val contentStart = lineMatches.last().range.last + 1
             val rawBody = decodeHtmlEntities(trimmed.substring(contentStart)).trim()
@@ -250,48 +306,135 @@ object SyncedLyricsParser {
                 return@forEach
             }
 
-            val words = parseEnhancedWords(rawBody)
-            val cleanText = if (words.isNotEmpty()) {
-                buildWordText(words)
+            val lineTimes = lineMatches.map { m ->
+                toMillis(m.groupValues[1], m.groupValues[2], m.groupValues[3])
+            }
+            val enhanced = parseEnhancedWordsWithEnd(rawBody, lineTimes = lineTimes)
+            val cleanText = if (enhanced.words.isNotEmpty()) {
+                buildWordText(enhanced.words)
             } else {
                 rawBody
             }
             if (cleanText.isEmpty()) return@forEach
 
-            lineMatches.forEach { m ->
-                val startMs = toMillis(m.groupValues[1], m.groupValues[2], m.groupValues[3])
-                val lastWordEnd = words.lastOrNull()?.endMs
-                parsed += LyricLine(
+            val firstWordStart = enhanced.words.firstOrNull()?.startMs
+            val anchorMs = if (firstWordStart != null && lineTimes.size > 1) {
+                lineTimes.minByOrNull { abs(it - firstWordStart) } ?: lineTimes.first()
+            } else {
+                lineTimes.first()
+            }
+
+            lineTimes.forEach { startMs ->
+                val shiftedWords = if (enhanced.words.isEmpty()) {
+                    emptyList()
+                } else {
+                    val deltaMs = startMs - anchorMs
+                    if (deltaMs == 0L) enhanced.words else shiftWords(enhanced.words, deltaMs)
+                }
+                val explicitEnd = if (enhanced.hasExplicitClosingTag) {
+                    shiftedWords.lastOrNull()?.endMs?.takeIf { it > startMs }
+                } else {
+                    null
+                }
+                pending += PendingLrcLine(
                     startMs = startMs,
-                    endMs = (lastWordEnd ?: (startMs + 4_000L)).coerceAtLeast(startMs),
                     text = cleanText,
-                    words = words,
-                    sungUntilMs = lastWordEnd?.takeIf { it > startMs },
+                    words = shiftedWords,
+                    hasExplicitEnd = explicitEnd != null,
+                    explicitEndMs = explicitEnd,
                 )
             }
         }
 
-        val sorted = parsed.sortedBy { it.startMs }.toMutableList()
-        if (closingMarks.isNotEmpty() && sorted.isNotEmpty()) {
-            for (mark in closingMarks) {
-                val prevIdx = sorted.indexOfLast { it.startMs < mark }
-                if (prevIdx >= 0) {
-                    val prev = sorted[prevIdx]
-                    val nextStart = sorted.getOrNull(prevIdx + 1)?.startMs
-                    if (nextStart == null || mark <= nextStart) {
-                        val currentEnd = prev.sungUntilMs ?: prev.words.lastOrNull()?.endMs
-                        if (currentEnd == null || mark < currentEnd) {
-                            sorted[prevIdx] = prev.copy(
-                                endMs = mark.coerceAtLeast(prev.startMs),
-                                sungUntilMs = mark.takeIf { it > prev.startMs },
-                            )
-                        }
+        val sorted = pending.sortedBy { it.startMs }
+        val sortedMarks = closingMarks.sorted()
+
+        val built = sorted.mapIndexed { idx, entry ->
+            val nextStart = sorted.getOrNull(idx + 1)?.startMs
+            val closingMark = sortedMarks.firstOrNull { mark ->
+                mark > entry.startMs && (nextStart == null || mark <= nextStart)
+            }
+
+            val explicitEnd = when {
+                closingMark != null && entry.explicitEndMs != null -> minOf(closingMark, entry.explicitEndMs)
+                closingMark != null -> closingMark
+                entry.explicitEndMs != null -> entry.explicitEndMs
+                else -> null
+            }
+
+            val resolvedEnd = when {
+                explicitEnd != null -> explicitEnd.coerceAtLeast(entry.startMs)
+                entry.words.isNotEmpty() -> {
+                    // No explicit end: the last word runs until the next line begins (bounded so a
+                    // long instrumental never sweeps a single word across 30s), else a short beat.
+                    val lastWord = entry.words.last()
+                    val floor = maxOf(lastWord.endMs, lastWord.startMs + 1L)
+                    if (nextStart != null && nextStart > lastWord.startMs) {
+                        minOf(nextStart, lastWord.startMs + MAX_UNMARKED_TAIL_MS).coerceAtLeast(floor)
+                    } else {
+                        maxOf(floor, lastWord.startMs + TAIL_WORD_MS)
                     }
                 }
+                nextStart != null && nextStart > entry.startMs -> nextStart
+                else -> entry.startMs + 4_000L
             }
+
+            val finalWords = if (entry.words.isEmpty()) {
+                emptyList()
+            } else {
+                val lastIdx = entry.words.lastIndex
+                val lastWord = entry.words[lastIdx]
+                val needsTailFix = !entry.hasExplicitEnd ||
+                    (closingMark != null && closingMark < lastWord.endMs) ||
+                    lastWord.endMs <= lastWord.startMs
+                if (needsTailFix) {
+                    val newLastEnd = resolvedEnd.coerceAtLeast(lastWord.startMs)
+                    val fixedSyllables = if (lastWord.syllables.isEmpty()) {
+                        emptyList()
+                    } else {
+                        lastWord.syllables.mapIndexed { sIdx, syl ->
+                            if (sIdx == lastWord.syllables.lastIndex) {
+                                syl.copy(endMs = newLastEnd.coerceAtLeast(syl.startMs))
+                            } else {
+                                syl
+                            }
+                        }
+                    }
+                    entry.words.toMutableList().apply {
+                        this[lastIdx] = lastWord.copy(endMs = newLastEnd, syllables = fixedSyllables)
+                    }
+                } else {
+                    entry.words
+                }
+            }
+
+            LyricLine(
+                startMs = entry.startMs,
+                endMs = resolvedEnd.coerceAtLeast(entry.startMs),
+                text = entry.text,
+                words = finalWords,
+                sungUntilMs = explicitEnd?.takeIf { it > entry.startMs },
+            )
         }
-        return normalizeEndTimes(sorted)
+
+        return normalizeEndTimes(built)
     }
+
+    private fun shiftWords(words: List<LyricWord>, deltaMs: Long): List<LyricWord> =
+        words.map { w ->
+            val newStart = (w.startMs + deltaMs).coerceAtLeast(0L)
+            val newEnd = (w.endMs + deltaMs).coerceAtLeast(newStart)
+            val newSyllables = if (w.syllables.isEmpty()) {
+                emptyList()
+            } else {
+                w.syllables.map { s ->
+                    val sStart = (s.startMs + deltaMs).coerceAtLeast(0L)
+                    val sEnd = (s.endMs + deltaMs).coerceAtLeast(sStart)
+                    s.copy(startMs = sStart, endMs = sEnd)
+                }
+            }
+            w.copy(startMs = newStart, endMs = newEnd, syllables = newSyllables)
+        }
 
     // ---- QQ QRC / NetEase YRC Karaoke Parser --------------------------------
 
@@ -386,25 +529,55 @@ object SyncedLyricsParser {
             val leadRuns = mutableListOf<TimedRun>()
             val bgRuns = mutableListOf<TimedRun>()
             val bgPlainText = StringBuilder()
+            val pendingLeadPrefix = StringBuilder()
+            val pendingBgPrefix = StringBuilder()
+
+            fun appendSeparatorToLast(target: MutableList<TimedRun>) {
+                if (target.isNotEmpty() && !target.last().text.endsWith(' ')) {
+                    val last = target.removeAt(target.lastIndex)
+                    target += last.copy(text = last.text + " ")
+                }
+            }
 
             fun collectNodes(parent: Element, inBg: Boolean) {
                 for (child: Node in parent.childNodes()) {
                     when (child) {
                         is TextNode -> {
                             val text = child.wholeText
+                                .replace('\r', ' ')
+                                .replace('\n', ' ')
+                                .replace('\t', ' ')
+                            if (text.isEmpty()) continue
+                            val target = if (inBg) bgRuns else leadRuns
                             if (text.isBlank()) {
-                                if (text.isNotEmpty()) {
-                                    val target = if (inBg) bgRuns else leadRuns
-                                    if (target.isNotEmpty() && !target.last().text.endsWith(' ')) {
-                                        val last = target.removeAt(target.lastIndex)
-                                        target += last.copy(text = last.text + " ")
+                                appendSeparatorToLast(target)
+                            } else {
+                                if (inBg) bgPlainText.append(text)
+                                if (target.isNotEmpty()) {
+                                    // Preserve trailing punctuation/spacing attached to the preceding timed span
+                                    val last = target.removeAt(target.lastIndex)
+                                    val startsWithWs = text.first().isWhitespace()
+                                    val endsWithWs = text.last().isWhitespace()
+                                    val trimmed = text.trim()
+                                    val combined = buildString {
+                                        append(last.text)
+                                        if (startsWithWs && !last.text.endsWith(' ')) append(' ')
+                                        append(trimmed)
+                                        if (endsWithWs) append(' ')
                                     }
+                                    target += last.copy(text = combined)
+                                } else {
+                                    // Leading punctuation before the first timed span (e.g. `(` in x-bg)
+                                    val prefixBuf = if (inBg) pendingBgPrefix else pendingLeadPrefix
+                                    prefixBuf.append(text.trimStart())
                                 }
-                            } else if (inBg) {
-                                bgPlainText.append(text)
                             }
                         }
                         is Element -> {
+                            if (child.tagName().equals("br", ignoreCase = true)) {
+                                appendSeparatorToLast(if (inBg) bgRuns else leadRuns)
+                                continue
+                            }
                             if (!child.tagName().equals("span", ignoreCase = true)) {
                                 collectNodes(child, inBg)
                                 continue
@@ -418,13 +591,26 @@ object SyncedLyricsParser {
                             if (hasNestedTimedSpan) {
                                 collectNodes(child, childBg)
                             } else if (spanBegin != null) {
-                                val rawText = child.text()
-                                if (rawText.isNotBlank()) {
-                                    val target = if (childBg) bgRuns else leadRuns
+                                val rawText = child.wholeText()
+                                    .replace('\r', ' ')
+                                    .replace('\n', ' ')
+                                    .replace('\t', ' ')
+                                val target = if (childBg) bgRuns else leadRuns
+                                if (rawText.isBlank()) {
+                                    if (rawText.isNotEmpty()) appendSeparatorToLast(target)
+                                } else {
+                                    val prefixBuf = if (childBg) pendingBgPrefix else pendingLeadPrefix
+                                    val finalText = if (prefixBuf.isNotEmpty()) {
+                                        val pref = prefixBuf.toString()
+                                        prefixBuf.setLength(0)
+                                        pref + rawText
+                                    } else {
+                                        rawText
+                                    }
                                     target += TimedRun(
                                         startMs = spanBegin,
                                         endMs = (spanEnd ?: spanBegin).coerceAtLeast(spanBegin),
-                                        text = rawText,
+                                        text = finalText,
                                     )
                                 }
                             } else {
@@ -581,7 +767,9 @@ object SyncedLyricsParser {
                 flush(trailingSpace = true)
             }
             if ((!shouldGlue || unspacedScript) && curText.isNotEmpty()) {
-                flush(trailingSpace = false)
+                val curIsUnspaced = isUnspacedScript(curText.toString())
+                val pieceStartsWithClosingPunct = piece.first() in ",.!?;:)]}"
+                flush(trailingSpace = !shouldGlue && !unspacedScript && !curIsUnspaced && !pieceStartsWithClosingPunct)
             }
 
             val startChar = curText.length
@@ -602,7 +790,11 @@ object SyncedLyricsParser {
 
             if (trailingSpace || !shouldGlue || unspacedScript) {
                 val hasNext = i < runs.lastIndex
-                flush(trailingSpace = hasNext && trailingSpace)
+                val nextPiece = if (hasNext) runs[i + 1].text.trim() else ""
+                val nextIsUnspaced = nextPiece.isNotEmpty() && isUnspacedScript(nextPiece)
+                val nextStartsWithClosingPunct = nextPiece.firstOrNull()?.let { it in ",.!?;:)]}" } == true
+                val addImplicitSpace = !shouldGlue && !unspacedScript && !nextIsUnspaced && !nextStartsWithClosingPunct
+                flush(trailingSpace = hasNext && (trailingSpace || addImplicitSpace))
             }
         }
         if (curText.isNotEmpty()) flush(trailingSpace = false)
@@ -856,23 +1048,45 @@ object SyncedLyricsParser {
 
     // ---- Internal Helpers ---------------------------------------------------
 
-    private fun parseEnhancedWords(body: String): List<LyricWord> {
+    private fun parseEnhancedWordsWithEnd(body: String, lineTimes: List<Long> = listOf(0L)): ParsedEnhancedWords {
         val matches = WORD_TAG_REGEX.findAll(body).toList()
-        if (matches.isEmpty()) return emptyList()
+        if (matches.isEmpty()) return ParsedEnhancedWords(emptyList(), hasExplicitClosingTag = false)
+        val hasExplicitClosingTag = matches.last().groupValues[4].isBlank()
         val runs = mutableListOf<TimedRun>()
+        // Standard A2 Enhanced LRC places the first word directly after `[mm:ss.xx]` before the
+        // first inline `<mm:ss.xx>` tag (e.g. `[00:10.00]Hello <00:10.50>world`). For multi-timestamp
+        // chorus lines (`[00:10.00][00:40.00]Hello <00:40.50>world`), anchor the leading word to the
+        // line timestamp matching the inline tags rather than blindly using `lineTimes.first()`.
+        val firstTagIdx = matches.first().range.first
+        if (firstTagIdx > 0) {
+            val leadingPrefix = body.substring(0, firstTagIdx)
+            if (leadingPrefix.isNotBlank()) {
+                val firstTagStart = toMillis(
+                    matches.first().groupValues[1],
+                    matches.first().groupValues[2],
+                    matches.first().groupValues[3],
+                )
+                val leadingStart = lineTimes.filter { it <= firstTagStart }.maxOrNull()
+                    ?: lineTimes.minByOrNull { abs(it - firstTagStart) }
+                    ?: 0L
+                runs += TimedRun(leadingStart, firstTagStart.coerceAtLeast(leadingStart), leadingPrefix)
+            }
+        }
         for (i in matches.indices) {
             val m = matches[i]
+            val text = m.groupValues[4]
+            if (text.isBlank()) continue
             val start = toMillis(m.groupValues[1], m.groupValues[2], m.groupValues[3])
             val nextStart = matches.getOrNull(i + 1)?.let { n ->
                 toMillis(n.groupValues[1], n.groupValues[2], n.groupValues[3])
-            } ?: (start + TAIL_WORD_MS)
-            val text = m.groupValues[4]
-            if (text.isNotBlank()) {
-                runs += TimedRun(start, nextStart.coerceAtLeast(start), text)
-            }
+            } ?: start
+            runs += TimedRun(start, nextStart.coerceAtLeast(start), text)
         }
-        if (runs.isEmpty()) return emptyList()
-        return wordsFromRuns(runs, spacingIsExplicit = false)
+        if (runs.isEmpty()) return ParsedEnhancedWords(emptyList(), hasExplicitClosingTag = false)
+        return ParsedEnhancedWords(
+            words = wordsFromRuns(runs, spacingIsExplicit = false),
+            hasExplicitClosingTag = hasExplicitClosingTag,
+        )
     }
 
     private fun normalizeEndTimes(lines: List<LyricLine>): List<LyricLine> {

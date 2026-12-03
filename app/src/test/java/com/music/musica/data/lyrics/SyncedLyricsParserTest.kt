@@ -169,4 +169,152 @@ class SyncedLyricsParserTest {
         assertTrue(SyncedLyricsParser.isSectionHeader("[Verse 2: Radiohead]"))
         assertFalse(SyncedLyricsParser.isSectionHeader("Regular lyric line"))
     }
+
+    @Test
+    fun parseProviderPayload_detectsMultilineQrcAndRejectsHtmlAndErrorPages() {
+        val multilineQrc = """
+            [0,2000](0,1000)First (1000,1000)line
+            [3000,2500](3000,1200)Second (4200,1300)line
+        """.trimIndent()
+        val parsedQrc = SyncedLyricsParser.parseProviderPayload(multilineQrc)
+        assertEquals(2, parsedQrc.size)
+        assertTrue("Multi-line QRC must parse as word-synced karaoke, not plain text", parsedQrc[0].isWordSynced)
+        assertEquals(0L, parsedQrc[0].startMs)
+        assertEquals(3_000L, parsedQrc[1].startMs)
+
+        val cloudflareHtml = "<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>Checking browser</body></html>"
+        assertTrue(
+            "HTML/Cloudflare error pages must be rejected",
+            SyncedLyricsParser.parseProviderPayload(cloudflareHtml).isEmpty(),
+        )
+        assertTrue(
+            "Plain error messages must be rejected",
+            SyncedLyricsParser.parseProviderPayload("Lyrics not found").isEmpty(),
+        )
+        assertTrue(
+            "JSON error envelopes must not fall through to plain text",
+            SyncedLyricsParser.parseProviderPayload("""{"isError":true,"message":"not found"}""").isEmpty(),
+        )
+    }
+
+    @Test
+    fun parseTtml_preservesInnerSpanSpacesAndPunctuationTextNodes() {
+        val ttml = """
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+              <body><div>
+                <p begin="00:00:01.000" end="00:00:05.000">
+                  <span begin="00:00:01.000" end="00:00:02.000">Hello </span><span begin="00:00:02.000" end="00:00:03.000">world</span>, <span begin="00:00:03.000" end="00:00:04.000">again</span>!
+                  <span ttm:role="x-bg">(<span begin="00:00:04.000" end="00:00:04.500">oh</span> <span begin="00:00:04.500" end="00:00:05.000">yeah</span>)</span>
+                </p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+        val lines = SyncedLyricsParser.parseTtml(ttml)
+        assertEquals(1, lines.size)
+        assertEquals("Hello world, again!", lines[0].text)
+        assertEquals(3, lines[0].words.size)
+        assertEquals("Hello", lines[0].words[0].text)
+        assertEquals("world,", lines[0].words[1].text)
+        assertEquals("again!", lines[0].words[2].text)
+        assertEquals("(oh yeah)", lines[0].background?.text)
+    }
+
+    @Test
+    fun parseLrc_fixesElrcWordGluingTailCutoffAndRepeatedChorusTimestampShifts() {
+        // 1. Unspaced Latin ELRC runs must stay separated by spaces (not glued into "Shinebrighttonight")
+        val unspacedElrc = "[00:10.00]<00:10.00>Shine<00:10.50>bright<00:11.00>tonight\n[00:15.00]<00:15.00>Next"
+        val unspacedLines = SyncedLyricsParser.parseLrc(unspacedElrc)
+        assertEquals("Shine bright tonight", unspacedLines[0].text)
+        assertEquals(3, unspacedLines[0].words.size)
+        // 2. Last word of line 0 must NOT cut off at 11_000 + 800ms when next line begins at 15_000ms
+        assertEquals(15_000L, unspacedLines[0].words.last().endMs)
+
+        // 3. Repeated chorus multi-timestamp must shift word timestamps to match the 2nd occurrence
+        val repeatedChorus = """
+            [00:10.00][00:40.00]<00:10.00>Chorus <00:11.00>hook
+            [00:14.00]Verse
+            [00:45.00]Outro
+        """.trimIndent()
+        val chorusLines = SyncedLyricsParser.parseLrc(repeatedChorus)
+        assertEquals(4, chorusLines.size)
+        assertEquals(10_000L, chorusLines[0].words[0].startMs)
+        assertEquals(11_000L, chorusLines[0].words[1].startMs)
+        assertEquals(40_000L, chorusLines[2].startMs)
+        assertEquals(40_000L, chorusLines[2].words[0].startMs)
+        assertEquals(41_000L, chorusLines[2].words[1].startMs)
+        assertEquals(45_000L, chorusLines[2].words[1].endMs)
+    }
+
+    @Test
+    fun matchesCatalogCandidate_allowsRemasterAndDeluxeAndRejectsShortArtistCollisions() {
+        assertTrue(
+            "Remaster edition should match studio recording",
+            SyncedLyricsParser.matchesCatalogCandidate(
+                queryTitle = "Bohemian Rhapsody",
+                queryArtist = "Queen",
+                queryDurationMs = 354_000L,
+                candTitle = "Bohemian Rhapsody - 2011 Remaster",
+                candArtist = "Queen",
+                candDurationMs = 355_000L,
+            ),
+        )
+        assertTrue(
+            "Deluxe tag should match studio recording",
+            SyncedLyricsParser.matchesCatalogCandidate(
+                queryTitle = "Starlight (Deluxe)",
+                queryArtist = "Muse",
+                queryDurationMs = 240_000L,
+                candTitle = "Starlight",
+                candArtist = "Muse",
+                candDurationMs = 240_000L,
+            ),
+        )
+        assertFalse(
+            "Short 2-char artist must not substring-match unrelated artist",
+            SyncedLyricsParser.matchesCatalogCandidate(
+                queryTitle = "One",
+                queryArtist = "U2",
+                queryDurationMs = 276_000L,
+                candTitle = "One",
+                candArtist = "Studio U200 Orchestra",
+                candDurationMs = 276_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun parseLrc_standardA2EnhancedLrcPreservesLeadingWordBeforeFirstInlineTag() {
+        val a2Elrc = """
+            [00:10.00]Hello <00:10.50>world <00:11.00>again
+            [00:13.00]
+        """.trimIndent()
+        val lines = SyncedLyricsParser.parseLrc(a2Elrc)
+        assertEquals(1, lines.size)
+        val line = lines.single()
+        assertEquals("Hello world again", line.text)
+        assertEquals(listOf("Hello", "world", "again"), line.words.map { it.text })
+        assertEquals(10_000L, line.words[0].startMs)
+        assertEquals(10_500L, line.words[0].endMs)
+        assertEquals(10_500L, line.words[1].startMs)
+    }
+
+    @Test
+    fun parseLrc_multiTimestampA2ChorusAnchorsLeadingWordToMatchingTimestamp() {
+        val chorus = """
+            [00:10.00][00:40.00]Hello <00:40.50>world <00:41.00>
+        """.trimIndent()
+        val lines = SyncedLyricsParser.parseLrc(chorus)
+        assertEquals(2, lines.size)
+        assertEquals(10_000L, lines[0].startMs)
+        assertEquals(10_000L, lines[0].words[0].startMs)
+        assertEquals(10_500L, lines[0].words[0].endMs)
+        assertEquals(10_500L, lines[0].words[1].startMs)
+        assertEquals(11_000L, lines[0].words[1].endMs)
+
+        assertEquals(40_000L, lines[1].startMs)
+        assertEquals(40_000L, lines[1].words[0].startMs)
+        assertEquals(40_500L, lines[1].words[0].endMs)
+        assertEquals(40_500L, lines[1].words[1].startMs)
+        assertEquals(41_000L, lines[1].words[1].endMs)
+    }
 }
