@@ -102,10 +102,20 @@ class FullBackupSerializerTest {
         var current: UserSettings = UserSettings(),
         var failRestoreWith: Throwable? = null,
     ) : BackupSettingsGateway {
+        var lastExactMemberSinceOverwrite: Boolean? = null
         override suspend fun readCurrent(): UserSettings = current
-        override suspend fun restoreFrom(restored: UserSettings) {
+        override suspend fun restoreFrom(restored: UserSettings, exactMemberSinceOverwrite: Boolean) {
             failRestoreWith?.let { throw it }
-            current = restored
+            lastExactMemberSinceOverwrite = exactMemberSinceOverwrite
+            val nextMemberSince = if (exactMemberSinceOverwrite) {
+                restored.memberSinceMs.coerceAtLeast(0L)
+            } else {
+                com.music.musica.core.settings.earliestPositiveTimestamp(
+                    current.memberSinceMs,
+                    restored.memberSinceMs,
+                )
+            }
+            current = restored.copy(memberSinceMs = nextMemberSince)
         }
     }
 
@@ -407,6 +417,8 @@ class FullBackupSerializerTest {
         val backup = MusicaBackupV2(
             settings = UserSettings(),
             songs = listOf(
+                SongBackup(videoId = "s1", title = "Shared Track"),
+                SongBackup(videoId = "backup_only_track", title = "Backup Only Track"),
                 SongBackup(
                     videoId = "s_local_newer",
                     title = "Old Backup Title",
@@ -546,5 +558,89 @@ class FullBackupSerializerTest {
 
         assertTrue(result is BackupImportResult.Success)
         assertEquals(oct2026, settings.current.memberSinceMs)
+    }
+
+    @Test
+    fun import_filtersOrphanPlaylistAndHistoryVideoIdsReferencingMissingSongs() = runTest {
+        val db = FakeDbGateway()
+        val settings = FakeSettingsGateway()
+        val backup = MusicaBackupV2(
+            songs = listOf(
+                SongBackup(videoId = "valid_1", title = "Valid Song"),
+            ),
+            playlists = listOf(
+                PlaylistBackup(
+                    playlistId = "pl_1",
+                    title = "Mixed Playlist",
+                    trackVideoIds = listOf("valid_1", "missing_orphan_1", "missing_orphan_2"),
+                ),
+            ),
+            playHistory = listOf(
+                PlayHistoryBackup(videoId = "valid_1", playedAtMs = 1_000L, listenedDurationMs = 60_000L),
+                PlayHistoryBackup(videoId = "missing_orphan_hist", playedAtMs = 2_000L, listenedDurationMs = 60_000L),
+            ),
+        )
+
+        val result = FullBackupSerializer.importParsedWithGateways(
+            db = db,
+            settings = settings,
+            parsed = ParsedBackup.FullV2(backup),
+            mode = BackupImportMode.REPLACE,
+        )
+
+        assertTrue(result is BackupImportResult.Success)
+        val ok = result as BackupImportResult.Success
+        assertEquals(1, ok.songsImported)
+        assertEquals(1, ok.historyImported)
+        assertEquals(3, ok.skippedEntries)
+        assertEquals(listOf("valid_1"), db.crossRefs.map { it.videoId })
+        assertEquals(listOf("valid_1"), db.history.map { it.videoId })
+    }
+
+    @Test
+    fun import_databaseCommitFailureRollsBackMemberSinceWithExactOverwrite() = runTest {
+        val nov2026 = 1_795_600_000_000L
+        val oct2026 = 1_792_000_000_000L
+        val db = FakeDbGateway(failCommitWith = IOException("SQLite commit failed"))
+        val settings = FakeSettingsGateway(current = UserSettings(themeMode = ThemeMode.DARK, memberSinceMs = nov2026))
+        val backup = MusicaBackupV2(
+            exportedAtMs = oct2026,
+            settings = UserSettings(themeMode = ThemeMode.LIGHT, memberSinceMs = oct2026),
+            songs = listOf(SongBackup(videoId = "s1", title = "Song")),
+        )
+
+        val result = FullBackupSerializer.importParsedWithGateways(
+            db = db,
+            settings = settings,
+            parsed = ParsedBackup.FullV2(backup),
+            mode = BackupImportMode.MERGE,
+        )
+
+        assertTrue(result is BackupImportResult.Failure)
+        assertEquals(BackupImportErrorKind.DATABASE_ERROR, (result as BackupImportResult.Failure).kind)
+        assertEquals(true, settings.lastExactMemberSinceOverwrite)
+        assertEquals(ThemeMode.DARK, settings.current.themeMode)
+        assertEquals(
+            "Rollback must restore exact pre-import memberSinceMs instead of keeping earlier failed backup timestamp",
+            nov2026,
+            settings.current.memberSinceMs,
+        )
+    }
+
+    @Test
+    fun parse_capsExcessivePlaylistTracksAgainstDos() {
+        val hugeTrackList = (1..(FullBackupSerializer.MAX_PLAYLIST_TRACKS_COUNT + 50)).map { "v_$it" }
+        val backup = MusicaBackupV2(
+            playlists = listOf(
+                PlaylistBackup(
+                    playlistId = "pl_huge",
+                    title = "Huge",
+                    trackVideoIds = hugeTrackList,
+                ),
+            ),
+        )
+        val parsed = FullBackupSerializer.parse(FullBackupSerializer.encodeV2(backup)) as ParsedBackup.FullV2
+        assertEquals(FullBackupSerializer.MAX_PLAYLIST_TRACKS_COUNT, parsed.data.playlists.first().trackVideoIds.size)
+        assertEquals(50, parsed.skippedEntries)
     }
 }

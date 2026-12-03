@@ -1,7 +1,15 @@
 package com.music.musica.core.database
 
 import android.content.Context
+import android.database.sqlite.SQLiteAccessPermException
+import android.database.sqlite.SQLiteCantOpenDatabaseException
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteDatabaseLockedException
+import android.database.sqlite.SQLiteDiskIOException
 import android.database.sqlite.SQLiteException
+import android.database.sqlite.SQLiteFullException
+import android.database.sqlite.SQLiteOutOfMemoryException
+import android.database.sqlite.SQLiteTableLockedException
 import android.util.Log
 import androidx.room.Database
 import androidx.room.Room
@@ -122,6 +130,13 @@ abstract class MusicaDatabase : RoomDatabase() {
         var recoveredFromMigrationFailure: Boolean = false
             internal set
 
+        /** Atomically reads and clears [recoveredFromMigrationFailure] for one-time UI notices. */
+        fun consumeRecoveredFromMigrationFailure(): Boolean {
+            val wasRecovered = recoveredFromMigrationFailure
+            if (wasRecovered) recoveredFromMigrationFailure = false
+            return wasRecovered
+        }
+
         fun build(context: Context): MusicaDatabase {
             val appCtx = context.applicationContext
             return Room.databaseBuilder(
@@ -137,7 +152,6 @@ abstract class MusicaDatabase : RoomDatabase() {
                     ),
                 )
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
         }
     }
@@ -175,39 +189,102 @@ internal class SafeMigrationOpenHelper(
     private val onError: (String, Throwable) -> Unit = { msg, err -> Log.e("MusicaDatabase", msg, err) },
 ) : SupportSQLiteOpenHelper by delegate {
 
+    private val openLock = Any()
+
     override val writableDatabase: SupportSQLiteDatabase
         get() = openSafely { delegate.writableDatabase }
 
     override val readableDatabase: SupportSQLiteDatabase
         get() = openSafely { delegate.readableDatabase }
 
-    private fun openSafely(open: () -> SupportSQLiteDatabase): SupportSQLiteDatabase {
-        return try {
+    private fun openSafely(open: () -> SupportSQLiteDatabase): SupportSQLiteDatabase = synchronized(openLock) {
+        try {
             open()
         } catch (err: Throwable) {
-            if (err !is SQLiteException && err !is IllegalStateException) throw err
+            if (!isRecoverableSchemaOrCorruptionError(err)) throw err
             onError("Room database open/migration failed; backing up and resetting database", err)
             runCatching { delegate.close() }
-            backupAndResetFiles(dbFileProvider())
+            if (!backupAndResetFiles(dbFileProvider())) {
+                throw err
+            }
             onRecovered()
             open()
         }
     }
 
-    private fun backupAndResetFiles(dbFile: File) {
-        runCatching {
-            if (dbFile.isFile && dbFile.length() > 0L) {
-                val backupFile = File(dbFile.parentFile, "${dbFile.name}.corrupt.bak")
-                dbFile.copyTo(backupFile, overwrite = true)
-            }
+    internal fun isRecoverableSchemaOrCorruptionError(err: Throwable): Boolean {
+        if (err is SQLiteDatabaseCorruptException) return true
+        if (err is SQLiteFullException ||
+            err is SQLiteDatabaseLockedException ||
+            err is SQLiteDiskIOException ||
+            err is SQLiteCantOpenDatabaseException ||
+            err is SQLiteAccessPermException ||
+            err is SQLiteOutOfMemoryException ||
+            err is SQLiteTableLockedException
+        ) {
+            return false
         }
-        listOf(
-            dbFile,
-            File("${dbFile.path}-wal"),
-            File("${dbFile.path}-shm"),
-            File("${dbFile.path}-journal"),
-        ).forEach { file ->
+        val msg = err.message.orEmpty()
+        return when (err) {
+            is SQLiteException -> {
+                val transientMsg = msg.contains("locked", ignoreCase = true) ||
+                    msg.contains("busy", ignoreCase = true) ||
+                    msg.contains("disk", ignoreCase = true) ||
+                    msg.contains("full", ignoreCase = true) ||
+                    msg.contains("no space", ignoreCase = true) ||
+                    msg.contains("permission", ignoreCase = true) ||
+                    msg.contains("i/o", ignoreCase = true)
+                !transientMsg && (
+                    msg.contains("corrupt", ignoreCase = true) ||
+                        msg.contains("malformed", ignoreCase = true) ||
+                        msg.contains("not a database", ignoreCase = true) ||
+                        msg.contains("migration", ignoreCase = true) ||
+                        msg.contains("no such table", ignoreCase = true) ||
+                        msg.contains("no such column", ignoreCase = true) ||
+                        msg.contains("duplicate column", ignoreCase = true)
+                    )
+            }
+            is IllegalStateException -> {
+                msg.contains("Room cannot verify", ignoreCase = true) ||
+                    msg.contains("Migration", ignoreCase = true) ||
+                    msg.contains("Pre-packaged database", ignoreCase = true)
+            }
+            else -> false
+        }
+    }
+
+    private fun backupAndResetFiles(dbFile: File): Boolean {
+        val walFile = File("${dbFile.path}-wal")
+        val shmFile = File("${dbFile.path}-shm")
+        val journalFile = File("${dbFile.path}-journal")
+
+        if (dbFile.isFile && dbFile.length() > 0L) {
+            val backupBase = File(dbFile.parentFile, "${dbFile.name}.corrupt.bak")
+            val backupWal = File("${backupBase.path}-wal")
+            val backupShm = File("${backupBase.path}-shm")
+            val backedUp = runCatching {
+                dbFile.copyTo(backupBase, overwrite = true)
+                if (walFile.isFile && walFile.length() > 0L) {
+                    walFile.copyTo(backupWal, overwrite = true)
+                } else if (backupWal.exists()) {
+                    backupWal.delete()
+                }
+                if (shmFile.isFile && shmFile.length() > 0L) {
+                    shmFile.copyTo(backupShm, overwrite = true)
+                } else if (backupShm.exists()) {
+                    backupShm.delete()
+                }
+                true
+            }.getOrElse { copyErr ->
+                onError("Failed to back up database before reset; aborting destructive wipe", copyErr)
+                false
+            }
+            if (!backedUp) return false
+        }
+
+        listOf(dbFile, walFile, shmFile, journalFile).forEach { file ->
             runCatching { if (file.exists()) file.delete() }
         }
+        return true
     }
 }

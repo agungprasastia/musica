@@ -1,6 +1,7 @@
 package com.music.musica.core.auth
 
 import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * Signs authenticated YouTube Music (InnerTube) requests using Google's SAPISIDHASH scheme.
@@ -33,7 +34,7 @@ object SapisidHashSigner {
     ): String {
         val payload = "$epochSeconds $sapisid $origin"
         val digest = MessageDigest.getInstance("SHA-1").digest(payload.toByteArray(Charsets.UTF_8))
-        val hex = digest.joinToString("") { "%02x".format(it) }
+        val hex = digest.joinToString("") { "%02x".format(Locale.ROOT, it) }
         return "SAPISIDHASH ${epochSeconds}_$hex"
     }
 

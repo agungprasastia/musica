@@ -1,7 +1,9 @@
 package com.music.musica.core.auth
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -10,7 +12,6 @@ import android.security.keystore.StrongBoxUnavailableException
 import android.util.Base64
 import android.util.Log
 import androidx.annotation.RequiresApi
-import androidx.core.content.edit
 import com.music.musica.core.model.AccountProfile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,7 +20,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.security.KeyStore
+import java.security.KeyStoreException
+import java.security.MessageDigest
+import java.security.ProviderException
 import java.security.UnrecoverableKeyException
+import java.util.Locale
 import javax.crypto.AEADBadTagException
 import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
@@ -33,6 +38,9 @@ data class GoogleSession(
     val visitorData: String? = null,
     val dataSyncId: String? = null,
     val profile: AccountProfile? = null,
+    val delegatedSessionId: String? = null,
+    val authUser: String? = null,
+    val clientVersion: String? = null,
 ) {
     val isSignedIn: Boolean
         get() = SapisidHashSigner.extractSapisid(cookie) != null
@@ -49,22 +57,54 @@ internal interface AuthKeyValueStore {
     fun getString(key: String): String?
     fun putString(key: String, value: String)
     fun remove(key: String)
+    fun removeAll(vararg keys: String) {
+        keys.forEach(::remove)
+    }
+    fun putStringAndRemove(putKey: String, putValue: String, vararg removeKeys: String) {
+        putString(putKey, putValue)
+        removeKeys.forEach(::remove)
+    }
 }
 
 internal interface AuthCryptoEngine {
     fun encrypt(plainText: String): String
     fun decrypt(encoded: String): String
+
+    /**
+     * Deletes a permanently invalidated Keystore alias so a subsequent [encrypt] can generate a
+     * fresh key instead of hitting the same broken alias forever. Never called on transient errors.
+     */
+    fun resetInvalidatedKey(): Boolean = false
 }
 
 private class SharedPrefsAuthStore(
     private val prefs: SharedPreferences,
 ) : AuthKeyValueStore {
     override fun getString(key: String): String? = prefs.getString(key, null)
+
+    @SuppressLint("ApplySharedPref")
     override fun putString(key: String, value: String) {
-        prefs.edit { putString(key, value) }
+        prefs.edit(commit = true) { putString(key, value) }
     }
+
+    @SuppressLint("ApplySharedPref")
     override fun remove(key: String) {
-        prefs.edit { remove(key) }
+        prefs.edit(commit = true) { remove(key) }
+    }
+
+    @SuppressLint("ApplySharedPref")
+    override fun removeAll(vararg keys: String) {
+        prefs.edit(commit = true) {
+            keys.forEach(::remove)
+        }
+    }
+
+    @SuppressLint("ApplySharedPref")
+    override fun putStringAndRemove(putKey: String, putValue: String, vararg removeKeys: String) {
+        prefs.edit(commit = true) {
+            putString(putKey, putValue)
+            removeKeys.forEach(::remove)
+        }
     }
 }
 
@@ -81,6 +121,12 @@ private object StrongBoxKeyGenerator {
     } catch (_: StrongBoxUnavailableException) {
         Log.i(logTag, "StrongBox unavailable; falling back to TEE Keystore")
         null
+    } catch (err: ProviderException) {
+        Log.w(logTag, "StrongBox ProviderException; falling back to TEE Keystore", err)
+        null
+    } catch (err: KeyStoreException) {
+        Log.w(logTag, "StrongBox KeyStoreException; falling back to TEE Keystore", err)
+        null
     }
 }
 
@@ -88,10 +134,7 @@ private class AndroidKeystoreCryptoEngine(
     private val preferStrongBox: Boolean = true,
 ) : AuthCryptoEngine {
 
-    private fun getOrCreateKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+    private fun generateKey(): SecretKey {
         if (preferStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val strongBoxKey = StrongBoxKeyGenerator.tryGenerate(
                 generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE),
@@ -101,6 +144,27 @@ private class AndroidKeystoreCryptoEngine(
             if (strongBoxKey != null) return strongBoxKey
         }
         return generateTeeKey()
+    }
+
+    private val keyLock = Any()
+
+    private fun getOrCreateKeyLocked(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        return generateKey()
+    }
+
+    override fun resetInvalidatedKey(): Boolean = synchronized(keyLock) {
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+            true
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to delete invalidated Keystore alias $KEY_ALIAS", err)
+        }.getOrDefault(false)
     }
 
     private fun newKeySpecBuilder(): KeyGenParameterSpec.Builder =
@@ -118,10 +182,8 @@ private class AndroidKeystoreCryptoEngine(
         return generator.generateKey()
     }
 
-    override fun encrypt(plainText: String): String {
-        // Never delete/recreate an existing key on transient encrypt failures, which would destroy
-        // a valid previously encrypted session.
-        val key = getOrCreateKey()
+    override fun encrypt(plainText: String): String = synchronized(keyLock) {
+        val key = getOrCreateKeyLocked()
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
@@ -129,7 +191,7 @@ private class AndroidKeystoreCryptoEngine(
         val combined = ByteArray(iv.size + cipherBytes.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
         System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
-        return Base64.encodeToString(combined, Base64.NO_WRAP)
+        Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
     override fun decrypt(encoded: String): String {
@@ -137,10 +199,12 @@ private class AndroidKeystoreCryptoEngine(
         require(combined.size > GCM_IV_LENGTH) { "Invalid encrypted blob" }
         val iv = combined.copyOfRange(0, GCM_IV_LENGTH)
         val cipherBytes = combined.copyOfRange(GCM_IV_LENGTH, combined.size)
-        val key = getOrCreateKey()
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-        return String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+        return synchronized(keyLock) {
+            val key = getOrCreateKeyLocked()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+        }
     }
 
     companion object {
@@ -173,6 +237,7 @@ class KeystoreAuthStore internal constructor(
         crypto = AndroidKeystoreCryptoEngine(),
     )
 
+    private val stateLock = Any()
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
     private val _notice = MutableStateFlow<AuthStoreNotice?>(null)
@@ -190,57 +255,126 @@ class KeystoreAuthStore internal constructor(
     val isSignedIn: Boolean
         get() = _session.value?.isSignedIn == true
 
+    /**
+     * Collision-resistant identity key (64-bit SHA-256 prefix) for scoping caches such as
+     * Top Picks without relying on 32-bit `String.hashCode()`.
+     */
+    fun authIdentityKey(): String {
+        val cookie = currentCookie ?: return "guest"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(cookie.toByteArray(Charsets.UTF_8))
+            .take(8)
+            .joinToString("") { "%02x".format(Locale.ROOT, it) }
+        return "signed:$digest"
+    }
+
+    /**
+     * Crash-safe account transition journal (persisted synchronously via `.commit()`).
+     * Call [beginAccountTransition] BEFORE mutating session or clearing Room on sign-out / account
+     * switch, and [completeAccountTransition] AFTER Room account data and caches are wiped.
+     * If the process dies in the middle, [hasPendingAccountClear] stays `true` on the next launch.
+     */
+    fun beginAccountTransition(reason: String = "switch") {
+        val cleanReason = reason.trim().ifBlank { "switch" }
+        store.putString(KEY_PENDING_ACCOUNT_CLEAR, "$cleanReason:${System.currentTimeMillis()}")
+    }
+
+    fun hasPendingAccountClear(): Boolean =
+        !store.getString(KEY_PENDING_ACCOUNT_CLEAR).isNullOrBlank()
+
+    fun completeAccountTransition() {
+        store.remove(KEY_PENDING_ACCOUNT_CLEAR)
+    }
+
     fun consumeNotice() {
         _notice.value = null
     }
 
-    /**
-     * Encrypts and persists [session]. Returns true on success.
-     * On transient Keystore failure, preserves the previous persisted and in-memory session and emits
-     * [AuthStoreNotice.SESSION_SAVE_FAILED] without deleting the Keystore key.
-     */
-    fun saveSession(session: GoogleSession): Boolean {
-        val raw = json.encodeToString(session)
-        val encrypted = runCatching { crypto.encrypt(raw) }.getOrElse { err ->
-            Log.e(TAG, "Failed to encrypt session; preserving previous session", err)
-            _notice.value = AuthStoreNotice.SESSION_SAVE_FAILED
-            return false
+    private fun encryptWithInvalidationRecovery(plainText: String): String {
+        return try {
+            crypto.encrypt(plainText)
+        } catch (err: Throwable) {
+            if (isKeyInvalidatedFailure(err)) {
+                Log.w(TAG, "Keystore key invalidated during encrypt; resetting alias and retrying once", err)
+                crypto.resetInvalidatedKey()
+                crypto.encrypt(plainText)
+            } else {
+                throw err
+            }
         }
-        store.putString(KEY_SESSION, encrypted)
-        _session.value = session
-        if (!session.visitorData.isNullOrBlank()) {
-            cachedVisitorData = session.visitorData
-        }
-        return true
     }
 
-    fun updateProfile(profile: AccountProfile) {
-        val current = _session.value ?: return
+    /**
+     * Encrypts and persists [session] synchronously. Returns true on success.
+     * On permanent Keystore key invalidation, deletes the dead alias and retries once.
+     * On transient Keystore failure, preserves the previous persisted and in-memory session and
+     * emits [AuthStoreNotice.SESSION_SAVE_FAILED] without deleting the Keystore key.
+     */
+    fun saveSession(session: GoogleSession): Boolean = synchronized(stateLock) {
+        val raw = json.encodeToString(session)
+        val encrypted = runCatching { encryptWithInvalidationRecovery(raw) }.getOrElse { err ->
+            Log.e(TAG, "Failed to encrypt session; preserving previous session", err)
+            _notice.value = AuthStoreNotice.SESSION_SAVE_FAILED
+            return@synchronized false
+        }
+        val prevSession = _session.value
+        val prevCookie = prevSession?.cookie?.takeIf { it.isNotBlank() }
+        val switchedAccount = prevCookie != null && prevCookie != session.cookie
+        val incomingVisitor = session.visitorData?.trim()?.takeIf { it.isNotBlank() }
+        val prevSessionVisitor = prevSession?.visitorData?.trim()?.takeIf { it.isNotBlank() }
+        val shouldClearVisitorKeys = switchedAccount || (incomingVisitor != null && incomingVisitor != prevSessionVisitor)
+
+        if (shouldClearVisitorKeys) {
+            store.putStringAndRemove(KEY_SESSION, encrypted, KEY_VISITOR_DATA_ENC, KEY_LEGACY_VISITOR_DATA)
+            cachedVisitorData = incomingVisitor
+        } else {
+            store.putString(KEY_SESSION, encrypted)
+            if (cachedVisitorData.isNullOrBlank() && incomingVisitor != null) {
+                cachedVisitorData = incomingVisitor
+            }
+        }
+        _session.value = session
+        true
+    }
+
+    /**
+     * Updates the active session's [profile]. When [expectedCookie] is supplied, drops the update
+     * if the active session changed while the network profile fetch was in flight.
+     */
+    fun updateProfile(
+        profile: AccountProfile,
+        expectedCookie: String? = null,
+    ) = synchronized(stateLock) {
+        val current = _session.value ?: return@synchronized
+        if (expectedCookie != null && current.cookie != expectedCookie) {
+            Log.w(TAG, "Ignoring stale profile update; active session cookie changed")
+            return@synchronized
+        }
         saveSession(current.copy(profile = profile))
     }
 
-    fun saveVisitorData(visitorData: String) {
+    fun saveVisitorData(visitorData: String) = synchronized(stateLock) {
         val clean = visitorData.trim()
-        if (clean.isBlank()) return
-        val encrypted = runCatching { crypto.encrypt(clean) }.getOrElse { err ->
+        if (clean.isBlank()) return@synchronized
+        val encrypted = runCatching { encryptWithInvalidationRecovery(clean) }.getOrElse { err ->
             Log.w(TAG, "Failed to encrypt visitorData; keeping in memory only", err)
             cachedVisitorData = clean
-            return
+            return@synchronized
         }
-        store.putString(KEY_VISITOR_DATA_ENC, encrypted)
-        // Always purge any legacy plaintext visitorData entry.
-        store.remove(KEY_LEGACY_VISITOR_DATA)
+        store.putStringAndRemove(KEY_VISITOR_DATA_ENC, encrypted, KEY_LEGACY_VISITOR_DATA)
         cachedVisitorData = clean
     }
 
+    /**
+     * Returns the freshest visitorData, preferring rotated [cachedVisitorData] over the initial
+     * value captured when the session was first saved.
+     */
     fun getVisitorData(): String? =
-        _session.value?.visitorData?.takeIf { it.isNotBlank() }
-            ?: cachedVisitorData?.takeIf { it.isNotBlank() }
+        cachedVisitorData?.takeIf { it.isNotBlank() }
+            ?: _session.value?.visitorData?.takeIf { it.isNotBlank() }
 
-    fun clearSession() {
-        store.remove(KEY_SESSION)
-        store.remove(KEY_VISITOR_DATA_ENC)
-        store.remove(KEY_LEGACY_VISITOR_DATA)
+    fun clearSession() = synchronized(stateLock) {
+        store.removeAll(KEY_SESSION, KEY_VISITOR_DATA_ENC, KEY_LEGACY_VISITOR_DATA)
         cachedVisitorData = null
         _session.value = null
     }
@@ -250,7 +384,11 @@ class KeystoreAuthStore internal constructor(
         val plain = try {
             crypto.decrypt(blob)
         } catch (err: Throwable) {
-            if (isPermanentDecryptFailure(err)) {
+            if (isKeyInvalidatedFailure(err)) {
+                Log.e(TAG, "Keystore key permanently invalidated; resetting alias and clearing unreadable session", err)
+                crypto.resetInvalidatedKey()
+                store.remove(KEY_SESSION)
+            } else if (isPermanentDecryptFailure(err)) {
                 Log.e(TAG, "Persisted session cannot be decrypted; clearing corrupt blob once", err)
                 store.remove(KEY_SESSION)
             } else {
@@ -270,19 +408,36 @@ class KeystoreAuthStore internal constructor(
     private fun loadVisitorData(): String? {
         val encBlob = store.getString(KEY_VISITOR_DATA_ENC)
         if (!encBlob.isNullOrBlank()) {
-            val decrypted = runCatching { crypto.decrypt(encBlob) }.getOrNull()
+            val decrypted = try {
+                crypto.decrypt(encBlob)
+            } catch (err: Throwable) {
+                if (isKeyInvalidatedFailure(err)) {
+                    Log.w(TAG, "Keystore key invalidated while loading visitorData; resetting alias and clearing blob", err)
+                    crypto.resetInvalidatedKey()
+                    store.remove(KEY_VISITOR_DATA_ENC)
+                } else if (isPermanentDecryptFailure(err)) {
+                    Log.w(TAG, "Corrupt encrypted visitorData blob; clearing once", err)
+                    store.remove(KEY_VISITOR_DATA_ENC)
+                } else {
+                    Log.w(TAG, "Transient Keystore failure loading visitorData; keeping persisted blob intact", err)
+                    return null
+                }
+                null
+            }
             if (!decrypted.isNullOrBlank()) {
                 store.remove(KEY_LEGACY_VISITOR_DATA)
                 return decrypted
             }
-            // Corrupt encrypted visitorData blob: purge cleanly so future launches don't keep failing.
-            store.remove(KEY_VISITOR_DATA_ENC)
+            if (decrypted != null) {
+                // Decrypted cleanly to blank string; drop empty entry.
+                store.remove(KEY_VISITOR_DATA_ENC)
+            }
         }
 
         // One-time migration of legacy plaintext visitorData to encrypted storage.
         val legacy = store.getString(KEY_LEGACY_VISITOR_DATA)?.takeIf { it.isNotBlank() } ?: return null
         store.remove(KEY_LEGACY_VISITOR_DATA)
-        runCatching { crypto.encrypt(legacy) }.getOrNull()?.let { enc ->
+        runCatching { encryptWithInvalidationRecovery(legacy) }.getOrNull()?.let { enc ->
             store.putString(KEY_VISITOR_DATA_ENC, enc)
         }
         return legacy
@@ -292,8 +447,7 @@ class KeystoreAuthStore internal constructor(
         err is AEADBadTagException ||
             err is BadPaddingException ||
             err is IllegalArgumentException ||
-            err is KeyPermanentlyInvalidatedException ||
-            err is UnrecoverableKeyException
+            isKeyInvalidatedFailure(err)
 
     companion object {
         private const val TAG = "MusicaAuthStore"
@@ -301,5 +455,19 @@ class KeystoreAuthStore internal constructor(
         internal const val KEY_SESSION = "encrypted_session"
         internal const val KEY_VISITOR_DATA_ENC = "encrypted_visitor_data"
         internal const val KEY_LEGACY_VISITOR_DATA = "guest_visitor_data"
+        internal const val KEY_PENDING_ACCOUNT_CLEAR = "pending_account_clear"
+
+        internal fun isKeyInvalidatedFailure(err: Throwable): Boolean {
+            var cur: Throwable? = err
+            var depth = 0
+            while (cur != null && depth < 8) {
+                if (cur is KeyPermanentlyInvalidatedException || cur is UnrecoverableKeyException) {
+                    return true
+                }
+                cur = cur.cause?.takeIf { it !== cur }
+                depth++
+            }
+            return false
+        }
     }
 }
