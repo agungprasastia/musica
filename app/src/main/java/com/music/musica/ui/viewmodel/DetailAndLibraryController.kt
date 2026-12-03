@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -52,7 +53,7 @@ class DetailAndLibraryController(
     val subscribedArtists = library.subscribedArtists.stateIn(scope, SharingStarted.Eagerly, emptyList())
     val savedCollectionIds = library.savedCollectionIds.stateIn(scope, SharingStarted.Eagerly, emptySet())
     val savedCollections = library.savedCollections.stateIn(scope, SharingStarted.Eagerly, emptyList())
-    val recentHistory = library.recentHistory.stateIn(scope, SharingStarted.Lazily, emptyList())
+    val recentHistory = library.recentHistory.stateIn(scope, SharingStarted.WhileSubscribed(5_000L), emptyList())
     val recentlyPlayedSongs = library.recentlyPlayedSongs.stateIn(scope, SharingStarted.Eagerly, emptyList())
     val recentSearches = library.recentSearchEntities.stateIn(scope, SharingStarted.Eagerly, emptyList())
     val downloads = library.downloads.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -74,6 +75,8 @@ class DetailAndLibraryController(
     private val _libraryNotice = MutableStateFlow<String?>(null)
     val libraryNotice: StateFlow<String?> = _libraryNotice.asStateFlow()
     private var detailLoadMoreJob: Job? = null
+    private var librarySyncJob: Job? = null
+    private val detailFetchJobs = ConcurrentHashMap<Long, Job>()
     private var consecutiveEmptyDetailPages = 0
     private val detailEntrySeq = AtomicLong(0L)
 
@@ -81,8 +84,14 @@ class DetailAndLibraryController(
         _libraryNotice.value = null
     }
 
+    private fun cancelAllDetailFetchJobs() {
+        detailFetchJobs.values.forEach { it.cancel() }
+        detailFetchJobs.clear()
+    }
+
     val navigator: AppNavigator = AppNavigator(
         onDetailPopped = { popped ->
+            detailFetchJobs.remove(popped.entryId)?.cancel()
             detailLoadMoreJob?.cancel()
             _detailLoadingMore.value = false
             _detailLoadMoreError.value = null
@@ -90,6 +99,7 @@ class DetailAndLibraryController(
             _detailStates.update { it - popped.entryId }
         },
         onCleared = {
+            cancelAllDetailFetchJobs()
             detailLoadMoreJob?.cancel()
             _detailLoadingMore.value = false
             _detailLoadMoreError.value = null
@@ -104,7 +114,7 @@ class DetailAndLibraryController(
     val replayLandingSection: StateFlow<ReplayPassSection> = _replayLandingSection.asStateFlow()
     val replaySummary: StateFlow<ReplaySummary> = _replayPeriod
         .flatMapLatest { library.observeReplay(it) }
-        .stateIn(scope, SharingStarted.Lazily, ReplaySummary())
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), ReplaySummary())
     val allTimeReplaySummary: StateFlow<ReplaySummary> = library
         .observeReplay(ReplayPeriod.ALL_TIME)
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), ReplaySummary())
@@ -148,15 +158,48 @@ class DetailAndLibraryController(
         refreshLibrary()
     }
 
-    fun onSignedOut() {
+    fun prepareForAccountTransition() {
+        librarySyncJob?.cancel()
+        librarySyncJob = null
+        detailLoadMoreJob?.cancel()
+        cancelAllDetailFetchJobs()
+        _libraryRefreshing.value = false
         remoteLibraryLoaded = false
         _remoteLibrary.value = emptyList()
-        scope.launch { library.clearRemoteYtmPlaylists() }
+        navigator.removeDetailsMatching { !it.isLocalPlaylist }
+    }
+
+    /**
+     * Cancels in-flight library syncs/detail fetches and awaits full Room account-data wipe BEFORE
+     * any new account sync or reload starts (#10).
+     */
+    suspend fun clearAccountDataSynchronously() {
+        prepareForAccountTransition()
+        library.clearActiveHistorySessions()
+        library.clearSignedInAccountData()
+    }
+
+    /**
+     * Clears stale detail pages/caches and refreshes Library after a `BackupImportMode.REPLACE`
+     * restore so open detail screens and library state immediately match the restored snapshot (L-21).
+     */
+    fun onBackupReplaced() {
+        detailLoadMoreJob?.cancel()
+        cancelAllDetailFetchJobs()
+        _detailLoadingMore.value = false
+        _detailLoadMoreError.value = null
+        navigator.removeDetailsMatching { true }
+        remoteLibraryLoaded = false
+        _remoteLibrary.value = emptyList()
+        if (isSignedIn()) {
+            refreshLibrary()
+        }
     }
 
     fun syncSignedInLibrary() {
         if (!isSignedIn()) return
-        scope.launch {
+        librarySyncJob?.cancel()
+        librarySyncJob = scope.launch {
             library.syncFromYouTubeMusic()
             library.loadRemoteLibrary().onSuccess { shelves ->
                 remoteLibraryLoaded = true
@@ -166,16 +209,20 @@ class DetailAndLibraryController(
     }
 
     fun refreshLibrary() {
-        scope.launch {
+        librarySyncJob?.cancel()
+        librarySyncJob = scope.launch {
             _libraryRefreshing.value = true
-            if (isSignedIn()) {
-                library.syncFromYouTubeMusic()
-                library.loadRemoteLibrary().onSuccess {
-                    remoteLibraryLoaded = true
-                    _remoteLibrary.value = it
+            try {
+                if (isSignedIn()) {
+                    library.syncFromYouTubeMusic()
+                    library.loadRemoteLibrary().onSuccess {
+                        remoteLibraryLoaded = true
+                        _remoteLibrary.value = it
+                    }
                 }
+            } finally {
+                _libraryRefreshing.value = false
             }
-            _libraryRefreshing.value = false
         }
     }
 
@@ -295,7 +342,8 @@ class DetailAndLibraryController(
         isLocal: Boolean,
         forceRefresh: Boolean,
     ) {
-        scope.launch {
+        detailFetchJobs.remove(entryId)?.cancel()
+        val job = scope.launch {
             val result = if (browseId == LOCAL_LIKED_SONGS_BROWSE_ID) {
                 Result.success(buildLikedSongsPage(getString(R.string.library_liked_songs), likedSongs.value))
             } else if (isLocal) {
@@ -313,6 +361,8 @@ class DetailAndLibraryController(
                 map + (entryId to nextState)
             }
         }
+        detailFetchJobs[entryId] = job
+        job.invokeOnCompletion { detailFetchJobs.remove(entryId, job) }
     }
 
     fun handleShelfItemClick(
@@ -438,12 +488,9 @@ class DetailAndLibraryController(
 
     fun restoreDeletedPlaylist(snapshot: DeletedLocalPlaylistSnapshot) {
         scope.launch {
-            val created = library.createPlaylistWithStatus(snapshot.title)
-            if (created.fellBackToLocal) {
-                _libraryNotice.value = getString(R.string.library_playlist_created_local_only)
-            }
-            snapshot.tracks.forEach { song -> library.addSongToPlaylist(created.playlist.playlistId, song) }
-            library.invalidateDetail(created.playlist.playlistId)
+            val created = library.createLocalOnlyPlaylist(snapshot.title)
+            snapshot.tracks.forEach { song -> library.addSongToPlaylist(created.playlistId, song) }
+            library.invalidateDetail(created.playlistId)
         }
     }
 

@@ -12,6 +12,7 @@ import com.music.musica.data.lyrics.LyricsQuery
 import com.music.musica.data.lyrics.LyricsResult
 import com.music.musica.data.lyrics.LyricsTranslationEngine
 import com.music.musica.data.lyrics.LyricsTranslationOutcome
+import com.music.musica.playback.PlaybackProgress
 import com.music.musica.playback.PlayerUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -21,11 +22,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Constructor-injected state holder for multi-provider lyrics fetching, manual provider
@@ -37,6 +45,8 @@ class LyricsController(
     private val playerState: StateFlow<PlayerUiState>,
     private val settings: StateFlow<UserSettings>,
     private val getString: (Int, Array<out Any>) -> String,
+    private val playbackProgress: StateFlow<PlaybackProgress>? = null,
+    private val durationWaitTimeoutMs: Long = DEFAULT_DURATION_WAIT_TIMEOUT_MS,
 ) {
     private val _lyricsState = MutableStateFlow<UiState<LyricsResult?>>(UiState.Success(null))
     val lyricsState: StateFlow<UiState<LyricsResult?>> = _lyricsState.asStateFlow()
@@ -45,9 +55,16 @@ class LyricsController(
     val providerStatuses: StateFlow<Map<LyricsSourceId, LyricsProviderStatus>> = _providerStatuses.asStateFlow()
 
     private val providerResults = ConcurrentHashMap<LyricsSourceId, LyricsResult>()
+    private val lyricsGeneration = AtomicLong(0L)
+    private val singleProviderGeneration = AtomicLong(0L)
+    private val offsetSaveMutex = Mutex()
+    @Volatile
     private var activeVideoId: String? = null
+    @Volatile
+    private var manuallySelectedSource: LyricsSourceId? = null
     private var lyricsJob: Job? = null
     private var singleProviderJob: Job? = null
+    private var offsetSaveJob: Job? = null
 
     private val _displayMode = MutableStateFlow(LyricsDisplayMode.ORIGINAL)
     val displayMode: StateFlow<LyricsDisplayMode> = _displayMode.asStateFlow()
@@ -71,34 +88,96 @@ class LyricsController(
                 .distinctUntilChanged { old, new -> old?.videoId == new?.videoId }
                 .collect { song ->
                     if (song == null) {
+                        lyricsGeneration.incrementAndGet()
+                        singleProviderGeneration.incrementAndGet()
+                        lyricsJob?.cancel()
+                        singleProviderJob?.cancel()
+                        offsetSaveJob?.cancel()
+                        resetTranslationState()
+                        activeVideoId = null
+                        manuallySelectedSource = null
+                        providerResults.clear()
+                        _providerStatuses.value = emptyMap()
                         _lyricsState.value = UiState.Success(null)
                     } else {
-                        loadLyricsFor(song, forceSource = null)
+                        loadLyricsFor(song, forceSource = null, forceRefresh = false)
+                    }
+                }
+        }
+        scope.launch {
+            settings
+                .map { Triple(it.enabledLyricsSources, it.lyricsSourceOrder, it.preferWordSyncedLyrics) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    val current = playerState.value.currentSong ?: return@collect
+                    if (activeVideoId == current.videoId) {
+                        loadLyricsFor(current, forceSource = null, forceRefresh = true)
                     }
                 }
         }
     }
 
-    fun loadLyricsFor(song: Song, forceSource: LyricsSourceId? = null) {
+    private suspend fun resolveEffectiveDurationMs(song: Song): Long {
+        val immediate = song.durationMs.takeIf { it > 0L }
+            ?: playbackProgress?.value
+                ?.takeIf { it.videoId == null || it.videoId == song.videoId }
+                ?.durationMs
+                ?.takeIf { it > 0L }
+        if (immediate != null) return immediate
+        if (durationWaitTimeoutMs <= 0L) return 0L
+
+        val waited = withTimeoutOrNull(durationWaitTimeoutMs) {
+            val songDurFlow = playerState.map {
+                it.currentSong?.takeIf { s -> s.videoId == song.videoId }?.durationMs ?: 0L
+            }
+            val durationFlow = if (playbackProgress != null) {
+                merge(
+                    playbackProgress.map { p ->
+                        if (p.videoId == null || p.videoId == song.videoId) p.durationMs else 0L
+                    },
+                    songDurFlow,
+                )
+            } else {
+                songDurFlow
+            }
+            durationFlow.first { it > 0L }
+        }
+        return waited ?: 0L
+    }
+
+    fun loadLyricsFor(
+        song: Song,
+        forceSource: LyricsSourceId? = null,
+        forceRefresh: Boolean = false,
+    ) {
+        val gen = lyricsGeneration.incrementAndGet()
+        singleProviderGeneration.incrementAndGet()
         lyricsJob?.cancel()
         singleProviderJob?.cancel()
+        offsetSaveJob?.cancel()
         resetTranslationState()
+        manuallySelectedSource = null
 
-        if (activeVideoId != song.videoId) {
-            activeVideoId = song.videoId
+        val trackChanged = activeVideoId != song.videoId
+        activeVideoId = song.videoId
+        if (trackChanged || forceRefresh) {
             providerResults.clear()
             _providerStatuses.value = emptyMap()
         }
 
         _lyricsState.value = UiState.Loading
         lyricsJob = scope.launch {
+            val effectiveDurationMs = resolveEffectiveDurationMs(song)
+            if (lyricsGeneration.get() != gen || activeVideoId != song.videoId) return@launch
+
             val s = settings.value
             val query = LyricsQuery(
                 videoId = song.videoId,
                 title = song.title,
                 artist = song.artists.firstOrNull()?.name ?: song.artistText,
                 album = song.album?.name,
-                durationMs = song.durationMs,
+                durationMs = effectiveDurationMs,
             )
             val outcome = port.fetchLyricsDetailed(
                 query = query,
@@ -107,73 +186,109 @@ class LyricsController(
                 preferWordSynced = s.preferWordSyncedLyrics,
                 forceSource = forceSource,
                 onProviderStatus = { src, status, res ->
-                    if (activeVideoId == song.videoId) {
+                    if (lyricsGeneration.get() == gen && activeVideoId == song.videoId) {
                         if (res != null) providerResults[src] = res
                         _providerStatuses.update { it + (src to status) }
                     }
                 },
+                forceRefresh = forceRefresh,
             )
-            if (activeVideoId == song.videoId) {
-                val result = outcome.result
-                if (result != null) {
-                    providerResults[result.source] = result
-                    _providerStatuses.update { it + (result.source to LyricsProviderStatus.FOUND) }
-                    _lyricsState.value = UiState.Success(result)
-                } else if (outcome.allFailedDueToTransport) {
-                    _lyricsState.value = UiState.Error(
-                        message = getString(R.string.lyrics_load_error, emptyArray()),
-                        cause = outcome.lastError,
-                    )
-                } else {
-                    _lyricsState.value = UiState.Success(null)
-                }
+            if (lyricsGeneration.get() != gen || activeVideoId != song.videoId) return@launch
+
+            val result = outcome.result
+            if (result != null) {
+                providerResults[result.source] = result
+                _providerStatuses.update { it + (result.source to LyricsProviderStatus.FOUND) }
+            }
+            // If the user already selected a specific provider while the background race continued,
+            // keep their explicit choice active instead of clobbering it (#19).
+            val hasManualSelection = manuallySelectedSource != null &&
+                (_lyricsState.value as? UiState.Success)?.data != null
+            if (hasManualSelection) return@launch
+
+            if (result != null) {
+                _lyricsState.value = UiState.Success(result)
+            } else if (outcome.allFailedDueToTransport) {
+                _lyricsState.value = UiState.Error(
+                    message = getString(R.string.lyrics_load_error, emptyArray()),
+                    cause = outcome.lastError,
+                )
+            } else {
+                _lyricsState.value = UiState.Success(null)
             }
         }
     }
 
     fun retryLyrics() {
         val currentSong = playerState.value.currentSong ?: return
-        loadLyricsFor(currentSong, forceSource = null)
+        loadLyricsFor(currentSong, forceSource = null, forceRefresh = true)
     }
 
     fun selectOrFetchProvider(song: Song, source: LyricsSourceId) {
-        lyricsJob?.cancel()
+        if (activeVideoId != song.videoId) return
+        val expectedLyricsGen = lyricsGeneration.get()
+        val tapGen = singleProviderGeneration.incrementAndGet()
+        manuallySelectedSource = source
+
+        // Keep the background multi-provider race (lyricsJob) alive so all other provider
+        // chips keep populating while the user auditions this provider (#19).
         val cached = providerResults[source]
-        if (cached != null && activeVideoId == song.videoId) {
+        if (cached != null) {
             singleProviderJob?.cancel()
             resetTranslationState()
             val curOffset = (_lyricsState.value as? UiState.Success)?.data?.offsetMs ?: cached.offsetMs
             val applied = cached.copy(offsetMs = curOffset)
             _lyricsState.value = UiState.Success(applied)
-            scope.launch { port.persistSelection(song.videoId, applied) }
+            scope.launch {
+                if (lyricsGeneration.get() == expectedLyricsGen && activeVideoId == song.videoId) {
+                    port.persistSelection(song.videoId, applied)
+                }
+            }
             return
         }
         singleProviderJob?.cancel()
         _providerStatuses.update { it + (source to LyricsProviderStatus.FETCHING) }
         singleProviderJob = scope.launch {
             try {
+                val effectiveDurationMs = song.durationMs.takeIf { it > 0L }
+                    ?: playbackProgress?.value
+                        ?.takeIf { it.videoId == null || it.videoId == song.videoId }
+                        ?.durationMs
+                        ?.takeIf { it > 0L }
+                    ?: 0L
                 val query = LyricsQuery(
                     videoId = song.videoId,
                     title = song.title,
                     artist = song.artists.firstOrNull()?.name ?: song.artistText,
                     album = song.album?.name,
-                    durationMs = song.durationMs,
+                    durationMs = effectiveDurationMs,
                 )
                 val fetched = port.fetchSingleProvider(query, source)
-                if (activeVideoId != song.videoId) return@launch
+                if (lyricsGeneration.get() != expectedLyricsGen || activeVideoId != song.videoId) {
+                    return@launch
+                }
                 if (fetched != null) {
                     val curOffset = (_lyricsState.value as? UiState.Success)?.data?.offsetMs ?: 0L
                     val applied = fetched.copy(offsetMs = curOffset)
                     providerResults[source] = applied
                     _providerStatuses.update { it + (source to LyricsProviderStatus.FOUND) }
-                    resetTranslationState()
-                    _lyricsState.value = UiState.Success(applied)
-                    port.persistSelection(song.videoId, applied)
+                    if (singleProviderGeneration.get() == tapGen) {
+                        resetTranslationState()
+                        _lyricsState.value = UiState.Success(applied)
+                        port.persistSelection(song.videoId, applied)
+                    }
                 } else {
                     _providerStatuses.update { it + (source to LyricsProviderStatus.NOT_FOUND) }
+                    if (singleProviderGeneration.get() == tapGen &&
+                        _lyricsState.value is UiState.Loading &&
+                        lyricsJob?.isActive != true
+                    ) {
+                        _lyricsState.value = UiState.Success(providerResults.values.firstOrNull())
+                    }
                 }
             } catch (ce: CancellationException) {
-                if (activeVideoId == song.videoId &&
+                if (lyricsGeneration.get() == expectedLyricsGen &&
+                    activeVideoId == song.videoId &&
                     _providerStatuses.value[source] == LyricsProviderStatus.FETCHING
                 ) {
                     _providerStatuses.update { it + (source to LyricsProviderStatus.NOT_FETCHED) }
@@ -279,8 +394,16 @@ class LyricsController(
         val clamped = offsetMs.coerceIn(-5_000L, 5_000L)
         val song = playerState.value.currentSong ?: return
         val current = (_lyricsState.value as? UiState.Success)?.data ?: return
+        val expectedGen = lyricsGeneration.get()
         _lyricsState.value = UiState.Success(current.copy(offsetMs = clamped))
-        scope.launch { port.saveOffset(song.videoId, clamped) }
+        offsetSaveJob?.cancel()
+        offsetSaveJob = scope.launch {
+            offsetSaveMutex.withLock {
+                if (lyricsGeneration.get() == expectedGen && activeVideoId == song.videoId) {
+                    port.saveOffset(song.videoId, clamped)
+                }
+            }
+        }
     }
 
     private fun scheduleTransientNoticeClear() {
@@ -300,5 +423,9 @@ class LyricsController(
         _subLines.value = null
         _translationLoading.value = false
         _translationNotice.value = null
+    }
+
+    companion object {
+        internal const val DEFAULT_DURATION_WAIT_TIMEOUT_MS = 1_500L
     }
 }

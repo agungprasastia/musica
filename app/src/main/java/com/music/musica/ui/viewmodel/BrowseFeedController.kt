@@ -211,21 +211,88 @@ class BrowseFeedController(
         }
     }
 
-    fun loadTopPicks(rebuild: Boolean = false) {
+    /**
+     * Cancels all active feed jobs, clears cached feed states, and awaits Top Picks disk cache
+     * clearing BEFORE starting a new-account reload/sync (#10).
+     */
+    suspend fun resetForAccountChange() {
+        homeJob?.cancel()
+        homeLoadMoreJob?.cancel()
+        topPicksJob?.cancel()
+        exploreJob?.cancel()
+        exploreHydrationJob?.cancel()
+        mixesJob?.cancel()
+        loadingMoreHome = false
+        homeContinuation = null
+        consecutiveEmptyHomePages = 0
+        exploreLoaded = false
+        mixesLoaded = false
+        topPicksSlotShown = null
+        topPicksIdentityShown = null
+        _homeState.value = UiState.Loading
+        _homeRefreshing.value = false
+        _homeLoadMoreError.value = null
+        _topPicks.value = null
+        _topPicksLoading.value = false
+        _exploreState.value = UiState.Loading
+        _exploreRefreshing.value = false
+        _mixesState.value = UiState.Loading
+        _mixesRefreshing.value = false
+        port.clearTopPicksCache()
+    }
+
+    /**
+     * Resets home/top-picks state before reloading after an account or language transition so
+     * [loadTopPicks] genuinely awaits the new Home shelves instead of poisoning the 1-hour disk
+     * cache with stale pre-auth or pre-language shelves.
+     */
+    fun reloadForContextChange(
+        clearTopPicksCache: Boolean,
+        includeExplore: Boolean = false,
+        languageTagOverride: String? = null,
+    ) {
+        homeJob?.cancel()
+        homeLoadMoreJob?.cancel()
+        topPicksJob?.cancel()
+        _homeState.value = UiState.Loading
+        _homeRefreshing.value = false
+        _topPicks.value = null
+        topPicksSlotShown = null
+        topPicksIdentityShown = null
+        loadHome(isRefresh = false)
+        loadTopPicks(
+            rebuild = true,
+            languageTagOverride = languageTagOverride,
+            clearCacheFirst = clearTopPicksCache,
+        )
+        if (includeExplore) {
+            loadExplore(isRefresh = false)
+        }
+        loadMixes(isRefresh = false)
+    }
+
+    fun loadTopPicks(
+        rebuild: Boolean = false,
+        languageTagOverride: String? = null,
+        clearCacheFirst: Boolean = false,
+    ) {
         topPicksJob?.cancel()
         val identity = port.authIdentityKey
-        val langTag = topPicksLanguageTag()
+        val langTag = languageTagOverride?.takeIf { it.isNotBlank() } ?: topPicksLanguageTag()
         val slot = TopPicksCacheStore.hourSlotOf()
         topPicksJob = scope.launch {
+            if (clearCacheFirst) {
+                port.clearTopPicksCache()
+            }
             val stored = port.loadTopPicksCache()
                 ?.takeIf { it.identity == identity && it.languageTag == langTag && it.picks.isNotEmpty() }
             stored?.let { port.seedArtistPortraits(it.artistPhotos) }
 
-            if (stored != null) {
+            if (stored != null && !rebuild) {
                 _topPicks.value = stored.picks
                 topPicksSlotShown = stored.hourSlot
                 topPicksIdentityShown = identity
-            } else if (!rebuild) {
+            } else if (stored == null) {
                 _topPicks.value = null
             }
 
@@ -279,11 +346,23 @@ class BrowseFeedController(
     }
 
     private suspend fun collectLocalTaste(): TopPicksEngine.LocalTaste {
-        val month = runCatching { port.observeReplay(ReplayPeriod.THIS_MONTH).first() }.getOrNull()
+        val month = try {
+            port.observeReplay(ReplayPeriod.THIS_MONTH).first()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
         val summary = if (month != null && (month.topArtists.isNotEmpty() || month.topSongs.isNotEmpty())) {
             month
         } else {
-            runCatching { port.observeReplay(ReplayPeriod.ALL_TIME).first() }.getOrNull()
+            try {
+                port.observeReplay(ReplayPeriod.ALL_TIME).first()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
         } ?: return TopPicksEngine.LocalTaste()
 
         return TopPicksEngine.LocalTaste(
@@ -364,7 +443,13 @@ class BrowseFeedController(
                     batch.forEach { cat ->
                         launch {
                             val thumb = gate.withPermit {
-                                runCatching { port.fetchCategoryCover(cat.browseId, cat.params) }.getOrNull()
+                                try {
+                                    port.fetchCategoryCover(cat.browseId, cat.params)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    null
+                                }
                             }
                             if (!thumb.isNullOrBlank()) resolved[cat.key] = thumb
                         }
