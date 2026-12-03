@@ -24,42 +24,69 @@ class DownloadRepositoryTest {
     private fun song(id: String) = Song(videoId = id, title = "Song $id", thumbnailUrl = "https://img/$id.jpg")
 
     @Test
-    fun lifecycleTransitionsQueuedDownloadingCompletedAndRemove() {
-        val coord = DownloadQueueCoordinator()
-        coord.enqueue("v1", collectionId = "MPREb_1", collectionTitle = "Midnight Album")
-        assertEquals(DownloadState.QUEUED, coord.records["v1"]?.state)
-        assertEquals("MPREb_1", coord.records["v1"]?.collectionId)
-        assertEquals("Midnight Album", coord.records["v1"]?.collectionTitle)
-        assertFalse(coord.canPlayOffline("v1"))
+    fun engine_lifecycleTransitionsQueuedDownloadingCompletedAndRemove() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = FakeDownloadStore()
+        val cache = FakeDownloadCache()
+        val dispatch = FakeDownloadDispatcher()
+        val engine = DownloadStateEngine(
+            ioScope = CoroutineScope(dispatcher),
+            dispatchScope = CoroutineScope(dispatcher),
+            store = store,
+            cache = cache,
+            dispatcher = dispatch,
+            onWarn = {},
+        )
 
-        coord.onProgress("v1", 55)
-        assertEquals(DownloadState.DOWNLOADING, coord.records["v1"]?.state)
-        assertEquals(55, coord.records["v1"]?.progressPercent)
-        assertEquals("MPREb_1", coord.records["v1"]?.collectionId)
+        engine.enqueue(song("v1"), collectionId = "MPREb_1", collectionTitle = "Midnight Album", forceRequeue = false)
+        advanceUntilIdle()
+        assertEquals(DownloadState.QUEUED, store.rows["v1"]?.downloadState)
+        assertEquals("MPREb_1", store.rows["v1"]?.collectionId)
+        assertEquals("Midnight Album", store.rows["v1"]?.collectionTitle)
+        assertFalse(cache.isDownloadCompleted("v1"))
 
-        coord.onCompleted("v1")
-        assertEquals(DownloadState.COMPLETED, coord.records["v1"]?.state)
-        assertEquals(100, coord.records["v1"]?.progressPercent)
-        assertTrue(coord.canPlayOffline("v1"))
+        engine.mirrorDownloadState(DownloadSnapshot("v1", Download.STATE_DOWNLOADING, 55f, 4_000_000L, 2_200_000L))
+        advanceUntilIdle()
+        assertEquals(DownloadState.DOWNLOADING, store.rows["v1"]?.downloadState)
+        assertEquals(55, store.rows["v1"]?.progressPercent)
+        assertEquals("MPREb_1", store.rows["v1"]?.collectionId)
 
-        coord.remove("v1")
-        assertFalse(coord.canPlayOffline("v1"))
-        assertFalse(coord.records.containsKey("v1"))
+        engine.mirrorDownloadState(DownloadSnapshot("v1", Download.STATE_COMPLETED, 100f, 4_000_000L, 4_000_000L))
+        advanceUntilIdle()
+        assertEquals(DownloadState.COMPLETED, store.rows["v1"]?.downloadState)
+        assertEquals(100, store.rows["v1"]?.progressPercent)
+        assertTrue(cache.isDownloadCompleted("v1"))
+
+        engine.remove("v1")
+        advanceUntilIdle()
+        assertFalse(cache.isDownloadCompleted("v1"))
+        assertFalse(store.rows.containsKey("v1"))
     }
 
     @Test
-    fun failedDownloadIsNotMarkedOfflinePlayableAndRetryPreservesCollectionMetadata() {
-        val coord = DownloadQueueCoordinator()
-        coord.enqueue("v2", collectionId = "VL_PL1", collectionTitle = "Road Trip")
-        coord.onFailed("v2")
-        assertEquals(DownloadState.FAILED, coord.records["v2"]?.state)
-        assertFalse(coord.canPlayOffline("v2"))
+    fun renditionMismatch_detectsClenItagAndMimeChangesOnResume() {
+        val opus251 = MusicaDownloadService.extractRendition(
+            url = "https://rr1---sn.googlevideo.com/videoplayback?itag=251&clen=4200000",
+            mimeType = "audio/webm",
+        )
+        val sameOpusNewToken = MusicaDownloadService.extractRendition(
+            url = "https://rr2---sn.googlevideo.com/videoplayback?itag=251&clen=4200000&sig=fresh",
+            mimeType = "audio/webm",
+        )
+        val aac140 = MusicaDownloadService.extractRendition(
+            url = "https://rr2---sn.googlevideo.com/videoplayback?itag=140&clen=3800000",
+            mimeType = "audio/mp4",
+        )
+        val differentClen = MusicaDownloadService.extractRendition(
+            url = "https://rr2---sn.googlevideo.com/videoplayback?itag=251&clen=4200555",
+            mimeType = "audio/webm",
+        )
 
-        coord.retry("v2")
-        assertEquals(DownloadState.QUEUED, coord.records["v2"]?.state)
-        assertEquals(0, coord.records["v2"]?.progressPercent)
-        assertEquals("VL_PL1", coord.records["v2"]?.collectionId)
-        assertEquals("Road Trip", coord.records["v2"]?.collectionTitle)
+        assertFalse(MusicaDownloadService.isRenditionMismatch(opus251, 4_200_000L, sameOpusNewToken))
+        assertTrue(MusicaDownloadService.isRenditionMismatch(opus251, 4_200_000L, aac140))
+        assertTrue(MusicaDownloadService.isRenditionMismatch(opus251, 4_200_000L, differentClen))
+        // Even across process restart (previous == null), cached ContentMetadata length catches mismatch
+        assertTrue(MusicaDownloadService.isRenditionMismatch(null, 4_200_000L, aac140))
     }
 
     @Test
@@ -400,7 +427,7 @@ class DownloadRepositoryTest {
     }
 
     @Test
-    fun engine_markCorruptEvictsDownloadCacheAndRecordsCorruptReason() = runTest {
+    fun engine_markCorruptEvictsDownloadCacheNotifiesMedia3AndPreservesFailedRowOnCallback() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val store = FakeDownloadStore().apply {
             rows["bad_1"] = DownloadEntity(videoId = "bad_1", status = DownloadState.COMPLETED.name, progressPercent = 100)
@@ -424,8 +451,97 @@ class DownloadRepositoryTest {
 
         assertFalse(cache.isDownloadCompleted("bad_1"))
         assertTrue(cache.removedDownloads.contains("bad_1"))
+        assertEquals("markCorrupt must dispatch Media3 sendRemoveDownload to avoid DB desync", listOf("bad_1"), dispatch.removed)
         assertEquals(DownloadState.FAILED, store.rows["bad_1"]?.downloadState)
         assertEquals(DownloadFailureReason.CORRUPT_FILE, store.rows["bad_1"]?.failureReason)
+
+        // When Media3 fires onDownloadRemoved for that removal, the FAILED/CORRUPT_FILE row must NOT be deleted
+        engine.onDownloadRemoved("bad_1")
+        advanceUntilIdle()
+        assertEquals(DownloadState.FAILED, store.rows["bad_1"]?.downloadState)
+        assertEquals(DownloadFailureReason.CORRUPT_FILE, store.rows["bad_1"]?.failureReason)
+    }
+
+    @Test
+    fun engine_reconcileReclaimsOrphanDownloadCacheKeys() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = FakeDownloadStore().apply {
+            rows["kept_completed"] = DownloadEntity(videoId = "kept_completed", status = DownloadState.COMPLETED.name, progressPercent = 100)
+            rows["kept_failed"] = DownloadEntity(videoId = "kept_failed", status = DownloadState.FAILED.name, progressPercent = 30)
+        }
+        val cache = FakeDownloadCache().apply {
+            cachedBytes += listOf("kept_completed", "kept_failed", "orphan_disk_key")
+        }
+        val dispatch = FakeDownloadDispatcher()
+        val engine = DownloadStateEngine(
+            ioScope = CoroutineScope(dispatcher),
+            dispatchScope = CoroutineScope(dispatcher),
+            store = store,
+            cache = cache,
+            dispatcher = dispatch,
+            onWarn = {},
+        )
+
+        engine.reconcile(emptyList())
+        advanceUntilIdle()
+
+        assertEquals(listOf("orphan_disk_key"), cache.reclaimedOrphans)
+        assertTrue(cache.hasCachedBytes("kept_completed"))
+        assertTrue(cache.hasCachedBytes("kept_failed"))
+        assertFalse(cache.hasCachedBytes("orphan_disk_key"))
+    }
+
+    @Test
+    fun audioCacheProvider_recoversCorruptCacheDirAndMigratesLegacyDirAtomically() {
+        val tmpRoot = java.nio.file.Files.createTempDirectory("musica_cache_test").toFile()
+        try {
+            val cacheDir = java.io.File(tmpRoot, "stream_cache").apply { mkdirs() }
+            val corruptFile = java.io.File(cacheDir, "cached_content_index.exi").apply { writeText("corrupt") }
+            var attempts = 0
+            var wipedCount = 0
+            val opened = AudioCacheProvider.openCacheDirSafely(
+                dir = cacheDir,
+                label = "test",
+                onWiped = { wipedCount++ },
+            ) { dir ->
+                attempts++
+                if (attempts == 1) throw java.io.IOException("Corrupt index")
+                assertFalse("Corrupt file must be wiped before retry", corruptFile.exists())
+                dir
+            }
+            assertEquals(cacheDir, opened)
+            assertEquals(2, attempts)
+            assertEquals(1, wipedCount)
+
+            // Lock conflict must NOT wipe directory
+            val lockMarker = java.io.File(cacheDir, "keep.bin").apply { writeText("valid") }
+            var lockThrew = false
+            try {
+                AudioCacheProvider.openCacheDirSafely(cacheDir, "lock-test") {
+                    throw IllegalStateException("Another SimpleCache instance uses the folder")
+                }
+            } catch (_: IllegalStateException) {
+                lockThrew = true
+            }
+            assertTrue(lockThrew)
+            assertTrue("Lock conflict must preserve existing cache files", lockMarker.isFile)
+
+            // Legacy migration moves files and cleans up abandoned .migrating staging dir
+            val legacy = java.io.File(tmpRoot, "legacy_dl").apply { mkdirs() }
+            java.io.File(legacy, "track1.exo").writeText("audio-bytes")
+            val target = java.io.File(tmpRoot, "nobackup/musica_downloads")
+            val abandonedStaging = java.io.File(target.parentFile!!, "${target.name}.migrating").apply {
+                mkdirs()
+                java.io.File(this, "stale.tmp").writeText("stale")
+            }
+            val resultDir = AudioCacheProvider.migrateLegacyDirIfNeeded(legacy, target)
+            assertEquals(target, resultDir)
+            assertFalse("Abandoned staging dir must be removed", abandonedStaging.exists())
+            assertTrue(java.io.File(target, "track1.exo").isFile)
+            assertEquals("audio-bytes", java.io.File(target, "track1.exo").readText())
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
     }
 
     @Test
@@ -444,6 +560,90 @@ class DownloadRepositoryTest {
                 com.music.musica.data.stream.StreamException(com.music.musica.data.stream.StreamError.GeoBlocked("region")),
             ),
         )
+    }
+
+    @Test
+    fun hasMissingCachedPrefix_rejectsNonZeroResumeOffsetAgainstEmptyOrTruncatedCache() {
+        assertFalse(MusicaDownloadService.hasMissingCachedPrefix(dataSpecPosition = 0L, cachedPrefixBytes = 0L))
+        assertFalse(MusicaDownloadService.hasMissingCachedPrefix(dataSpecPosition = 65_536L, cachedPrefixBytes = 65_536L))
+        assertTrue(
+            "Retry at stale position P > 0 after partial cache eviction must be rejected",
+            MusicaDownloadService.hasMissingCachedPrefix(dataSpecPosition = 65_536L, cachedPrefixBytes = 0L),
+        )
+        assertTrue(
+            "Partial cached prefix shorter than resume offset must be rejected",
+            MusicaDownloadService.hasMissingCachedPrefix(dataSpecPosition = 65_536L, cachedPrefixBytes = 32_768L),
+        )
+    }
+
+    @Test
+    fun engine_reconcileDoesNotInterruptFreshlyEnqueuedDownloadBeforeMedia3RegistersIt() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = FakeDownloadStore()
+        val cache = FakeDownloadCache().apply {
+            cachedBytes += "fresh_dl"
+        }
+        val dispatch = FakeDownloadDispatcher()
+        val engine = DownloadStateEngine(
+            ioScope = CoroutineScope(dispatcher),
+            dispatchScope = CoroutineScope(dispatcher),
+            store = store,
+            cache = cache,
+            dispatcher = dispatch,
+            onWarn = {},
+        )
+
+        // User taps Download right after cold start before DownloadManager.onInitialized fires
+        engine.enqueue(song("fresh_dl"), collectionId = null, collectionTitle = null, forceRequeue = false)
+        advanceUntilIdle()
+        assertEquals(DownloadState.QUEUED, store.rows["fresh_dl"]?.downloadState)
+
+        // Media3 onInitialized fires with empty currentDownloads before sendAddDownload reaches it
+        engine.reconcile(emptyList())
+        advanceUntilIdle()
+
+        assertEquals(
+            "Reconcile must not mark freshly enqueued download as FAILED / INTERRUPTED",
+            DownloadState.QUEUED,
+            store.rows["fresh_dl"]?.downloadState,
+        )
+        assertTrue("Reconcile must not delete freshly enqueued cache key", "fresh_dl" !in cache.removedDownloads)
+        assertTrue("Reconcile must not reclaim freshly enqueued key as orphan", "fresh_dl" !in cache.reclaimedOrphans)
+    }
+
+    @Test
+    fun engine_stateRemovingClearsActiveEpochSoOnDownloadRemovedDeletesRoomRow() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val store = FakeDownloadStore()
+        val cache = FakeDownloadCache()
+        val dispatch = FakeDownloadDispatcher()
+        val engine = DownloadStateEngine(
+            ioScope = CoroutineScope(dispatcher),
+            dispatchScope = CoroutineScope(dispatcher),
+            store = store,
+            cache = cache,
+            dispatcher = dispatch,
+            onWarn = {},
+        )
+
+        engine.enqueue(song("rm_1"), collectionId = null, collectionTitle = null, forceRequeue = false)
+        advanceUntilIdle()
+        assertEquals(DownloadState.QUEUED, store.rows["rm_1"]?.downloadState)
+
+        // Media3 transitions through STATE_REMOVING then fires onDownloadRemoved
+        engine.mirrorDownloadState(
+            DownloadSnapshot(
+                videoId = "rm_1",
+                media3State = Download.STATE_REMOVING,
+                percentDownloaded = 0f,
+                contentLength = 0L,
+                bytesDownloaded = 0L,
+            ),
+        )
+        engine.onDownloadRemoved("rm_1")
+        advanceUntilIdle()
+
+        assertNull("onDownloadRemoved after STATE_REMOVING must delete Room row", store.rows["rm_1"])
     }
 }
 
@@ -477,6 +677,8 @@ private class FakeDownloadStore : DownloadStorePort {
         rows.values
             .filter { it.downloadState == DownloadState.FAILED }
             .mapNotNull { entity -> songs[entity.videoId]?.let { it to entity } }
+
+    override suspend fun getAllTrackedIds(): List<String> = rows.keys.toList()
 }
 
 private class FakeDownloadCache : DownloadCachePort {
@@ -484,6 +686,7 @@ private class FakeDownloadCache : DownloadCachePort {
     val cachedBytes = linkedSetOf<String>()
     val removedDownloads = mutableListOf<String>()
     val invalidatedStreams = mutableListOf<String>()
+    val reclaimedOrphans = mutableListOf<String>()
     var freeStorageBytes: Long = Long.MAX_VALUE
 
     override fun hasCachedBytes(videoId: String): Boolean = videoId in cachedBytes
@@ -515,6 +718,15 @@ private class FakeDownloadCache : DownloadCachePort {
     }
 
     override fun availableStorageBytes(): Long = freeStorageBytes
+
+    override fun reclaimOrphanKeys(retainedIds: Set<String>): Int {
+        val orphans = cachedBytes.filter { it !in retainedIds }
+        orphans.forEach {
+            cachedBytes -= it
+            reclaimedOrphans += it
+        }
+        return orphans.size
+    }
 }
 
 private class FakeDownloadDispatcher : DownloadDispatcherPort {

@@ -16,6 +16,7 @@ import com.music.musica.core.model.Song
 import com.music.musica.data.repository.LibraryRepository
 import com.music.musica.data.stream.StreamResolver
 import com.music.musica.playback.MusicaPlaybackService
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -23,6 +24,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -60,6 +65,7 @@ class DownloadRepository(
     @Volatile
     private var managerAttached = false
     private var progressTickerJob: Job? = null
+    private val _verifiedDownloadedIds = MutableStateFlow<Set<String>>(emptySet())
 
     private val engine = DownloadStateEngine(
         ioScope = scope,
@@ -76,16 +82,18 @@ class DownloadRepository(
                     val song = row.song?.toSong() ?: return@mapNotNull null
                     song to row.download
                 }
+            override suspend fun getAllTrackedIds(): List<String> = db.downloadDao().getAllIds()
         },
         cache = object : DownloadCachePort {
             override fun hasCachedBytes(videoId: String): Boolean = cacheProvider.hasCachedDownloadBytes(videoId)
-            override fun isDownloadCompleted(videoId: String): Boolean = cacheProvider.isDownloadCompleted(videoId)
+            override fun isDownloadCompleted(videoId: String): Boolean = cacheProvider.isDownloadCompletedVerified(videoId)
             override fun markCompleted(videoId: String) = cacheProvider.markCompleted(videoId)
             override fun unmarkCompleted(videoId: String) = cacheProvider.unmarkCompleted(videoId)
             override fun removeDownload(videoId: String) = cacheProvider.removeDownload(videoId)
             override fun syncCompletedIds(ids: Collection<String>) = cacheProvider.syncCompletedIds(ids)
             override fun invalidateStream(videoId: String) = streamResolver.invalidate(videoId)
             override fun availableStorageBytes(): Long = cacheProvider.availableDownloadStorageBytes()
+            override fun reclaimOrphanKeys(retainedIds: Set<String>): Int = cacheProvider.reclaimOrphanDownloadKeys(retainedIds)
         },
         dispatcher = object : DownloadDispatcherPort {
             override fun sendAddDownload(videoId: String) {
@@ -96,17 +104,29 @@ class DownloadRepository(
                     .setCustomCacheKey(videoId)
                     .build()
                 val manager = attachDownloadManagerIfNeeded()
+                // Start as foreground service so Android 12+ background start restrictions do not
+                // reject user-initiated downloads/retries; fall back gracefully if backgrounded.
                 runCatching {
                     DownloadService.sendAddDownload(
                         appContext,
                         MusicaDownloadService::class.java,
                         request,
-                        /* foreground = */ false,
+                        /* foreground = */ true,
                     )
                 }.onFailure { err ->
-                    Log.w(TAG, "Service add fallback for $videoId: ${err.message}")
-                    manager?.addDownload(request)
-                    manager?.resumeDownloads()
+                    Log.w(TAG, "Foreground service add fallback for $videoId: ${err.message}")
+                    runCatching {
+                        DownloadService.sendAddDownload(
+                            appContext,
+                            MusicaDownloadService::class.java,
+                            request,
+                            /* foreground = */ false,
+                        )
+                    }.onFailure { fallbackErr ->
+                        Log.w(TAG, "Background service add fallback for $videoId: ${fallbackErr.message}")
+                        manager?.addDownload(request)
+                        manager?.resumeDownloads()
+                    }
                 }
             }
 
@@ -130,7 +150,6 @@ class DownloadRepository(
     val downloads: Flow<List<DownloadedTrackItem>> = db.downloadDao().observeDownloads().map { rows ->
         rows.mapNotNull { row ->
             val song = row.song?.toSong() ?: return@mapNotNull null
-            engine.recordCollectionMeta(row.download.videoId, row.download.collectionId, row.download.collectionTitle)
             DownloadedTrackItem(
                 song = song,
                 state = row.download.downloadState,
@@ -141,13 +160,10 @@ class DownloadRepository(
                 failureReason = row.download.failureReason,
             )
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
-    val downloadedIds: Flow<Set<String>> = db.downloadDao().observeCompletedIds().map { ids ->
-        val verified = ids.filter { cacheProvider.hasCachedDownloadBytes(it) }
-        cacheProvider.syncCompletedIds(verified)
-        verified.toSet()
-    }
+    /** Pure hot flow backed by a single IO-thread verifier (no per-collector disk stat() or side effects). */
+    val downloadedIds: Flow<Set<String>> = _verifiedDownloadedIds.asStateFlow()
 
     private val downloadListener = object : DownloadManager.Listener {
         override fun onInitialized(downloadManager: DownloadManager) {
@@ -174,22 +190,47 @@ class DownloadRepository(
         }
     }
 
+    private val indexReady = CompletableDeferred<Unit>()
+
+    /** Suspends until startup verification has populated [AudioCacheProvider]'s completed IDs. */
+    suspend fun awaitDownloadIndexReady() {
+        indexReady.await()
+    }
+
     init {
         scope.launch {
-            runCatching {
-                // Warm SimpleCache disk index off Main thread before DownloadManager attaches
-                cacheProvider.downloadCache
-                cacheProvider.syncCompletedIds(db.downloadDao().getCompletedIds())
-            }.onFailure { err ->
-                Log.w(TAG, "Failed to warm download cache index: ${err.message}")
+            try {
+                runCatching {
+                    // Warm SimpleCache disk index off Main thread before DownloadManager attaches
+                    cacheProvider.downloadCache
+                    val verified = db.downloadDao().getCompletedIds()
+                        .filter { cacheProvider.hasCachedDownloadBytes(it) }
+                        .toSet()
+                    cacheProvider.syncCompletedIds(verified)
+                    _verifiedDownloadedIds.value = verified
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed to warm download cache index: ${err.message}")
+                }
+            } finally {
+                indexReady.complete(Unit)
             }
             mainScope.launch {
                 attachDownloadManagerIfNeeded()
             }
+            // Single shared observer keeps AudioCacheProvider and downloadedIds synchronized without
+            // running disk stat() side effects inside every downstream Flow collector.
+            db.downloadDao().observeCompletedIds()
+                .distinctUntilChanged()
+                .collect { ids ->
+                    val verified = ids.filter { cacheProvider.hasCachedDownloadBytes(it) }.toSet()
+                    cacheProvider.syncCompletedIds(verified)
+                    _verifiedDownloadedIds.value = verified
+                }
         }
     }
 
     fun applyWifiOnlyRequirement(wifiOnly: Boolean) {
+        MusicaDownloadService.applyWifiOnlyRequirement(appContext, wifiOnly)
         scope.launch {
             runCatching { cacheProvider.downloadCache }
             mainScope.launch {
