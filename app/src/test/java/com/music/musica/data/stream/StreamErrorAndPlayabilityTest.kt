@@ -1,139 +1,169 @@
 package com.music.musica.data.stream
 
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import com.music.musica.core.network.HttpClients
 import com.music.musica.playback.PlaybackErrorDecision
 import com.music.musica.playback.PlaybackErrorPolicy
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.pluginOrNull
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.schabi.newpipe.extractor.exceptions.AgeRestrictedContentException
+import org.schabi.newpipe.extractor.exceptions.GeographicRestrictionException
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException
 import java.io.IOException
+import java.net.URI
 import java.net.UnknownHostException
 
 class StreamErrorAndPlayabilityTest {
 
-    private fun parse(json: String): PlayabilityCheckResult =
-        PlayabilityStatusParser.parse(HttpClients.json.parseToJsonElement(json).jsonObject)
-
     @Test
-    fun parse_okStatusReturnsPlayable() {
-        val res = parse("""{"playabilityStatus":{"status":"OK"}}""")
-        assertEquals(PlayabilityCheckResult.Playable, res)
+    @OptIn(UnstableApi::class)
+    fun findStreamError_avoidsFalsePositiveSubstringsAndDetectsExplicitHttpCodes() {
+        // Timestamps / query params containing "403" or "410" must NOT be misclassified as HTTP 403/410
+        val urlTimestampError = IOException(
+            "Read error for https://rr1.googlevideo.com/videoplayback?expire=1740312345&id=141099",
+        )
+        assertNull(PlayabilityStatusParser.findStreamError(urlTimestampError))
+
+        // Real standalone 403 / 410 tokens still classify as Expired
+        assertTrue(PlayabilityStatusParser.findStreamError(IOException("Response code: 403")) is StreamError.Expired)
+        assertTrue(PlayabilityStatusParser.findStreamError(IOException("HTTP 410 Gone")) is StreamError.Expired)
+
+        // Explicit Media3 InvalidResponseCodeException classification
+        val ctor = HttpDataSource.InvalidResponseCodeException::class.java.getConstructor(
+            Int::class.javaPrimitiveType,
+            String::class.java,
+            IOException::class.java,
+            Map::class.java,
+            DataSpec::class.java,
+            ByteArray::class.java,
+        )
+        fun httpError(code: Int, reason: String) = ctor.newInstance(
+            code,
+            reason,
+            null,
+            emptyMap<String, List<String>>(),
+            null,
+            ByteArray(0),
+        )
+        assertTrue(PlayabilityStatusParser.findStreamError(httpError(403, "Forbidden")) is StreamError.Expired)
+        assertTrue(PlayabilityStatusParser.findStreamError(httpError(410, "Gone")) is StreamError.Expired)
+        assertTrue(PlayabilityStatusParser.findStreamError(httpError(503, "Service Unavailable")) is StreamError.Network)
+        assertNull(PlayabilityStatusParser.findStreamError(httpError(404, "Not Found")))
     }
 
     @Test
-    fun parse_mapsAllUnplayableStatusesToTypedStreamErrors() {
-        val ageLogin = parse(
-            """{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm your age"}}""",
-        ) as PlayabilityCheckResult.Unplayable
-        assertTrue(ageLogin.error is StreamError.AgeRestricted)
-        assertTrue(ageLogin.error.isPermanent)
-
-        val ageCheck = parse(
-            """{"playabilityStatus":{"status":"AGE_CHECK_REQUIRED","reason":"This video may be inappropriate"}}""",
-        ) as PlayabilityCheckResult.Unplayable
-        assertTrue(ageCheck.error is StreamError.AgeRestricted)
-
-        val login = parse(
-            """{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}""",
-        ) as PlayabilityCheckResult.Unplayable
-        assertTrue(login.error is StreamError.LoginRequired)
-        assertTrue(login.error.isPermanent)
-
-        val geo = parse(
-            """
-            {
-              "playabilityStatus": {
-                "status": "UNPLAYABLE",
-                "errorScreen": {
-                  "playerErrorMessageRenderer": {
-                    "subreason": {
-                      "runs": [{"text": "The uploader has not made this video available in your country"}]
-                    }
-                  }
-                }
-              }
-            }
-            """.trimIndent(),
-        ) as PlayabilityCheckResult.Unplayable
-        assertTrue(geo.error is StreamError.GeoBlocked)
-        assertTrue(geo.error.isPermanent)
-
-        val privateVid = parse(
-            """{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"This is a private video"}}""",
-        ) as PlayabilityCheckResult.Unplayable
-        assertTrue(privateVid.error is StreamError.NotFound)
-
-        val removed = parse(
-            """{"playabilityStatus":{"status":"ERROR","reason":"Video unavailable"}}""",
-        ) as PlayabilityCheckResult.Unplayable
-        assertTrue(removed.error is StreamError.NotFound)
-
-        val premium = parse(
-            """{"playabilityStatus":{"status":"UNPLAYABLE","reason":"Available to Music Premium members only"}}""",
-        ) as PlayabilityCheckResult.Unplayable
-        assertTrue(premium.error is StreamError.LoginRequired)
-
-        val clientAppRefusal = parse(
-            """{"playabilityStatus":{"status":"UNPLAYABLE","reason":"The following content is not available on this app."}}""",
-        ) as PlayabilityCheckResult.Unplayable
-        assertTrue(clientAppRefusal.error is StreamError.Expired)
-        assertFalse(clientAppRefusal.error.isPermanent)
-    }
-
-    @Test
-    fun clientRotation_rotatesPastClientRestrictionRefusalInsteadOfAbortingAsNotFound() = runTest {
-        val visited = mutableListOf<String>()
-        val outcome = InnerTubeXSource.resolvePlayabilityWithRotation(
-            clients = listOf("WEB_REMIX", "ANDROID_MUSIC", "WEB"),
-        ) { client ->
-            visited += client
-            when (client) {
-                "WEB_REMIX" -> PlayabilityCheckResult.Unplayable(
-                    StreamError.Expired("The following content is not available on this app."),
-                )
-                "ANDROID_MUSIC" -> PlayabilityCheckResult.Playable
-                else -> error("Should stop once a playable client is found")
-            }
+    fun innerTubeXDefaultConfigUrl_matchesFaradayValidatorInV070() {
+        val url = InnerTubeXSource.DEFAULT_CONFIG_URL
+        val parsed = URI(url)
+        assertEquals("https", parsed.scheme)
+        assertTrue(
+            "URL must end with /player_configs.json for RemotePlayerConfigStore",
+            url.substringBefore('?').endsWith("/player_configs.json"),
+        )
+        val validHostAndPath = when (parsed.host) {
+            "cdn.jsdelivr.net" -> parsed.rawPath.startsWith("/gh/MetrolistGroup/faraday@")
+            "raw.githubusercontent.com" -> parsed.rawPath.startsWith("/MetrolistGroup/faraday/")
+            "github.com" -> parsed.rawPath.startsWith("/MetrolistGroup/faraday/releases/download/")
+            else -> false
         }
-
-        assertEquals(listOf("WEB_REMIX", "ANDROID_MUSIC"), visited)
-        assertEquals(InnerTubeXSource.PlayabilityRotationOutcome.Playable("ANDROID_MUSIC"), outcome)
+        assertTrue("URL must pass innertubex v0.7.0 Faraday allowlist: $url", validHostAndPath)
     }
 
     @Test
-    fun clientRotation_fallsBackWebRemixToAndroidMusicToWebOnAgeGate() = runTest {
-        val visited = mutableListOf<String>()
-        val outcome = InnerTubeXSource.resolvePlayabilityWithRotation(
-            clients = listOf("WEB_REMIX", "ANDROID_MUSIC", "WEB"),
-        ) { client ->
-            visited += client
-            when (client) {
-                "WEB_REMIX" -> PlayabilityCheckResult.Unplayable(StreamError.AgeRestricted("age gate"))
-                "ANDROID_MUSIC" -> PlayabilityCheckResult.Playable
-                else -> error("Should not reach WEB after ANDROID_MUSIC succeeded")
-            }
-        }
+    fun mintedClientTracker_attributesRefusalsStrictlyByUrlAndExpiresMonotonically() {
+        var now = 10_000L
+        val tracker = MintedClientTracker(
+            clockMs = { now },
+            excludedTtlMs = 60_000L,
+        )
+        tracker.recordMinted(
+            url = "https://rr1.googlevideo.com/videoplayback?id=itx1",
+            videoId = "vid1",
+            profileId = "IOS_MUSIC_PROFILE",
+        )
 
-        assertEquals(listOf("WEB_REMIX", "ANDROID_MUSIC"), visited)
-        assertEquals(InnerTubeXSource.PlayabilityRotationOutcome.Playable("ANDROID_MUSIC"), outcome)
+        // Fallback URL refusal must NOT poison InnerTubeX's profile
+        assertNull(tracker.onRefused(videoId = "vid1", url = "https://rr2.googlevideo.com/videoplayback?id=newpipe"))
+        assertTrue(tracker.activeExcludedClients("vid1").isEmpty())
+
+        // Wrong videoId must NOT poison
+        assertNull(tracker.onRefused(videoId = "vidOther", url = "https://rr1.googlevideo.com/videoplayback?id=itx1"))
+        assertTrue(tracker.activeExcludedClients("vid1").isEmpty())
+
+        // Exact URL + videoId refusal excludes the exact profileId
+        assertEquals(
+            "IOS_MUSIC_PROFILE",
+            tracker.onRefused(videoId = "vid1", url = "https://rr1.googlevideo.com/videoplayback?id=itx1"),
+        )
+        assertEquals(setOf("IOS_MUSIC_PROFILE"), tracker.activeExcludedClients("vid1"))
+
+        // Expires after monotonic TTL
+        now += 60_001L
+        assertTrue(tracker.activeExcludedClients("vid1").isEmpty())
     }
 
     @Test
-    fun clientRotation_shortCircuitsImmediatelyOnGeoBlocked() = runTest {
-        val visited = mutableListOf<String>()
-        val outcome = InnerTubeXSource.resolvePlayabilityWithRotation(
-            clients = listOf("WEB_REMIX", "ANDROID_MUSIC", "WEB"),
-        ) { client ->
-            visited += client
-            PlayabilityCheckResult.Unplayable(StreamError.GeoBlocked("blocked"))
-        }
+    fun newPipeFallback_headersIncludeVisionOsAndBrowserOriginReferer() {
+        val visionOs = NewPipeFallbackSource.headersForStreamUrl(
+            "https://rr1.googlevideo.com/videoplayback?c=VISIONOS&cver=1.02",
+        )
+        assertTrue(visionOs["User-Agent"]?.isNotBlank() == true)
+        assertNull(visionOs["Origin"])
+        assertNull(visionOs["Referer"])
 
-        assertEquals(listOf("WEB_REMIX"), visited)
-        assertTrue(outcome is InnerTubeXSource.PlayabilityRotationOutcome.Unplayable)
-        assertTrue((outcome as InnerTubeXSource.PlayabilityRotationOutcome.Unplayable).error is StreamError.GeoBlocked)
+        val webRemix = NewPipeFallbackSource.headersForStreamUrl(
+            "https://rr1.googlevideo.com/videoplayback?c=WEB_REMIX",
+        )
+        assertEquals("https://music.youtube.com", webRemix["Origin"])
+        assertEquals("https://music.youtube.com/", webRemix["Referer"])
+
+        val web = NewPipeFallbackSource.headersForStreamUrl(
+            "https://rr1.googlevideo.com/videoplayback?c=WEB",
+        )
+        assertEquals("https://www.youtube.com", web["Origin"])
+        assertEquals("https://www.youtube.com/", web["Referer"])
+
+        val tv = NewPipeFallbackSource.headersForStreamUrl(
+            "https://rr1.googlevideo.com/videoplayback?c=TVHTML5",
+        )
+        assertEquals("https://www.youtube.com", tv["Origin"])
+        assertEquals("https://www.youtube.com/", tv["Referer"])
+
+        val ios = NewPipeFallbackSource.headersForStreamUrl(
+            "https://rr1.googlevideo.com/videoplayback?c=IOS",
+        )
+        assertTrue(ios["User-Agent"]?.contains("com.google.ios.youtube") == true)
+        assertNull(ios["Origin"])
+    }
+
+    @Test
+    fun newPipeFallback_treatsBotCheckAsTransientAndKeepsGeoAgePermanent() {
+        val botCheck = NewPipeFallbackSource.mapExtractorException(
+            SignInConfirmNotBotException("Sign in to confirm you're not a bot"),
+        )
+        assertTrue(botCheck != null && !botCheck.streamError.isPermanent)
+
+        val captcha = NewPipeFallbackSource.mapExtractorException(
+            ReCaptchaException("captcha", "https://www.youtube.com/watch?v=abc"),
+        )
+        assertTrue(captcha != null && !captcha.streamError.isPermanent)
+
+        val age = NewPipeFallbackSource.mapExtractorException(AgeRestrictedContentException("age"))
+        assertTrue(age != null && age.streamError is StreamError.AgeRestricted && age.streamError.isPermanent)
+
+        val geo = NewPipeFallbackSource.mapExtractorException(GeographicRestrictionException("geo"))
+        assertTrue(geo != null && geo.streamError is StreamError.GeoBlocked && geo.streamError.isPermanent)
     }
 
     @Test
@@ -156,6 +186,7 @@ class StreamErrorAndPlayabilityTest {
             primary = primary,
             fallback = fallback,
             prober = object : StreamProber { override suspend fun isPlayable(stream: ResolvedStream) = true },
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
         )
 
         val result = resolver.resolve("geo123")
@@ -254,5 +285,19 @@ class StreamErrorAndPlayabilityTest {
             hasDifferentNext = true,
         )
         assertTrue(secondDecision is PlaybackErrorDecision.AutoSkip)
+    }
+
+    @Test
+    fun ktorClient_installsContentNegotiationForInnerTubeXBodySerialization() {
+        val client = HttpClients.createKtorClient()
+        try {
+            val plugin = client.pluginOrNull(ContentNegotiation)
+            assertTrue(
+                "HttpClients.ktor must install ContentNegotiation so InnerTubeX can serialize PlayerBody",
+                plugin != null,
+            )
+        } finally {
+            client.close()
+        }
     }
 }

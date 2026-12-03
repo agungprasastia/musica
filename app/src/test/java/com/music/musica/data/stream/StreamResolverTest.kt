@@ -2,15 +2,22 @@ package com.music.musica.data.stream
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class StreamResolverTest {
 
     private class FakeSource(
@@ -40,6 +47,7 @@ class StreamResolverTest {
             qualityKbpsProvider = { 128 },
             clockMs = { now },
             cacheTtlMs = 60_000L,
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
         )
 
         val first = resolver.resolve("vidA").getOrThrow()
@@ -74,6 +82,7 @@ class StreamResolverTest {
             fallback = fallback,
             prober = prober,
             qualityKbpsProvider = { 256 },
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
         )
 
         val result = resolver.resolve("vidB").getOrThrow()
@@ -93,6 +102,7 @@ class StreamResolverTest {
             primary = primary,
             prober = object : StreamProber { override suspend fun isPlayable(stream: ResolvedStream) = true },
             qualityKbpsProvider = { ceiling },
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
         )
 
         val mobile = resolver.resolve("vidQ").getOrThrow()
@@ -112,6 +122,7 @@ class StreamResolverTest {
             primary = primary,
             fallback = fallback,
             prober = object : StreamProber { override suspend fun isPlayable(stream: ResolvedStream) = true },
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
         )
 
         assertTrue(resolver.resolve("missing").isFailure)
@@ -137,6 +148,7 @@ class StreamResolverTest {
             fallback = fallback,
             prober = prober,
             probeOnFirstResolve = false,
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
         )
 
         // First play skips HTTP probe for fastest startup
@@ -161,6 +173,7 @@ class StreamResolverTest {
             fallback = null,
             prober = object : StreamProber { override suspend fun isPlayable(stream: ResolvedStream) = true },
             resolveTimeoutMs = 200L,
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
         )
 
         val result = resolver.resolve("vidSlow")
@@ -171,30 +184,81 @@ class StreamResolverTest {
     }
 
     @Test
-    fun resolve_propagatesCancellationAndAllowsSubsequentResolve() = runTest {
+    fun resolve_cancellingCallerDoesNotPoisonSingleFlightAndSubsequentCallerJoinsCleanly() = runTest {
         val gate = CompletableDeferred<Unit>()
         var attempts = 0
-        val source = FakeSource("CancellableITX") { id, _ ->
+        val source = FakeSource("SingleFlightITX") { id, _ ->
             attempts++
             if (attempts == 1) gate.await()
-            ResolvedStream(videoId = id, url = "https://alive/$attempts", sourceClient = "CancellableITX")
+            ResolvedStream(videoId = id, url = "https://alive/$attempts", sourceClient = "SingleFlightITX")
         }
         val resolver = StreamResolver(
             primary = source,
             prober = object : StreamProber { override suspend fun isPlayable(stream: ResolvedStream) = true },
             resolveTimeoutMs = 5_000L,
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
         )
 
-        val job = async { resolver.resolve("vidCancel") }
+        // Caller 1 starts resolve and is cancelled (e.g., prefetch cancelled right before play)
+        val caller1 = async { resolver.resolve("vidCancel") }
         testScheduler.runCurrent()
-        job.cancel(CancellationException("user skipped"))
-        val caught = runCatching { job.await() }.exceptionOrNull()
+        caller1.cancel(CancellationException("prefetch cancelled"))
+        val caught = runCatching { caller1.await() }.exceptionOrNull()
         assertTrue(caught is CancellationException)
 
-        // Subsequent call must not hang on the cancelled in-flight Deferred
-        val fresh = resolver.resolve("vidCancel").getOrThrow()
-        assertEquals("https://alive/2", fresh.url)
+        // Caller 2 joins the STILL-ALIVE single-flight walk without hitting TOCTOU JobCancellationException
+        val caller2 = async { resolver.resolve("vidCancel") }
+        testScheduler.runCurrent()
+        gate.complete(Unit)
+
+        val stream = caller2.await().getOrThrow()
+        assertEquals("https://alive/1", stream.url)
+        assertEquals(1, attempts)
         assertNotNull(resolver.peekCached("vidCancel"))
+    }
+
+    @Test
+    fun clearCache_invalidatesInFlightAndPreventsStalePreClearResultFromRepopulatingCache() = runTest {
+        val staleGate = CompletableDeferred<Unit>()
+        val freshGate = CompletableDeferred<Unit>()
+        var attempt = 0
+        val source = FakeSource("ITX") { id, _ ->
+            val current = ++attempt
+            if (current == 1) {
+                staleGate.await()
+                ResolvedStream(videoId = id, url = "https://stale/old-session", sourceClient = "ITX")
+            } else {
+                freshGate.await()
+                ResolvedStream(videoId = id, url = "https://fresh/new-session", sourceClient = "ITX")
+            }
+        }
+        val resolver = StreamResolver(
+            primary = source,
+            prober = object : StreamProber { override suspend fun isPlayable(stream: ResolvedStream) = true },
+            resolveTimeoutMs = 5_000L,
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        val preClearCaller = async { resolver.resolve("vidSession") }
+        testScheduler.runCurrent()
+
+        // Session/quality change clears cache AND in-flight map while attempt 1 is still running
+        resolver.clearCache()
+
+        // New caller starts fresh attempt 2 instead of joining stale attempt 1
+        val postClearCaller = async { resolver.resolve("vidSession") }
+        testScheduler.runCurrent()
+
+        freshGate.complete(Unit)
+        val fresh = postClearCaller.await().getOrThrow()
+        assertEquals("https://fresh/new-session", fresh.url)
+        assertEquals("https://fresh/new-session", resolver.peekCached("vidSession")?.url)
+
+        // Now stale pre-clear attempt 1 completes late — it MUST NOT overwrite the cache!
+        staleGate.complete(Unit)
+        preClearCaller.await()
+        assertEquals("https://fresh/new-session", resolver.peekCached("vidSession")?.url)
+        assertEquals(2, attempt)
     }
 
     @Test
@@ -214,7 +278,6 @@ class StreamResolverTest {
         val prober = object : StreamProber {
             override suspend fun isPlayable(stream: ResolvedStream): Boolean {
                 probeCalls++
-                // v1 becomes dead after 10 minutes
                 return !stream.url.endsWith("-v1")
             }
         }
@@ -225,19 +288,18 @@ class StreamResolverTest {
             cacheTtlMs = 45 * 60 * 1000L,
             probeOnFirstResolve = false,
             staleProbeThresholdMs = 10 * 60 * 1000L,
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
         )
 
         val first = resolver.resolve("vidStale").getOrThrow()
         assertEquals("https://cdn/vidStale-v1", first.url)
         assertEquals(0, probeCalls)
 
-        // 5 minutes later: still fresh, zero probe
         now += 5 * 60 * 1000L
         val warm = resolver.resolve("vidStale").getOrThrow()
         assertEquals("https://cdn/vidStale-v1", warm.url)
         assertEquals(0, probeCalls)
 
-        // 11 minutes after initial resolve: stale (>10m), triggers probe -> rejects v1 -> resolves v2
         now += 6 * 60 * 1000L
         val refreshed = resolver.resolve("vidStale").getOrThrow()
         assertEquals("https://cdn/vidStale-v2", refreshed.url)
@@ -246,7 +308,7 @@ class StreamResolverTest {
     }
 
     @Test
-    fun resolve_notifiesRefusedStreamOnInvalidateAndProbeRejection() = runTest {
+    fun invalidate_doesNotBanClientOnTransientErrorsWhileRefusalAndHardProbeDo() = runTest {
         val refused = mutableListOf<String>()
         var attempt = 0
         val primary = object : StreamSource {
@@ -267,22 +329,235 @@ class StreamResolverTest {
         val fallback = FakeSource("NewPipe") { id, _ ->
             ResolvedStream(videoId = id, url = "https://fallback/$id", sourceClient = "NewPipeFallback")
         }
+        val prober = object : StreamProber {
+            override suspend fun isPlayable(stream: ResolvedStream) = stream.sourceClient == "NewPipeFallback"
+            override suspend fun probe(stream: ResolvedStream): ProbeVerdict = when (stream.sourceClient) {
+                "InnerTubeX:CLIENT_2" -> ProbeVerdict.TRANSIENT
+                "InnerTubeX:CLIENT_3" -> ProbeVerdict.HARD_REFUSED
+                else -> ProbeVerdict.PASS
+            }
+        }
         val resolver = StreamResolver(
             primary = primary,
             fallback = fallback,
-            prober = object : StreamProber {
-                override suspend fun isPlayable(stream: ResolvedStream) = stream.sourceClient == "NewPipeFallback"
-            },
+            prober = prober,
             probeOnFirstResolve = false,
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
         )
 
         val first = resolver.resolve("vidRefuse").getOrThrow()
         assertEquals("InnerTubeX:CLIENT_1", first.sourceClient)
 
-        // Simulating ExoPlayer failure -> invalidate + forceRefresh should notify refused client 1 and probe-rejected client 2
+        // Default invalidate() on transient network error must NOT ban CLIENT_1
         resolver.invalidate("vidRefuse")
-        val retried = resolver.resolve("vidRefuse", forceRefresh = true).getOrThrow()
-        assertEquals("NewPipeFallback", retried.sourceClient)
-        assertEquals(listOf("InnerTubeX:CLIENT_1", "InnerTubeX:CLIENT_2"), refused)
+        assertEquals(emptyList<String>(), refused)
+
+        // ProbeVerdict.TRANSIENT on CLIENT_2 falls back WITHOUT banning CLIENT_2
+        val afterTransient = resolver.resolve("vidRefuse", forceRefresh = true).getOrThrow()
+        assertEquals("NewPipeFallback", afterTransient.sourceClient)
+        assertEquals(emptyList<String>(), refused)
+
+        // ProbeVerdict.HARD_REFUSED on CLIENT_3 DOES notify onStreamRefused
+        val afterHardRefuse = resolver.resolve("vidRefuse", forceRefresh = true).getOrThrow()
+        assertEquals("NewPipeFallback", afterHardRefuse.sourceClient)
+        assertEquals(listOf("InnerTubeX:CLIENT_3"), refused)
+
+        // Explicit URL refusal notifies owning source and evicts cached stream
+        resolver.invalidate("vidRefuse")
+        val fourth = resolver.resolve("vidRefuse").getOrThrow() // CLIENT_4 (no probe)
+        assertEquals("InnerTubeX:CLIENT_4", fourth.sourceClient)
+        resolver.onStreamRefusedByUrl(fourth.url)
+        assertEquals(listOf("InnerTubeX:CLIENT_3", "InnerTubeX:CLIENT_4"), refused)
+        assertNull(resolver.peekCached("vidRefuse"))
+    }
+
+    @Test
+    fun resolveForDownload_neverPollutesPlaybackCacheAndStillTracksUrlRefusals() = runTest {
+        val refusedUrls = mutableListOf<String>()
+        var probeCalls = 0
+        var calls = 0
+        val primary = object : StreamSource {
+            override val name: String = "ITX"
+            override suspend fun resolve(videoId: String, maxKbps: Int): ResolvedStream {
+                calls++
+                return ResolvedStream(
+                    videoId = videoId,
+                    url = "https://cdn/$videoId-$maxKbps-$calls",
+                    bitrateKbps = maxKbps,
+                    sourceClient = "InnerTubeX:IOS",
+                )
+            }
+
+            override fun onStreamRefused(videoId: String, stream: ResolvedStream) {
+                refusedUrls += stream.url
+            }
+        }
+        val resolver = StreamResolver(
+            primary = primary,
+            prober = object : StreamProber {
+                override suspend fun isPlayable(stream: ResolvedStream): Boolean {
+                    probeCalls++
+                    return true
+                }
+            },
+            qualityKbpsProvider = { 256 },
+            probeOnFirstResolve = false,
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        // Playback cache populated at 256 kbps
+        val playback = resolver.resolve("vidDl").getOrThrow()
+        assertEquals(256, playback.bitrateKbps)
+        assertEquals(0, probeCalls)
+
+        // Download at 64 kbps must NOT pollute playback cache and MUST probe even with probeOnFirstResolve=false
+        val downloaded = resolver.resolveForDownload(videoId = "vidDl", maxKbps = 64).getOrThrow()
+        assertEquals(64, downloaded.bitrateKbps)
+        assertEquals(1, probeCalls)
+        assertEquals(playback.url, resolver.peekCached("vidDl")?.url)
+        assertNull(resolver.peekCached("vidDl", overrideMaxKbps = 64))
+
+        // Refusing download URL still notifies primary WITHOUT evicting unrelated playback URL
+        resolver.onStreamRefusedByUrl(downloaded.url)
+        assertEquals(listOf(downloaded.url), refusedUrls)
+        assertEquals(playback.url, resolver.peekCached("vidDl")?.url)
+    }
+
+    @Test
+    fun okHttpStreamProber_returnsThreeStateVerdictWithRealisticRange() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val prober = OkHttpStreamProber(OkHttpClient())
+
+            // 1. PASS on 206 audio/webm with realistic Range header
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Type", "audio/webm")
+                    .setBody(Buffer().write(ByteArray(20_000) { 1 })),
+            )
+            val okUrl = server.url("/videoplayback?clen=20000").toString()
+            assertEquals(ProbeVerdict.PASS, prober.probe(ResolvedStream(videoId = "v1", url = okUrl)))
+            val recorded = server.takeRequest()
+            assertEquals("bytes=0-19999", recorded.getHeader("Range"))
+
+            // 2. HARD_REFUSED on 403, 410, 404, and non-media text/html
+            for (code in listOf(403, 410, 404)) {
+                server.enqueue(MockResponse().setResponseCode(code))
+                assertEquals(
+                    "HTTP $code must map to HARD_REFUSED",
+                    ProbeVerdict.HARD_REFUSED,
+                    prober.probe(ResolvedStream(videoId = "v2", url = server.url("/refused-$code").toString())),
+                )
+            }
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "text/html")
+                    .setBody("<html>Captcha</html>"),
+            )
+            assertEquals(
+                ProbeVerdict.HARD_REFUSED,
+                prober.probe(ResolvedStream(videoId = "v3", url = server.url("/captcha").toString())),
+            )
+
+            // 3. TRANSIENT on 503 and empty stalled body
+            server.enqueue(MockResponse().setResponseCode(503))
+            assertEquals(
+                ProbeVerdict.TRANSIENT,
+                prober.probe(ResolvedStream(videoId = "v4", url = server.url("/503").toString())),
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Type", "audio/webm")
+                    .setBody(Buffer()),
+            )
+            assertEquals(
+                ProbeVerdict.TRANSIENT,
+                prober.probe(ResolvedStream(videoId = "v5", url = server.url("/empty").toString())),
+            )
+
+            // 4. Realistic probe range starts past 1 MiB auth boundary on large googlevideo streams
+            val largeRange = OkHttpStreamProber.buildProbeRangeHeader(
+                url = "https://rr1.googlevideo.com/videoplayback?c=IOS&clen=5000000",
+                clen = 5_000_000L,
+            )
+            assertEquals("bytes=1048576-2097151", largeRange)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun resolve_cancellingFirstCallerDoesNotCancelConcurrentSiblingAndNegativeCachesPermanentErrors() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var qualityCeiling = 256
+        var calls = 0
+        val primary = FakeSource("ITX") { id, kbps ->
+            calls++
+            if (id == "vidGeo") {
+                throw StreamException(StreamError.GeoBlocked("Region blocked"))
+            }
+            gate.await()
+            ResolvedStream(videoId = id, url = "https://cdn/$id-$kbps", sourceClient = "ITX")
+        }
+        val resolver = StreamResolver(
+            primary = primary,
+            prober = object : StreamProber { override suspend fun isPlayable(stream: ResolvedStream) = true },
+            qualityKbpsProvider = { qualityCeiling },
+            probeOnFirstResolve = false,
+            resolveTimeoutMs = 5_000L,
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        val caller1 = async { resolver.resolve("vidShared") }
+        val caller2 = async { resolver.resolve("vidShared") }
+        testScheduler.runCurrent()
+
+        caller1.cancel(CancellationException("caller 1 left"))
+        testScheduler.runCurrent()
+        gate.complete(Unit)
+
+        val stream2 = caller2.await().getOrThrow()
+        assertEquals("https://cdn/vidShared-256", stream2.url)
+        assertEquals(1, calls)
+
+        qualityCeiling = 128
+        assertEquals("https://cdn/vidShared-256", resolver.peekCached("vidShared")?.url)
+
+        val geo1 = resolver.resolve("vidGeo")
+        val geo2 = resolver.resolve("vidGeo")
+        assertTrue(geo1.isFailure && geo2.isFailure)
+        assertEquals(2, calls)
+
+        resolver.resolve("vidGeo", forceRefresh = true)
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun okHttpStreamProber_acceptsShortChunkedStreamWithoutContentLength() = runTest {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.start()
+        try {
+            val tinyAudio = ByteArray(1024) { 0x42 }
+            server.enqueue(
+                okhttp3.mockwebserver.MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "audio/webm")
+                    .setChunkedBody(okio.Buffer().write(tinyAudio), 256),
+            )
+            val prober = OkHttpStreamProber()
+            val verdict = prober.probe(
+                ResolvedStream(
+                    videoId = "shortChunked",
+                    url = server.url("/videoplayback").toString(),
+                ),
+            )
+            assertEquals(ProbeVerdict.PASS, verdict)
+        } finally {
+            server.shutdown()
+        }
     }
 }

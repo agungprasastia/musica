@@ -10,6 +10,8 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import java.io.InterruptedIOException
+import java.net.URI
+import java.util.Locale
 
 /**
  * Pure, framework-independent chunked byte-range reader backing [ChunkedDataSource].
@@ -26,15 +28,27 @@ internal class ChunkedRangeEngine(
     private var position: Long = 0L
     private var bytesRemaining: Long = 0L
     private var chunkRemaining: Long = 0L
+    private var activeChunkBytes: Long = chunkBytes
     private var chunkOpen: Boolean = false
 
-    fun open(startPosition: Long, requestedLength: Long?, totalContentLength: Long): Long {
+    fun open(
+        startPosition: Long,
+        requestedLength: Long?,
+        totalContentLength: Long,
+        overrideChunkBytes: Long = chunkBytes,
+    ): Long {
         val safeStart = startPosition.coerceAtLeast(0L)
         position = safeStart
+        activeChunkBytes = overrideChunkBytes.coerceAtLeast(1L)
         val end = if (requestedLength == null || requestedLength < 0L) {
             totalContentLength
         } else {
-            minOf(totalContentLength, safeStart + requestedLength)
+            val requestedEnd = if (Long.MAX_VALUE - safeStart < requestedLength) {
+                Long.MAX_VALUE
+            } else {
+                safeStart + requestedLength
+            }
+            minOf(totalContentLength, requestedEnd)
         }
         bytesRemaining = (end - safeStart).coerceAtLeast(0L)
         chunkRemaining = 0L
@@ -74,16 +88,17 @@ internal class ChunkedRangeEngine(
     }
 
     private fun openNextChunk() {
-        val nextLength = minOf(bytesRemaining.coerceAtLeast(0L), chunkBytes.coerceAtLeast(1L))
+        val nextLength = minOf(bytesRemaining.coerceAtLeast(0L), activeChunkBytes.coerceAtLeast(1L))
+        // Mark open before invoking upstream so close() honors Media3's contract even if open() throws.
+        chunkOpen = true
         openRange(position, nextLength)
         chunkRemaining = nextLength
-        chunkOpen = true
     }
 
     private fun closeCurrentChunk() {
         if (chunkOpen) {
-            closeRange()
             chunkOpen = false
+            closeRange()
         }
     }
 
@@ -93,15 +108,15 @@ internal class ChunkedRangeEngine(
 }
 
 /**
- * Splits progressive googlevideo HTTP reads into bounded byte-range requests (default 2 MB).
+ * Splits progressive `googlevideo.com` HTTP reads into bounded byte-range requests (default 1 MiB,
+ * capped to 512 KiB for narrow-range clients like `ANDROID_VR` / `TVHTML5_SIMPLY`).
  *
  * Unbounded GET requests to googlevideo are frequently paced down to roughly playback bitrate,
  * preventing ExoPlayer from building a healthy read-ahead buffer. Issuing bounded HTTP Range
  * requests serves each chunk at full connection speed while remaining completely transparent
  * to [androidx.media3.datasource.cache.CacheDataSource] and ExoPlayer above it.
  *
- * URLs without a `clen` query parameter (e.g., HLS manifests or third-party sources) are
- * passed straight through untouched.
+ * Non-googlevideo URLs or URLs without a `clen` query parameter are passed straight through untouched.
  */
 @UnstableApi
 class ChunkedDataSource(
@@ -138,14 +153,19 @@ class ChunkedDataSource(
 
     override fun open(dataSpec: DataSpec): Long {
         baseSpec = dataSpec
-        val total = extractContentLength(dataSpec.uri)
+        val total = if (isGoogleVideoHost(dataSpec.uri)) {
+            extractContentLength(dataSpec.uri)
+        } else {
+            null
+        }
         if (total == null || total <= 0L) {
             passthrough = true
+            // Preserve Media3 DataSource contract: upstream.open() was called, so close() must still
+            // delegate to upstream.close() even if upstream.open() throws.
             passthroughOpen = true
             return try {
                 upstream.open(dataSpec)
             } catch (e: Exception) {
-                passthroughOpen = false
                 reportRefusal(dataSpec, e)
                 throw e
             }
@@ -153,11 +173,13 @@ class ChunkedDataSource(
 
         passthrough = false
         passthroughOpen = false
+        val effectiveChunkBytes = resolveChunkBytes(dataSpec.uri, chunkBytes)
         val requested = if (dataSpec.length == C.LENGTH_UNSET.toLong()) null else dataSpec.length
         return engine.open(
             startPosition = dataSpec.position,
             requestedLength = requested,
             totalContentLength = total,
+            overrideChunkBytes = effectiveChunkBytes,
         )
     }
 
@@ -173,8 +195,8 @@ class ChunkedDataSource(
     override fun close() {
         if (passthrough) {
             if (passthroughOpen) {
-                upstream.close()
                 passthroughOpen = false
+                upstream.close()
             }
         } else {
             engine.close()
@@ -205,8 +227,53 @@ class ChunkedDataSource(
 
     companion object {
         private const val TAG = "MusicaChunkedDS"
-        const val DEFAULT_CHUNK_BYTES: Long = 2L * 1024L * 1024L
+        const val DEFAULT_CHUNK_BYTES: Long = 1024L * 1024L
+        internal const val SMALL_CLIENT_CHUNK_BYTES: Long = 512L * 1024L
         private val CLEN_QUERY_REGEX = Regex("""(?:^|[?&])clen=(\d+)(?:&|$)""")
+        private val CLIENT_QUERY_REGEX = Regex("""(?:^|[?&])c=([^&]+)""")
+
+        internal fun isGoogleVideoHost(uri: Uri): Boolean {
+            val host = runCatching { uri.host }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: runCatching { URI(uri.toString()).host }.getOrNull()
+                ?: return false
+            return isGoogleVideoHostName(host)
+        }
+
+        internal fun isGoogleVideoUrl(url: String): Boolean {
+            val host = runCatching { URI(url).host }.getOrNull() ?: return false
+            return isGoogleVideoHostName(host)
+        }
+
+        private fun isGoogleVideoHostName(host: String): Boolean {
+            val lower = host.trim().lowercase(Locale.ROOT)
+            return lower == "googlevideo.com" || lower.endsWith(".googlevideo.com")
+        }
+
+        internal fun resolveChunkBytes(uri: Uri, configuredChunkBytes: Long): Long {
+            val safeConfigured = configuredChunkBytes.coerceAtLeast(1L)
+            val clientTag = runCatching { uri.getQueryParameter("c") }.getOrNull()
+                ?: CLIENT_QUERY_REGEX.find(uri.toString())?.groupValues?.getOrNull(1)
+            return minOf(safeConfigured, clientCapBytes(clientTag))
+        }
+
+        internal fun resolveChunkBytesForUrl(
+            url: String,
+            configuredChunkBytes: Long = DEFAULT_CHUNK_BYTES,
+        ): Long {
+            if (!isGoogleVideoUrl(url)) return Long.MAX_VALUE
+            val safeConfigured = configuredChunkBytes.coerceAtLeast(1L)
+            val clientTag = CLIENT_QUERY_REGEX.find(url)?.groupValues?.getOrNull(1)
+            return minOf(safeConfigured, clientCapBytes(clientTag))
+        }
+
+        private fun clientCapBytes(clientTag: String?): Long {
+            val upper = clientTag?.uppercase(Locale.ROOT)
+            return if (upper == "ANDROID_VR" || upper?.startsWith("TVHTML5_SIMPLY") == true) {
+                SMALL_CLIENT_CHUNK_BYTES
+            } else {
+                DEFAULT_CHUNK_BYTES
+            }
+        }
 
         internal fun extractContentLength(uri: Uri): Long? =
             runCatching { uri.getQueryParameter("clen")?.toLongOrNull() }.getOrNull()
