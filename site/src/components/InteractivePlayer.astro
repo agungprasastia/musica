@@ -871,14 +871,15 @@ const initialReduction = estimateLimiterReduction(initialPreset.gains, true);
       const track = tracks[trackIdx];
       if (!track) return;
       const loop = 16;
+      const playbackTime = ((currentTime % loop) + loop) % loop;
       const t = (((currentTime + offsetSec) % loop) + loop) % loop;
       const lineIdx = Math.min(track.lyrics.length - 1, Math.floor(t / 4));
       const progress = (t - lineIdx * 4) / 4;
       const activeLine = track.lyrics[lineIdx];
       const lit = Math.max(1, Math.ceil(progress * activeLine.words.length));
 
-      if (seek) seek.value = t.toFixed(2);
-      if (timeCur) timeCur.textContent = formatClock(Math.floor(t));
+      if (seek) seek.value = playbackTime.toFixed(2);
+      if (timeCur) timeCur.textContent = formatClock(Math.floor(playbackTime));
 
       if (npLyricStrip) {
         npLyricStrip.replaceChildren();
@@ -1137,7 +1138,8 @@ const initialReduction = estimateLimiterReduction(initialPreset.gains, true);
 
     lyricsList?.querySelectorAll<HTMLButtonElement>('[data-lyric-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        currentTime = Number(btn.dataset.lyricIdx || 0) * 4 + 0.5;
+        const targetLyricTime = Number(btn.dataset.lyricIdx || 0) * 4 + 0.5;
+        currentTime = (((targetLyricTime - offsetSec) % 16) + 16) % 16;
         renderLyrics();
       });
     });
@@ -1218,6 +1220,16 @@ const initialReduction = estimateLimiterReduction(initialPreset.gains, true);
 
     document.getElementById('mc-eq-reset')?.addEventListener('click', () => {
       if (eqPreset) eqPreset.value = 'flat';
+      dynTone = 0;
+      dynMid = 0;
+      const toneSlider = document.getElementById('mc-dyn-tone') as HTMLInputElement | null;
+      const toneVal = document.getElementById('mc-dyn-tone-val');
+      const midSlider = document.getElementById('mc-dyn-mid') as HTMLInputElement | null;
+      const midVal = document.getElementById('mc-dyn-mid-val');
+      if (toneSlider) toneSlider.value = '0';
+      if (toneVal) toneVal.textContent = '0 dB';
+      if (midSlider) midSlider.value = '0';
+      if (midVal) midVal.textContent = '0 dB';
       animateGainsTo([0, 0, 0, 0, 0, 0, 0]);
     });
 

@@ -189,8 +189,20 @@ const iconUrl = withBase('icon.png', base);
   const numEls = Array.from(document.querySelectorAll<HTMLElement>('[data-bench-num]'));
   const barEls = Array.from(document.querySelectorAll<HTMLElement>('[data-bench-bar]'));
 
+  let barRafId: number | null = null;
+  let numRafId: number | null = null;
+
   function playBenchmarkAnimation() {
     if (reduced) return;
+
+    if (barRafId !== null) {
+      window.cancelAnimationFrame(barRafId);
+      barRafId = null;
+    }
+    if (numRafId !== null) {
+      window.cancelAnimationFrame(numRafId);
+      numRafId = null;
+    }
 
     barEls.forEach((bar) => {
       bar.style.transitionDuration = '0ms';
@@ -200,7 +212,8 @@ const iconUrl = withBase('icon.png', base);
     // Force layout flush so the scaleX sweep animates cleanly on every Replay click
     void benchSection?.offsetHeight;
 
-    window.requestAnimationFrame(() => {
+    barRafId = window.requestAnimationFrame(() => {
+      barRafId = null;
       barEls.forEach((bar, i) => {
         bar.style.transitionDuration = '760ms';
         bar.style.transitionDelay = `${i * 70}ms`;
@@ -218,9 +231,13 @@ const iconUrl = withBase('icon.png', base);
         const dec = Number(el.dataset.benchDecimals || 1);
         el.textContent = (target * eased).toFixed(dec);
       });
-      if (p < 1) window.requestAnimationFrame(tick);
+      if (p < 1) {
+        numRafId = window.requestAnimationFrame(tick);
+      } else {
+        numRafId = null;
+      }
     };
-    window.requestAnimationFrame(tick);
+    numRafId = window.requestAnimationFrame(tick);
   }
 
   if (benchSection && !reduced && 'IntersectionObserver' in window) {

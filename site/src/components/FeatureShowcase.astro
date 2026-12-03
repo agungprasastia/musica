@@ -169,7 +169,6 @@ const tabIconById: Record<string, string> = {
       </div>
       <img
         id="mc-shot-dialog-img"
-        src=""
         alt=""
         width="552"
         height="1146"
@@ -249,6 +248,10 @@ const tabIconById: Record<string, string> = {
         dialogTitle.textContent = (isId ? trigger.dataset.zoomTitleId : trigger.dataset.zoomTitleEn) || '';
         dialog.showModal();
       });
+    });
+
+    dialog.addEventListener('close', () => {
+      dialogImg.removeAttribute('src');
     });
 
     if (!('closedBy' in HTMLDialogElement.prototype)) {

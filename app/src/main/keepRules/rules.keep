@@ -11,9 +11,13 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep @kotlinx.serialization.Serializable class com.music.musica.** { *; }
 -keep,includedescriptorclasses class com.music.musica.**$$serializer { *; }
 -keepclassmembers class com.music.musica.** {
     *** Companion;
+}
+-keepclasseswithmembers class com.music.musica.** {
+    kotlinx.serialization.KSerializer serializer(...);
 }
 
 # InnerTubeX: keep kotlinx.serialization models, cipher configs, generated serializers, and companions
@@ -33,18 +37,19 @@
 -keep class com.grack.nanojson.** { *; }
 -dontwarn org.schabi.newpipe.extractor.**
 
+# Strip verbose/debug/info logcat calls from release builds (keep warn/error for crash diagnosis)
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
+
+# Protobuf-javalite (used by NewPipeExtractor for YouTube protobuf payloads)
+-keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
+
 # Rhino JS runtime (used by NewPipeExtractor for YouTube signature/n-param deciphering)
 -keep class org.mozilla.classfile.** { *; }
--keep class org.mozilla.javascript.Context { *; }
--keep class org.mozilla.javascript.ContextFactory { *; }
--keep class org.mozilla.javascript.Scriptable { *; }
--keep class org.mozilla.javascript.ScriptableObject { *; }
--keep class org.mozilla.javascript.TopLevel { *; }
--keep class org.mozilla.javascript.Function { *; }
--keep class org.mozilla.javascript.Callable { *; }
--keep class org.mozilla.javascript.ScriptRuntime { *; }
--keep class org.mozilla.javascript.Interpreter { *; }
--keep class org.mozilla.javascript.Native* { *; }
+-keep class org.mozilla.javascript.** { *; }
 -dontwarn org.mozilla.javascript.**
 
 # Suppress benign missing-optional warnings from Ktor / OkHttp / Coroutines / Jsoup
@@ -53,6 +58,8 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.jsoup.**
+# QuickJS JNI bridge (used by InnerTubeX local player cipher solver)
+-keep class com.dokar.quickjs.** { *; }
 -dontwarn com.dokar.quickjs.**
 
 # Keep JS WebView interface (BotGuard PoToken minter)

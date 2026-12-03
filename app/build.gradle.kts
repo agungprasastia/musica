@@ -57,6 +57,9 @@ android {
     }
 
     buildTypes {
+        val isCi = providers.environmentVariable("CI")
+            .map { it.equals("true", ignoreCase = true) }
+            .getOrElse(false)
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -65,7 +68,10 @@ android {
             ndk {
                 abiFilters += listOf("arm64-v8a", "armeabi-v7a")
             }
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // Never fall back to debug signing on CI; allow local developer `./gradlew installRelease`
+            // testing when no release keystore is configured locally.
+            signingConfig = signingConfigs.findByName("release")
+                ?: if (!isCi) signingConfigs.getByName("debug") else null
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "src/main/keepRules/rules.keep",
@@ -282,7 +288,7 @@ dependencies {
     implementation(libs.androidx.media3.database)
     implementation(libs.kotlinx.coroutines.guava)
 
-    // Networking & Serialization
+    // Networking & Serialization (ContentNegotiation + kotlinx-json are required by InnerTubeX PlayerBody requests)
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.content.negotiation)
@@ -307,7 +313,6 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
     implementation(libs.haze)
-    implementation(libs.haze.materials)
 
     // Testing
     testImplementation(libs.junit)
