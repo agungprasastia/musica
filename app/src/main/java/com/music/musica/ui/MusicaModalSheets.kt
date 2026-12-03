@@ -32,6 +32,7 @@ import com.music.musica.core.model.UiState
 import com.music.musica.core.model.formatDuration
 import com.music.musica.core.settings.UserSettings
 import com.music.musica.data.backup.BackupImportMode
+import com.music.musica.data.backup.ParsedBackup
 import com.music.musica.data.lyrics.LyricsProviderStatus
 import com.music.musica.data.update.UpdateDownloadState
 import com.music.musica.data.update.UpdateInfo
@@ -90,7 +91,7 @@ internal fun MusicaModalSheetsHost(
     onPlayNextWithToast: (Song) -> Unit,
     onAddToQueueWithToast: (Song) -> Unit,
     onShareSong: (Song) -> Unit,
-    onExecuteBackupImport: (String, BackupImportMode) -> Unit,
+    onExecuteBackupImport: (ParsedBackup, BackupImportMode) -> Unit,
     onShowSnackbar: (String, String?, (() -> Unit)?) -> Unit,
 ) {
     val context = LocalContext.current
@@ -445,7 +446,8 @@ internal fun MusicaModalSheetsHost(
         }
     }
 
-    overlay.pendingBackupImport?.let { (rawText, preview) ->
+    overlay.pendingBackupImport?.let { pending ->
+        val preview = pending.data
         LiquidGlassDialog(
             hazeState = activeOverlayHazeState,
             onDismiss = { overlay.pendingBackupImport = null },
@@ -460,7 +462,7 @@ internal fun MusicaModalSheetsHost(
                     destructive = true,
                     onClick = {
                         overlay.pendingBackupImport = null
-                        onExecuteBackupImport(rawText, BackupImportMode.REPLACE)
+                        onExecuteBackupImport(pending, BackupImportMode.REPLACE)
                     },
                 )
                 GlassDialogButton(
@@ -468,19 +470,31 @@ internal fun MusicaModalSheetsHost(
                     primary = true,
                     onClick = {
                         overlay.pendingBackupImport = null
-                        onExecuteBackupImport(rawText, BackupImportMode.MERGE)
+                        onExecuteBackupImport(pending, BackupImportMode.MERGE)
                     },
                 )
             },
         ) {
-            Text(
-                text = stringResource(
+            val summaryText = if (pending.skippedEntries > 0) {
+                stringResource(
+                    R.string.backup_import_dialog_summary_with_skipped,
+                    preview.schemaVersion,
+                    preview.songs.size,
+                    preview.playlists.size,
+                    preview.playHistory.size,
+                    pending.skippedEntries,
+                )
+            } else {
+                stringResource(
                     R.string.backup_import_dialog_summary,
                     preview.schemaVersion,
                     preview.songs.size,
                     preview.playlists.size,
                     preview.playHistory.size,
-                ),
+                )
+            }
+            Text(
+                text = summaryText,
                 style = MaterialTheme.typography.bodyMedium,
                 color = glassContentColor().copy(alpha = 0.86f),
             )
@@ -507,11 +521,13 @@ internal fun MusicaModalSheetsHost(
             },
             onOpenReleasePage = {
                 vm.dismissUpdateDialog()
-                runCatching {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, availableUpdate.releaseUrl.toUri())
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
+                if (com.music.musica.data.update.AppUpdateChecker.isTrustedReleasePageUrl(availableUpdate.releaseUrl)) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, availableUpdate.releaseUrl.toUri())
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
                 }
             },
         )
@@ -554,6 +570,7 @@ internal fun MusicaModalSheetsHost(
         hazeState = activeOverlayHazeState,
         frostedGlassEnabled = settings.frostedGlassEnabled,
         onDismiss = overlay.heldMenu::dismiss,
+        onExitFinished = overlay.heldMenu::onExitAnimationFinished,
     ) { target ->
         when (target) {
             is HeldMenuTarget.Track -> {

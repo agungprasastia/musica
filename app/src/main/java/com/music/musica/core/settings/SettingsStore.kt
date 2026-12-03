@@ -1,11 +1,16 @@
 package com.music.musica.core.settings
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
+import androidx.core.content.edit
 import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -23,11 +28,21 @@ import com.music.musica.playback.EqualizerMode
 import com.music.musica.playback.EqualizerPreset
 import com.music.musica.playback.manualCurve
 import com.music.musica.playback.toneCurve
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import java.io.IOException
 
-private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "musica_settings")
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "musica_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 @Immutable
 @Serializable
@@ -82,10 +97,63 @@ data class UserSettings(
     }
 }
 
+internal interface WifiOnlyDownloadsMirror {
+    fun hasValue(): Boolean
+    fun read(defaultWhenUnset: Boolean): Boolean
+    fun write(enabled: Boolean)
+}
+
+private class SharedPrefsWifiOnlyMirror(
+    private val prefs: SharedPreferences,
+) : WifiOnlyDownloadsMirror {
+    override fun hasValue(): Boolean = prefs.contains(SettingsStore.KEY_WIFI_ONLY_MIRROR)
+    override fun read(defaultWhenUnset: Boolean): Boolean =
+        if (prefs.contains(SettingsStore.KEY_WIFI_ONLY_MIRROR)) {
+            prefs.getBoolean(SettingsStore.KEY_WIFI_ONLY_MIRROR, defaultWhenUnset)
+        } else {
+            defaultWhenUnset
+        }
+
+    @SuppressLint("ApplySharedPref")
+    override fun write(enabled: Boolean) {
+        prefs.edit(commit = true) { putBoolean(SettingsStore.KEY_WIFI_ONLY_MIRROR, enabled) }
+    }
+}
+
 class SettingsStore internal constructor(
     private val dataStore: DataStore<Preferences>,
+    private val wifiOnlyMirror: WifiOnlyDownloadsMirror? = null,
 ) {
-    constructor(context: Context) : this(context.settingsDataStore)
+    constructor(context: Context) : this(
+        dataStore = context.settingsDataStore,
+        wifiOnlyMirror = SharedPrefsWifiOnlyMirror(
+            context.applicationContext.getSharedPreferences(DOWNLOAD_PREFS_NAME, Context.MODE_PRIVATE),
+        ),
+    )
+
+    private val wifiOnlyMirrorLock = Any()
+    private val wifiOnlyWriteMutex = Mutex()
+
+    private fun syncWifiOnlyMirror(enabled: Boolean) {
+        val mirror = wifiOnlyMirror ?: return
+        synchronized(wifiOnlyMirrorLock) {
+            if (!mirror.hasValue() || mirror.read(defaultWhenUnset = !enabled) != enabled) {
+                mirror.write(enabled)
+            }
+        }
+    }
+
+    /**
+     * Synchronous read of the `wifiOnlyDownloads` SharedPreferences mirror so cold-start
+     * download services never fail open before DataStore finishes its async disk load.
+     * Defaults fail-closed (`true`) when the mirror has not yet been seeded.
+     */
+    fun readWifiOnlyDownloadsSync(defaultWhenUnset: Boolean = true): Boolean =
+        wifiOnlyMirror?.read(defaultWhenUnset) ?: defaultWhenUnset
+
+    fun writeWifiOnlyDownloadsSync(enabled: Boolean) {
+        syncWifiOnlyMirror(enabled)
+    }
 
     private object Keys {
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
@@ -131,8 +199,18 @@ class SettingsStore internal constructor(
         val MEMBER_SINCE_MS = longPreferencesKey("member_since_ms")
     }
 
-    val settings: Flow<UserSettings> = dataStore.data.map { prefs ->
-        val enabledRaw = prefs[Keys.ENABLED_LYRICS]
+    val settings: Flow<UserSettings> = dataStore.data
+        .catch { err ->
+            if (err is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw err
+            }
+        }
+        .map { prefs ->
+            val wifiOnly = prefs[Keys.WIFI_ONLY_DOWNLOADS] ?: false
+            syncWifiOnlyMirror(wifiOnly)
+            val enabledRaw = prefs[Keys.ENABLED_LYRICS]
         val migratedV2 = prefs[Keys.LYRICS_SOURCES_MIGRATED_V2] ?: false
         val enabledLyrics = if (enabledRaw == null) {
             LyricsSourceId.entries.toSet()
@@ -213,7 +291,7 @@ class SettingsStore internal constructor(
             equalizerBands = parseEqualizerBands(prefs[Keys.EQ_BANDS]),
             memberSinceMs = (prefs[Keys.MEMBER_SINCE_MS] ?: 0L).coerceAtLeast(0L),
         )
-    }
+    }.flowOn(Dispatchers.IO)
 
     /**
      * Records the earliest known install / membership timestamp in DataStore so the Replay Pass
@@ -307,7 +385,12 @@ class SettingsStore internal constructor(
     }
 
     suspend fun setWifiOnlyDownloads(enabled: Boolean) {
-        dataStore.edit { it[Keys.WIFI_ONLY_DOWNLOADS] = enabled }
+        wifiOnlyWriteMutex.withLock {
+            dataStore.edit { it[Keys.WIFI_ONLY_DOWNLOADS] = enabled }
+            withContext(Dispatchers.IO) {
+                syncWifiOnlyMirror(enabled)
+            }
+        }
     }
 
     suspend fun setSyncPlaybackHistoryToYtm(enabled: Boolean) {
@@ -429,9 +512,13 @@ class SettingsStore internal constructor(
             bands.getOrElse(idx) { 0f }.coerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB)
         }
 
-    suspend fun restoreFrom(restored: UserSettings) {
+    suspend fun restoreFrom(
+        restored: UserSettings,
+        exactMemberSinceOverwrite: Boolean = false,
+    ) = wifiOnlyWriteMutex.withLock {
         dataStore.edit { prefs ->
             prefs[Keys.ONBOARDING_COMPLETED] = restored.onboardingCompleted
+            prefs[Keys.HOME_SIGNIN_BANNER_DISMISSED] = restored.homeSignInBannerDismissed
             prefs[Keys.THEME_MODE] = restored.themeMode.name
             prefs[Keys.PLAYER_THEME] = restored.playerTheme.name
             prefs[Keys.FULL_BLEED_COVER] = restored.fullBleedCoverArt
@@ -470,13 +557,57 @@ class SettingsStore internal constructor(
             prefs[Keys.EQ_FOCUSED] = restored.equalizerFocused
             prefs[Keys.EQ_BALANCE] = restored.equalizerBalance.coerceIn(-1f, 1f)
             prefs[Keys.EQ_BANDS] = normalizeEqualizerBands(restored.equalizerBands).joinToString(",")
-            val earliestMemberSince = earliestPositiveTimestamp(
-                prefs[Keys.MEMBER_SINCE_MS],
-                restored.memberSinceMs,
-            )
-            if (earliestMemberSince > 0L) {
-                prefs[Keys.MEMBER_SINCE_MS] = earliestMemberSince
+            if (exactMemberSinceOverwrite) {
+                val exact = restored.memberSinceMs.coerceAtLeast(0L)
+                if (exact > 0L) {
+                    prefs[Keys.MEMBER_SINCE_MS] = exact
+                } else {
+                    prefs.remove(Keys.MEMBER_SINCE_MS)
+                }
+            } else {
+                val earliestMemberSince = earliestPositiveTimestamp(
+                    prefs[Keys.MEMBER_SINCE_MS],
+                    restored.memberSinceMs,
+                )
+                if (earliestMemberSince > 0L) {
+                    prefs[Keys.MEMBER_SINCE_MS] = earliestMemberSince
+                }
             }
+        }
+        withContext(Dispatchers.IO) {
+            syncWifiOnlyMirror(restored.wifiOnlyDownloads)
+        }
+    }
+
+    companion object {
+        internal const val DOWNLOAD_PREFS_NAME = "musica_download_prefs"
+        internal const val KEY_WIFI_ONLY_MIRROR = "wifi_only_downloads"
+
+        fun hasWifiOnlyDownloadsMirror(context: Context): Boolean =
+            context.applicationContext
+                .getSharedPreferences(DOWNLOAD_PREFS_NAME, Context.MODE_PRIVATE)
+                .contains(KEY_WIFI_ONLY_MIRROR)
+
+        fun readWifiOnlyDownloadsSync(
+            context: Context,
+            defaultWhenUnset: Boolean = true,
+        ): Boolean {
+            val prefs = context.applicationContext
+                .getSharedPreferences(DOWNLOAD_PREFS_NAME, Context.MODE_PRIVATE)
+            return if (prefs.contains(KEY_WIFI_ONLY_MIRROR)) {
+                prefs.getBoolean(KEY_WIFI_ONLY_MIRROR, defaultWhenUnset)
+            } else {
+                defaultWhenUnset
+            }
+        }
+
+        @SuppressLint("ApplySharedPref")
+        fun writeWifiOnlyDownloadsSync(context: Context, enabled: Boolean) {
+            context.applicationContext
+                .getSharedPreferences(DOWNLOAD_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit(commit = true) {
+                    putBoolean(KEY_WIFI_ONLY_MIRROR, enabled)
+                }
         }
     }
 }

@@ -9,6 +9,7 @@ import com.music.musica.core.network.HttpClients
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 @Serializable
 data class LastPlayedSnapshot(
@@ -16,6 +17,8 @@ data class LastPlayedSnapshot(
     val queue: List<Song> = emptyList(),
     val queueTiers: List<QueueTier> = emptyList(),
     val queueEntryIds: List<String> = emptyList(),
+    val canonicalIndices: List<Int> = emptyList(),
+    val originalOrderKeys: List<String> = emptyList(),
     val currentIndex: Int = -1,
     val positionMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
@@ -40,6 +43,39 @@ class LastPlayedStore internal constructor(
     private val storageFile: File,
 ) {
     constructor(context: Context) : this(File(context.filesDir, FILE_NAME))
+
+    private val generationCounter = AtomicLong(0L)
+    private var lastAppliedGeneration: Long = -1L
+
+    /**
+     * Allocates a strictly monotonic generation token owned by this process-wide store so
+     * warm service restarts never reset generation numbering back to 0 and silently drop saves.
+     */
+    fun nextGeneration(): Long = generationCounter.incrementAndGet()
+
+    @Synchronized
+    fun saveIfLatest(generation: Long, snapshot: LastPlayedSnapshot) {
+        if (generation < lastAppliedGeneration) return
+        lastAppliedGeneration = generation
+        advanceGenerationAtLeast(generation)
+        save(snapshot)
+    }
+
+    @Synchronized
+    fun clearIfLatest(generation: Long) {
+        if (generation < lastAppliedGeneration) return
+        lastAppliedGeneration = generation
+        advanceGenerationAtLeast(generation)
+        clear()
+    }
+
+    private fun advanceGenerationAtLeast(generation: Long) {
+        while (true) {
+            val current = generationCounter.get()
+            if (current >= generation) return
+            if (generationCounter.compareAndSet(current, generation)) return
+        }
+    }
 
     @Synchronized
     fun save(snapshot: LastPlayedSnapshot) {
@@ -117,10 +153,23 @@ class LastPlayedStore internal constructor(
             } else {
                 emptyList()
             }
+            val boundedCanonical = if (snapshot.canonicalIndices.size == queue.size) {
+                snapshot.canonicalIndices.subList(windowStart, windowEnd)
+            } else {
+                emptyList()
+            }
+            val boundedOrigKeys = if (boundedEntryIds.isNotEmpty() && snapshot.originalOrderKeys.isNotEmpty()) {
+                val kept = boundedEntryIds.toHashSet()
+                snapshot.originalOrderKeys.filter { it in kept }
+            } else {
+                emptyList()
+            }
             return snapshot.copy(
                 queue = queue.subList(windowStart, windowEnd),
                 queueTiers = boundedTiers,
                 queueEntryIds = boundedEntryIds,
+                canonicalIndices = boundedCanonical,
+                originalOrderKeys = boundedOrigKeys,
                 currentIndex = safeCurrent - windowStart,
                 positionMs = snapshot.positionMs.coerceAtLeast(0L),
             )

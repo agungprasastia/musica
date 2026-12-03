@@ -123,4 +123,20 @@ class AudioOutputRouterTest {
         )
         assertNull(AudioOutputRouter.bluetoothKindFromDeviceClass(BluetoothClass.Device.AUDIO_VIDEO_UNCATEGORIZED))
     }
+
+    @Test
+    fun classifiesLineAnalogAuxLineAndAirPodsMaxAccurately() {
+        val raw = listOf(
+            RawOutputDescriptor(id = 31, productName = "AirPods Max", deviceType = AudioOutputRouter.TYPE_BLUETOOTH_A2DP),
+            RawOutputDescriptor(id = 32, productName = "AirPods Pro", deviceType = AudioOutputRouter.TYPE_BLUETOOTH_A2DP),
+            RawOutputDescriptor(id = 33, productName = "Line Out", deviceType = AudioOutputRouter.TYPE_LINE_ANALOG),
+            RawOutputDescriptor(id = 34, productName = "AUX Jack", deviceType = AudioOutputRouter.TYPE_AUX_LINE),
+        )
+        val result = AudioOutputRouter.classifyAndDeduplicate(raw, phoneLabel = "This phone")
+
+        assertEquals(AudioOutputKind.HEADPHONES, result.first { it.id == 31 }.kind)
+        assertEquals(AudioOutputKind.BUDS, result.first { it.id == 32 }.kind)
+        assertEquals(AudioOutputKind.WIRED, result.first { it.id == 33 }.kind)
+        assertEquals(AudioOutputKind.WIRED, result.first { it.id == 34 }.kind)
+    }
 }

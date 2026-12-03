@@ -83,7 +83,7 @@ class SearchController(
 
                         val trimmed = q.trim()
                         if (bundle.entities.size < 2 && trimmed.length >= 2) {
-                            val fallback = port.search(trimmed, SearchFilter.ALL)
+                            val fallback = port.searchTypeahead(trimmed)
                                 .getOrNull()?.items.orEmpty()
                             if (_searchQuery.value != q || _searchResults.value != null) return@collectLatest
                             if (fallback.isNotEmpty()) {
@@ -212,5 +212,27 @@ class SearchController(
 
     fun clearRecent() {
         scope.launch { port.clearSearchHistory() }
+    }
+
+    /**
+     * Clears in-memory search query, suggestions, typeahead, results, pagination state, and
+     * persisted `search_history` synchronously before an account switch or sign-out (#10).
+     */
+    suspend fun resetForAccountChange() {
+        searchJob?.cancel()
+        searchLoadMoreJob?.cancel()
+        searchJob = null
+        searchLoadMoreJob = null
+        searchContinuation = null
+        consecutiveEmptyPages = 0
+        _searchQuery.value = ""
+        _searchFilter.value = SearchFilter.ALL
+        _searchSuggestions.value = emptyList()
+        _searchTypeaheadItems.value = emptyList()
+        _searchResults.value = null
+        _searchHasMore.value = false
+        _searchLoadingMore.value = false
+        _searchLoadMoreError.value = null
+        port.clearSearchHistory()
     }
 }

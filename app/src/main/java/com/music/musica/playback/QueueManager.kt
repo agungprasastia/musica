@@ -137,7 +137,8 @@ class QueueManager(
 
     /**
      * Restores a previously persisted queue snapshot verbatim (preserving saved tiers,
-     * entry IDs, shuffle order, active index, and repeat mode without re-shuffling).
+     * entry IDs, canonical shuffle order, shuffle state, active index, and repeat mode
+     * without re-shuffling).
      */
     fun restore(
         songs: List<Song>,
@@ -146,19 +147,27 @@ class QueueManager(
         repeatMode: RepeatMode,
         tiers: List<QueueTier> = emptyList(),
         entryIds: List<String> = emptyList(),
+        canonicalIndices: List<Int> = emptyList(),
+        originalOrderKeys: List<String> = emptyList(),
     ) {
         _items.clear()
         clearCanonicalContext()
-        originalOrderKeys = emptyList()
+        this.originalOrderKeys = emptyList()
         clearAutoplayStash()
 
         val validTiers = tiers.size == songs.size
         val validEntryIds = entryIds.size == songs.size
+        val validCanonical = canonicalIndices.size == songs.size && canonicalIndices.any { it >= 0 }
         var contextOrd = 0
         val restoredItems = songs.mapIndexed { idx, song ->
             val tier = if (validTiers) tiers[idx] else QueueTier.CONTEXT
             val entryId = if (validEntryIds && entryIds[idx].isNotBlank()) entryIds[idx] else newEntryId()
-            val canonical = if (tier == QueueTier.CONTEXT && !shuffleEnabled) contextOrd++ else null
+            val canonical = when {
+                tier != QueueTier.CONTEXT -> null
+                validCanonical -> canonicalIndices[idx].takeIf { it >= 0 }
+                !shuffleEnabled -> contextOrd++
+                else -> null
+            }
             QueueItem(
                 song = song,
                 tier = tier,
@@ -167,16 +176,35 @@ class QueueManager(
             )
         }
         _items.addAll(restoredItems)
-        if (!shuffleEnabled) {
+        if (validCanonical) {
+            var maxCanonical = -1
+            for (item in restoredItems) {
+                val cIdx = item.canonicalIndex ?: continue
+                canonicalByEntryId[item.entryId] = cIdx
+                canonicalByVideoId.putIfAbsent(item.song.videoId, cIdx)
+                if (cIdx > maxCanonical) maxCanonical = cIdx
+            }
+            canonicalSize = maxCanonical + 1
+        } else if (!shuffleEnabled) {
             val ctxItems = restoredItems.filter { it.tier == QueueTier.CONTEXT }
             if (ctxItems.isNotEmpty()) {
                 recordCanonicalContext(ctxItems)
             }
         }
+        if (shuffleEnabled && originalOrderKeys.isNotEmpty()) {
+            this.originalOrderKeys = originalOrderKeys
+        }
         this.shuffleEnabled = shuffleEnabled
         this.repeatMode = repeatMode
         this.currentIndex = if (_items.isEmpty()) -1 else currentIndex.coerceIn(0, _items.lastIndex)
     }
+
+    fun exportCanonicalIndices(): List<Int> =
+        _items.map { item ->
+            if (item.tier == QueueTier.CONTEXT) resolveCanonicalIndex(item) ?: -1 else -1
+        }
+
+    fun exportOriginalOrderKeys(): List<String> = originalOrderKeys.toList()
 
     /**
      * Applies initial persisted playback mode defaults (from DataStore) before any queue is loaded.
@@ -190,7 +218,7 @@ class QueueManager(
     /** Inserts [song] at the head of `USER_QUEUE` (immediately after `currentIndex`). */
     fun playNext(song: Song) {
         if (_items.isEmpty()) {
-            setQueue(listOf(song), 0, shuffled = false, preserveUserQueue = false)
+            initFromEmptyQueue(listOf(song))
             return
         }
         val insertAt = (currentIndex + 1).coerceIn(0, _items.size)
@@ -204,7 +232,7 @@ class QueueManager(
     fun playNextAll(songs: List<Song>) {
         if (songs.isEmpty()) return
         if (_items.isEmpty()) {
-            setQueue(songs, 0, shuffled = false, preserveUserQueue = false)
+            initFromEmptyQueue(songs)
             return
         }
         val insertAt = (currentIndex + 1).coerceIn(0, _items.size)
@@ -218,7 +246,7 @@ class QueueManager(
      */
     fun addToQueue(song: Song) {
         if (_items.isEmpty()) {
-            setQueue(listOf(song), 0, shuffled = false, preserveUserQueue = false)
+            initFromEmptyQueue(listOf(song))
             return
         }
         val insertAt = findUserQueueTailInsertionIndex()
@@ -232,12 +260,21 @@ class QueueManager(
     fun addAllToQueue(songs: List<Song>) {
         if (songs.isEmpty()) return
         if (_items.isEmpty()) {
-            setQueue(songs, 0, shuffled = false, preserveUserQueue = false)
+            initFromEmptyQueue(songs)
             return
         }
         val insertAt = findUserQueueTailInsertionIndex()
         val entries = songs.map { QueueItem(song = it, tier = QueueTier.USER_QUEUE, entryId = newEntryId()) }
         _items.addAll(insertAt, entries)
+    }
+
+    private fun initFromEmptyQueue(songs: List<Song>) {
+        val preservedShuffle = shuffleEnabled
+        setQueue(songs, startIndex = 0, shuffled = false, preserveUserQueue = false)
+        shuffleEnabled = preservedShuffle
+        if (preservedShuffle && _items.isNotEmpty()) {
+            originalOrderKeys = _items.map { it.entryId }
+        }
     }
 
     /**
@@ -268,16 +305,6 @@ class QueueManager(
             _items.addAll(fresh)
         }
         return fresh
-    }
-
-    /** Legacy helper delegating to [appendAutoplaySongs]. */
-    fun appendSongs(songs: List<Song>) {
-        if (songs.isEmpty()) return
-        if (_items.isEmpty()) {
-            setQueue(songs, 0, shuffled = false, preserveUserQueue = false)
-        } else {
-            appendAutoplaySongs(songs)
-        }
     }
 
     /**
@@ -385,17 +412,43 @@ class QueueManager(
 
     fun move(fromIndex: Int, toIndex: Int) {
         if (fromIndex !in _items.indices || toIndex !in _items.indices || fromIndex == toIndex) return
-        val item = _items.removeAt(fromIndex)
-        _items.add(toIndex, item)
+        val rawItem = _items.removeAt(fromIndex)
+        _items.add(toIndex, rawItem)
         currentIndex = when {
             currentIndex == fromIndex -> toIndex
             fromIndex < currentIndex && toIndex >= currentIndex -> currentIndex - 1
             fromIndex > currentIndex && toIndex <= currentIndex -> currentIndex + 1
             else -> currentIndex
         }
-        if (!shuffleEnabled && item.tier == QueueTier.CONTEXT) {
+        // Keep the three-tier upcoming order invariant (USER_QUEUE -> CONTEXT -> AUTOPLAY)
+        // when an item is dragged across section boundaries.
+        var placedItem = rawItem
+        if (toIndex > currentIndex && currentIndex >= 0) {
+            val prevTier = if (toIndex - 1 > currentIndex) _items[toIndex - 1].tier else null
+            val nextTier = if (toIndex + 1 < _items.size) _items[toIndex + 1].tier else null
+            val adjustedTier = when {
+                prevTier != null && nextTier != null && prevTier == nextTier -> prevTier
+                prevTier != null && tierRank(rawItem.tier) < tierRank(prevTier) -> prevTier
+                nextTier != null && tierRank(rawItem.tier) > tierRank(nextTier) -> nextTier
+                else -> rawItem.tier
+            }
+            if (adjustedTier != rawItem.tier) {
+                placedItem = rawItem.copy(
+                    tier = adjustedTier,
+                    canonicalIndex = if (adjustedTier == QueueTier.CONTEXT) rawItem.canonicalIndex else null,
+                )
+                _items[toIndex] = placedItem
+            }
+        }
+        if (!shuffleEnabled && (rawItem.tier == QueueTier.CONTEXT || placedItem.tier == QueueTier.CONTEXT)) {
             rebuildCanonicalFromCurrentContext()
         }
+    }
+
+    private fun tierRank(tier: QueueTier): Int = when (tier) {
+        QueueTier.USER_QUEUE -> 0
+        QueueTier.CONTEXT -> 1
+        QueueTier.AUTOPLAY -> 2
     }
 
     fun removeAt(index: Int) {

@@ -16,10 +16,7 @@ data class QueueItem(
     val tier: QueueTier = QueueTier.CONTEXT,
     val entryId: String = "",
     val canonicalIndex: Int? = null,
-) {
-    val fromAutoplay: Boolean
-        get() = tier == QueueTier.AUTOPLAY
-}
+)
 
 /**
  * High-frequency playback progress ticks (~4 Hz) isolated from [PlayerUiState] so root chrome
@@ -27,6 +24,7 @@ data class QueueItem(
  */
 @Immutable
 data class PlaybackProgress(
+    val videoId: String? = null,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val bufferedMs: Long = 0L,

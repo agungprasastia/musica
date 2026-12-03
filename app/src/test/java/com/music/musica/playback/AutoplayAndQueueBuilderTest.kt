@@ -117,5 +117,12 @@ class AutoplayAndQueueBuilderTest {
             limit = 5,
         )
         assertEquals(listOf("a3"), secondBatch.map { it.videoId })
+
+        // clearSeedIf clears only a matching seed so failed fetches don't latch or clobber a newer track's seed
+        controller.markSeedLoading("seed1")
+        controller.clearSeedIf("other")
+        assertEquals("seed1", controller.currentSeedVideoId())
+        controller.clearSeedIf("seed1")
+        assertEquals(null, controller.currentSeedVideoId())
     }
 }

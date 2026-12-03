@@ -342,14 +342,16 @@ class MusicaDatabaseDaoTest {
         assertEquals(listOf("d1"), downloadDao.getCompletedIds())
         assertEquals(setOf("d2", "d3"), downloadDao.getIncompleteIds().toSet())
 
-        downloadDao.markIncompleteAsFailed()
-        assertTrue(downloadDao.getIncompleteIds().isEmpty())
-        val afterMarkFailed = downloadDao.observeDownloads().first().associateBy { it.download.videoId }
-        assertEquals(DownloadState.COMPLETED, afterMarkFailed["d1"]!!.download.downloadState)
-        assertEquals(DownloadState.FAILED, afterMarkFailed["d2"]!!.download.downloadState)
-        assertEquals(0, afterMarkFailed["d2"]!!.download.progressPercent)
-        assertEquals(DownloadState.FAILED, afterMarkFailed["d3"]!!.download.downloadState)
-        assertEquals(0, afterMarkFailed["d3"]!!.download.progressPercent)
+        downloadDao.upsert(
+            DownloadEntity(
+                videoId = "d2",
+                status = DownloadState.FAILED.name,
+                progressPercent = 0,
+                updatedAtMs = 4_000L,
+            ),
+        )
+        assertEquals(listOf("d3"), downloadDao.getIncompleteIds())
+        assertEquals(listOf("d2"), downloadDao.getFailedDownloads().map { it.download.videoId })
 
         downloadDao.delete("d1")
         assertTrue(downloadDao.getCompletedIds().isEmpty())

@@ -179,6 +179,10 @@ interface HistoryDao {
     @Query("SELECT * FROM play_history ORDER BY playedAtMs DESC")
     fun observeAllHistory(): Flow<List<PlayHistoryWithSong>>
 
+    @Transaction
+    @Query("SELECT * FROM play_history WHERE playedAtMs >= :sinceMs ORDER BY playedAtMs DESC")
+    fun observeHistorySince(sinceMs: Long): Flow<List<PlayHistoryWithSong>>
+
     @Query("DELETE FROM play_history")
     suspend fun clearAll()
 
@@ -199,6 +203,18 @@ interface SearchHistoryDao {
 
     @Query("DELETE FROM search_history")
     suspend fun clearAll()
+
+    @Query(
+        """
+        DELETE FROM search_history
+        WHERE id NOT IN (
+            SELECT id FROM search_history
+            ORDER BY searchedAtMs DESC
+            LIMIT :maxEntries
+        )
+        """,
+    )
+    suspend fun pruneOldest(maxEntries: Int = 100)
 }
 
 @Dao
@@ -211,6 +227,26 @@ interface LyricsCacheDao {
 
     @Query("UPDATE cached_lyrics SET offsetMs = :offsetMs WHERE videoId = :videoId")
     suspend fun updateOffset(videoId: String, offsetMs: Long)
+
+    @Query(
+        """
+        DELETE FROM cached_lyrics
+        WHERE videoId NOT IN (
+            SELECT videoId FROM cached_lyrics
+            ORDER BY cachedAtMs DESC
+            LIMIT :maxEntries
+        )
+        """,
+    )
+    suspend fun pruneOldest(maxEntries: Int = 500)
+
+    @Transaction
+    suspend fun upsertPreservingOffsetAndPrune(entity: CachedLyricsEntity, maxEntries: Int = 500) {
+        val existingOffset = get(entity.videoId)?.offsetMs ?: 0L
+        val effectiveOffset = if (entity.offsetMs != 0L) entity.offsetMs else existingOffset
+        upsert(entity.copy(offsetMs = effectiveOffset))
+        pruneOldest(maxEntries)
+    }
 }
 
 @Dao
@@ -237,12 +273,12 @@ interface DownloadDao {
     @Query("SELECT videoId FROM downloads WHERE status IN ('QUEUED', 'DOWNLOADING')")
     suspend fun getIncompleteIds(): List<String>
 
+    @Query("SELECT videoId FROM downloads")
+    suspend fun getAllIds(): List<String>
+
     @Transaction
     @Query("SELECT * FROM downloads WHERE status = 'FAILED' ORDER BY updatedAtMs DESC")
     suspend fun getFailedDownloads(): List<DownloadWithSong>
-
-    @Query("UPDATE downloads SET status = 'FAILED', progressPercent = 0 WHERE status IN ('QUEUED', 'DOWNLOADING')")
-    suspend fun markIncompleteAsFailed()
 }
 
 @Dao

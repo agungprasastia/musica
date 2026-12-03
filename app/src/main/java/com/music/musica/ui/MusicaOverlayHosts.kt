@@ -1,6 +1,8 @@
 package com.music.musica.ui
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -344,6 +346,7 @@ internal fun DetailOverlayHost(
     onAddToQueue: (Song) -> Unit,
     onRequestOpenSortMenu: (TrackSortOrder, (TrackSortOrder) -> Unit) -> Unit,
     onShowSnackbar: (String, String?, (() -> Unit)?) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val resources = LocalResources.current
     val detailStates by vm.detailStates.collectAsStateWithLifecycle()
@@ -402,5 +405,6 @@ internal fun DetailOverlayHost(
         onPlayNext = onPlayNext,
         onAddToQueue = onAddToQueue,
         onRequestOpenSortMenu = onRequestOpenSortMenu,
+        listState = listState,
     )
 }

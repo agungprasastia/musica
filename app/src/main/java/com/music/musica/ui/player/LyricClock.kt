@@ -8,7 +8,11 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.music.musica.data.lyrics.smoothstep
 import com.music.musica.playback.PlaybackProgress
 import kotlin.math.abs
@@ -35,6 +39,7 @@ class LyricClock(
 
     // Pause hold memory
     private var heldAtMs: Double = 0.0
+    private var heldAtNanos: Long = 0L
     private var heldDiscontinuity: Long = Long.MIN_VALUE
 
     // Outlier guard
@@ -55,9 +60,22 @@ class LyricClock(
     private var glideStartNanos: Long = 0L
     private var glideOffsetMs: Double = 0.0
     private var gliding: Boolean = false
+    private var announcedGlide: Boolean = false
     private var lastSpeedHint: Float = 1.0f
 
     val currentMs: Long get() = displayedMs.toLong().coerceAtLeast(0L)
+
+    fun restart(nowNanos: Long = System.nanoTime()) {
+        if (!initialized) return
+        lastFrameNanos = nowNanos
+        gliding = false
+        announcedGlide = false
+        glideStartNanos = 0L
+        glideOffsetMs = 0.0
+        suspectMs = Double.NaN
+        suspectNanos = 0L
+        rejections = 0
+    }
 
     fun observe(
         reportedMs: Long,
@@ -66,8 +84,9 @@ class LyricClock(
         discontinuity: Long,
         playbackSpeedHint: Float = 1.0f,
         active: Boolean = true,
+        nowNanos: Long = sampledAtNanos,
     ): Long {
-        val reported = reportedMs.coerceAtLeast(0L).toDouble()
+        val reported = reportedMs.toDouble()
         val sameDiscontinuity = initialized && discontinuity == lastDiscontinuity
         val clampedSpeedHint = playbackSpeedHint.coerceIn(MIN_RATE.toFloat(), MAX_RATE.toFloat())
 
@@ -76,11 +95,16 @@ class LyricClock(
             anchorMs = reported
             anchorNanos = sampledAtNanos
             displayedMs = reported
-            lastFrameNanos = sampledAtNanos
+            lastFrameNanos = nowNanos
             playing = isPlaying
             lastDiscontinuity = discontinuity
             lastSpeedHint = clampedSpeedHint
             rate = clampedSpeedHint.toDouble()
+            if (!isPlaying) {
+                heldAtMs = reported
+                heldAtNanos = maxOf(nowNanos, sampledAtNanos)
+                heldDiscontinuity = discontinuity
+            }
             resetHistory(reported, sampledAtNanos)
             return currentMs
         }
@@ -94,10 +118,18 @@ class LyricClock(
             rateSettled = false
             rejections = 0
             suspectMs = Double.NaN
+            suspectNanos = 0L
             anchorMs = reported
             anchorNanos = sampledAtNanos
+            if (!isPlaying) {
+                heldAtMs = reported
+                heldAtNanos = maxOf(nowNanos, sampledAtNanos)
+                heldDiscontinuity = discontinuity
+            } else {
+                heldDiscontinuity = Long.MIN_VALUE
+            }
             resetHistory(reported, sampledAtNanos)
-            jumpTo(reported, sampledAtNanos, allowGlide = active && isPlaying)
+            jumpTo(reported, nowNanos, allowGlide = active && isPlaying, isAnnounced = true)
             return currentMs
         }
 
@@ -107,6 +139,7 @@ class LyricClock(
             rateSettled = false
             rejections = 0
             suspectMs = Double.NaN
+            suspectNanos = 0L
             anchorMs = reported
             anchorNanos = sampledAtNanos
             resetHistory(reported, sampledAtNanos)
@@ -116,28 +149,59 @@ class LyricClock(
         playing = isPlaying
 
         if (!isPlaying) {
-            // Hold visual baseline on pause so text never jumps backward on pause/resume
-            if (wasPlaying) {
+            // Hold visual baseline on pause and advance heldAtNanos on EVERY paused observation so
+            // buffering/polling timestamps captured while paused can never cause a forward jump on resume.
+            if (wasPlaying || heldDiscontinuity != discontinuity) {
                 heldAtMs = displayedMs
                 heldDiscontinuity = discontinuity
             }
+            val latestPauseNanos = maxOf(nowNanos, sampledAtNanos)
+            if (latestPauseNanos > heldAtNanos) {
+                heldAtNanos = latestPauseNanos
+            }
             if (!active || abs(reported - displayedMs) > OUTLIER_MS) {
                 displayedMs = reported
+                heldAtMs = reported
                 anchorMs = reported
-                anchorNanos = sampledAtNanos
+                anchorNanos = latestPauseNanos
             }
             gliding = false
+            announcedGlide = false
+            suspectMs = Double.NaN
+            suspectNanos = 0L
+            rejections = 0
+            lastFrameNanos = nowNanos
             return currentMs
         }
 
-        // Resuming from pause with same discontinuity: ignore slightly stale initial report
+        // Resuming from pause with same discontinuity: any reading sampled at or before the last
+        // paused observation was taken standing still — anchor it at nowNanos instead of extrapolating
+        // across the pause duration, and never dip backward below heldAtMs.
         if (!wasPlaying && heldDiscontinuity == discontinuity) {
-            if (reported < heldAtMs && (heldAtMs - reported) <= 1_500.0) {
-                anchorMs = heldAtMs
-                anchorNanos = sampledAtNanos
-                lastFrameNanos = sampledAtNanos
+            val staleTimestamp = sampledAtNanos <= heldAtNanos
+            val effectiveAnchorNanos = if (staleTimestamp) nowNanos else minOf(sampledAtNanos, nowNanos)
+            val behindWithinTolerance = reported < heldAtMs && (heldAtMs - reported) <= 1_500.0
+            if (staleTimestamp || behindWithinTolerance) {
+                val baseMs = if (behindWithinTolerance) heldAtMs else maxOf(heldAtMs, reported)
+                anchorMs = baseMs
+                anchorNanos = effectiveAnchorNanos
+                lastFrameNanos = nowNanos
+                displayedMs = maxOf(displayedMs, baseMs)
+                resetHistory(baseMs, effectiveAnchorNanos)
+                heldDiscontinuity = Long.MIN_VALUE
                 return currentMs
             }
+            heldDiscontinuity = Long.MIN_VALUE
+            resetHistory(reported, effectiveAnchorNanos)
+            anchorMs = reported
+            anchorNanos = effectiveAnchorNanos
+            lastFrameNanos = nowNanos
+            if (!active) {
+                displayedMs = reported
+                gliding = false
+                announcedGlide = false
+            }
+            return currentMs
         }
 
         // Outlier rejection
@@ -152,6 +216,13 @@ class LyricClock(
             suspectMs = reported
             suspectNanos = sampledAtNanos
             rejections++
+        }
+
+        if (!active) {
+            displayedMs = reported
+            lastFrameNanos = nowNanos
+            gliding = false
+            announcedGlide = false
         }
 
         return currentMs
@@ -171,6 +242,7 @@ class LyricClock(
             val progress = (((nowNanos - glideStartNanos) / 1_000_000.0) / GLIDE_MS).toFloat()
             if (progress >= 1f) {
                 gliding = false
+                announcedGlide = false
                 displayedMs = target
             } else {
                 val eased = smoothstep(progress)
@@ -189,6 +261,7 @@ class LyricClock(
             }
             error >= GLIDE_FROM_MS -> {
                 gliding = true
+                announcedGlide = false
                 glideStartNanos = nowNanos
                 glideOffsetMs = displayedMs - target
             }
@@ -203,14 +276,21 @@ class LyricClock(
         return currentMs
     }
 
-    private fun jumpTo(targetMs: Double, nowNanos: Long, allowGlide: Boolean) {
+    private fun jumpTo(
+        targetMs: Double,
+        nowNanos: Long,
+        allowGlide: Boolean,
+        isAnnounced: Boolean,
+    ) {
         val offset = displayedMs - targetMs
         if (!allowGlide || abs(offset) > GLIDE_MAX_MS || abs(offset) < 12.0) {
             gliding = false
+            announcedGlide = false
             displayedMs = targetMs
             lastFrameNanos = nowNanos
         } else {
             gliding = true
+            announcedGlide = isAnnounced
             glideStartNanos = nowNanos
             glideOffsetMs = offset
             lastFrameNanos = nowNanos
@@ -220,7 +300,7 @@ class LyricClock(
     private fun acceptReading(reportedMs: Double, sampledAtNanos: Long) {
         rejections = 0
         suspectMs = Double.NaN
-        if (gliding && reportedMs < displayedMs) {
+        if (gliding && !announcedGlide && reportedMs < displayedMs) {
             gliding = false
         }
         anchorMs = reportedMs
@@ -317,13 +397,15 @@ fun rememberLyricClock(
 ): MutableLongState {
     val engine = remember(trackKey) { LyricClock(initialRate = playbackSpeed.toDouble()) }
     val clockState = remember(trackKey) {
-        mutableLongStateOf((progressProvider().positionMs + offsetMs).coerceAtLeast(0L))
+        val initial = Snapshot.withoutReadObservation { progressProvider() }
+        mutableLongStateOf((initial.positionMs + offsetMs).coerceAtLeast(0L))
     }
     val currentProgressProvider by rememberUpdatedState(progressProvider)
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     LaunchedEffect(trackKey, offsetMs, isPlaying, playbackSpeed, active) {
         snapshotFlow { currentProgressProvider() }.collect { p ->
-            val effectiveReported = (p.positionMs + offsetMs).coerceAtLeast(0L)
+            val effectiveReported = p.positionMs + offsetMs
             val discontinuity = LyricClock.packDiscontinuity(p.seekGeneration, offsetMs)
             val next = engine.observe(
                 reportedMs = effectiveReported,
@@ -332,18 +414,22 @@ fun rememberLyricClock(
                 discontinuity = discontinuity,
                 playbackSpeedHint = playbackSpeed,
                 active = active,
+                nowNanos = System.nanoTime(),
             )
             clockState.longValue = next
         }
     }
 
     val currentActive by rememberUpdatedState(active)
-    LaunchedEffect(trackKey, isPlaying, active) {
+    LaunchedEffect(trackKey, isPlaying, active, lifecycleOwner) {
         if (!isPlaying || !active) return@LaunchedEffect
-        while (currentActive) {
-            withFrameNanos { frameNanos ->
-                val now = LyricClock.frameNowNanos(frameNanos)
-                clockState.longValue = engine.advance(now)
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            engine.restart(System.nanoTime())
+            while (currentActive) {
+                withFrameNanos { frameNanos ->
+                    val now = LyricClock.frameNowNanos(frameNanos)
+                    clockState.longValue = engine.advance(now)
+                }
             }
         }
     }

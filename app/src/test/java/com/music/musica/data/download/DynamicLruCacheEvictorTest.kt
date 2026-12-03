@@ -170,4 +170,148 @@ class DynamicLruCacheEvictorTest {
         evictor.applyNow(proxy)
         assertEquals(listOf(s1), removed)
     }
+
+    @Test
+    fun concurrentExternalRemovalDuringEvictionDoesNotReinsertGhostSpan() {
+        val evictor = DynamicLruCacheEvictor(
+            maxBytes = 25L,
+            headBytes = 0L,
+            headBudgetBytes = 0L,
+        )
+        val removed = mutableListOf<CacheSpan>()
+        lateinit var proxy: Cache
+        var externallyRemovedDuringCall = false
+        proxy = Proxy.newProxyInstance(
+            Cache::class.java.classLoader,
+            arrayOf(Cache::class.java),
+        ) { _, method, args ->
+            if (method.name == "removeSpan") {
+                val s = args[0] as CacheSpan
+                if (!externallyRemovedDuringCall) {
+                    // Simulate another thread deleting the span while removeSpan is in flight,
+                    // followed by removeSpan throwing/failing without re-invoking onSpanRemoved.
+                    externallyRemovedDuringCall = true
+                    evictor.onSpanRemoved(proxy, s)
+                } else {
+                    removed.add(s)
+                    evictor.onSpanRemoved(proxy, s)
+                }
+                null
+            } else {
+                throw UnsupportedOperationException("Unexpected Cache method: ${method.name}")
+            }
+        } as Cache
+
+        val s1 = span("ghost_race", position = 0L, length = 30L, touchedAt = 1L)
+        evictor.onSpanAdded(proxy, s1)
+
+        // A subsequent applyNow must NOT try to evict s1 again as a ghost entry
+        evictor.applyNow(proxy)
+        assertTrue("Externally removed span must not be re-inserted as a ghost entry: $removed", removed.isEmpty())
+    }
+
+    @Test
+    fun applyNow_evictsMoreThan2048SpansWhenCeilingLoweredDramatically() {
+        val totalSpans = 2_600
+        val evictor = DynamicLruCacheEvictor(
+            maxBytes = 10_000L,
+            headBytes = 0L,
+            headBudgetBytes = 0L,
+        )
+        val removed = mutableListOf<CacheSpan>()
+        val cache = fakeCache(evictor, removed)
+
+        for (i in 1..totalSpans) {
+            evictor.onSpanAdded(cache, span("k$i", position = 0L, length = 1L, touchedAt = i.toLong()))
+        }
+        assertTrue(removed.isEmpty())
+
+        // Lower ceiling from 10_000 -> 100 (requires evicting 2_500 spans, exceeding old 2_048 hard cap)
+        evictor.maxBytes = 100L
+        evictor.applyNow(cache)
+
+        assertEquals(2_500, removed.size)
+    }
+
+    @Test
+    fun evictCache_catchesCacheExceptionAndContinuesEvictingRemainingSpans() {
+        val evictor = DynamicLruCacheEvictor(
+            maxBytes = 100L,
+            headBytes = 0L,
+            headBudgetBytes = 0L,
+        )
+        val removed = mutableListOf<CacheSpan>()
+        lateinit var proxy: Cache
+        proxy = Proxy.newProxyInstance(
+            Cache::class.java.classLoader,
+            arrayOf(Cache::class.java),
+        ) { _, method, args ->
+            if (method.name == "removeSpan") {
+                val s = args[0] as CacheSpan
+                if (s.key == "failing_span") {
+                    throw Cache.CacheException("Simulated disk error")
+                }
+                removed.add(s)
+                evictor.onSpanRemoved(proxy, s)
+                null
+            } else {
+                throw UnsupportedOperationException("Unexpected Cache method: ${method.name}")
+            }
+        } as Cache
+
+        val bad = span("failing_span", position = 0L, length = 40L, touchedAt = 1L)
+        val good = span("good_span", position = 0L, length = 40L, touchedAt = 2L)
+        evictor.onSpanAdded(proxy, bad)
+        evictor.onSpanAdded(proxy, good)
+
+        evictor.maxBytes = 50L
+        evictor.applyNow(proxy)
+
+        assertEquals(listOf(good), removed)
+    }
+
+    @Test
+    fun protectedHeadLockedDuringEvictionRemainsProtectedWhenUnlockedLater() {
+        val evictor = DynamicLruCacheEvictor(
+            maxBytes = 50L,
+            headBytes = 10L,
+            headBudgetBytes = 25L,
+        )
+        var headLocked = true
+        val removed = mutableListOf<CacheSpan>()
+        lateinit var proxy: Cache
+        proxy = Proxy.newProxyInstance(
+            Cache::class.java.classLoader,
+            arrayOf(Cache::class.java),
+        ) { _, method, args ->
+            if (method.name == "removeSpan") {
+                val s = args[0] as CacheSpan
+                if (s.key == "head_a" && headLocked) {
+                    return@newProxyInstance null
+                }
+                removed.add(s)
+                evictor.onSpanRemoved(proxy, s)
+                null
+            } else {
+                throw UnsupportedOperationException(method.name)
+            }
+        } as Cache
+
+        val headA = span("head_a", position = 0L, length = 20L, touchedAt = 1L)
+        evictor.onSpanAdded(proxy, headA)
+
+        // Attempt to shrink below headA while headA is locked; skipped protected head is restored cleanly
+        evictor.maxBytes = 10L
+        evictor.applyNow(proxy)
+        assertTrue(removed.isEmpty())
+
+        // Restore ceiling and add a tail; when trimming to 30, tail must be evicted before headA
+        headLocked = false
+        evictor.maxBytes = 50L
+        val tailB = span("tail_b", position = 20L, length = 20L, touchedAt = 2L)
+        evictor.onSpanAdded(proxy, tailB)
+        evictor.maxBytes = 25L
+        evictor.applyNow(proxy)
+        assertEquals(listOf(tailB), removed)
+    }
 }

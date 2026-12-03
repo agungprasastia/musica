@@ -97,4 +97,181 @@ class MediaNotificationAndDeepLinkTest {
         assertTrue(MusicaSessionCommands.CMD_TOGGLE_FAVORITE in actions)
         assertTrue(MusicaSessionCommands.CMD_TOGGLE_SHUFFLE in actions)
     }
+
+    @Test
+    fun evaluateControllerAccess_allowsSelfNotificationTrustedSystemAndRejectsSpoofedThirdPartyApps() {
+        val ownPkg = "com.music.musica"
+        val ownUid = 10123
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.SELF,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = ownPkg,
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = ownUid,
+                ownUid = ownUid,
+            ),
+        )
+        // Android 11+ spoofing: foreign UID claiming our own package name MUST be REJECTED!
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.REJECTED,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = ownPkg,
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = 10999,
+                ownUid = ownUid,
+                isPackageNameVerified = false,
+            ),
+        )
+        // Genuine in-process Media3 MediaNotificationController (ownUid) -> NOTIFICATION
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.NOTIFICATION,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = ownPkg,
+                ownPackage = ownPkg,
+                isMediaNotificationController = true,
+                uid = ownUid,
+                ownUid = ownUid,
+            ),
+        )
+        // Spoofed MediaNotificationController hint from foreign UID MUST be REJECTED!
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.REJECTED,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = ownPkg,
+                ownPackage = ownPkg,
+                isMediaNotificationController = true,
+                uid = 10999,
+                ownUid = ownUid,
+                isPackageNameVerified = false,
+            ),
+        )
+        // Verified system package is allowed; unverified spoofed com.android.bluetooth MUST be REJECTED!
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.TRUSTED_SYSTEM,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = "com.android.bluetooth",
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = 1002,
+                ownUid = ownUid,
+                isPackageNameVerified = true,
+            ),
+        )
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.REJECTED,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = "com.android.bluetooth",
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = 10999,
+                ownUid = ownUid,
+                isPackageNameVerified = false,
+            ),
+        )
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.TRUSTED_SYSTEM,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = "android",
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = android.os.Process.SYSTEM_UID,
+                ownUid = ownUid,
+            ),
+        )
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.TRUSTED_SYSTEM,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = "com.oem.watch.companion",
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = 10444,
+                ownUid = ownUid,
+                isTrusted = true,
+            ),
+        )
+        // Verified Android Auto / companion allowed; unverified spoofing MUST be REJECTED!
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.TRUSTED_SYSTEM,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = "com.android.car.media",
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = 10555,
+                ownUid = ownUid,
+                isAutomotive = true,
+                isPackageNameVerified = true,
+            ),
+        )
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.REJECTED,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = "com.android.car.media",
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = 10999,
+                ownUid = ownUid,
+                isAutomotive = true,
+                isPackageNameVerified = false,
+            ),
+        )
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.TRUSTED_SYSTEM,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = "com.google.android.projection.gearhead",
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = 10666,
+                ownUid = ownUid,
+                isAutoCompanion = true,
+                isPackageNameVerified = true,
+            ),
+        )
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.REJECTED,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = "com.google.android.projection.gearhead",
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = 10999,
+                ownUid = ownUid,
+                isAutoCompanion = true,
+                isPackageNameVerified = false,
+            ),
+        )
+        // API 26-27 legacy null-caller framework dispatch allowed; rejected on API 28+
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.TRUSTED_SYSTEM,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = "android.media.session.MediaController",
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = -1,
+                ownUid = ownUid,
+                sdkInt = 27,
+            ),
+        )
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.REJECTED,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = "android.media.session.MediaController",
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = -1,
+                ownUid = ownUid,
+                sdkInt = 28,
+            ),
+        )
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.REJECTED,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = "com.evil.rogueapp",
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = 10999,
+                ownUid = ownUid,
+            ),
+        )
+    }
 }

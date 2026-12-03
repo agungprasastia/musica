@@ -10,6 +10,11 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class CrossfadeStateMachineTest {
 
+    private fun CrossfadeStateMachine.beginFadeForTest(targetIndex: Int) {
+        beginArming(targetIndex)
+        assertTrue(markReadyAndBeginFade(targetIndex))
+    }
+
     @Test
     fun normalFadeCompletesAndSwaps() {
         val sm = CrossfadeStateMachine()
@@ -22,9 +27,10 @@ class CrossfadeStateMachineTest {
                 durationMs = 180_000L,
                 positionMs = 175_000L,
                 nextIndex = 2,
+                currentIndex = 1,
             ),
         )
-        sm.begin(targetIndex = 2)
+        sm.beginFadeForTest(targetIndex = 2)
         assertEquals(CrossfadePhase.FADING, sm.status.phase)
         assertEquals(2, sm.status.targetIndex)
 
@@ -38,7 +44,7 @@ class CrossfadeStateMachineTest {
     @Test
     fun interruptionCancelsFadeAndRestoresActiveGain() {
         val sm = CrossfadeStateMachine()
-        sm.begin(targetIndex = 1)
+        sm.beginFadeForTest(targetIndex = 1)
         sm.advance(0.4f)
         sm.cancel()
 
@@ -56,6 +62,7 @@ class CrossfadeStateMachineTest {
         assertFalse(sm.canStart(6, true, false, true, 180_000L, 175_000L, 1))
         assertFalse(sm.canStart(6, false, false, false, 180_000L, 175_000L, 1))
         assertFalse(sm.canStart(6, true, false, false, 180_000L, 175_000L, null))
+        assertFalse(sm.canStart(6, true, false, false, 180_000L, 175_000L, nextIndex = 0, currentIndex = 0))
     }
 
     @Test
@@ -92,7 +99,7 @@ class CrossfadeStateMachineTest {
     @Test
     fun tryClaimSwap_isStrictlySingleOwnerAcrossConcurrentThreads() {
         val sm = CrossfadeStateMachine()
-        sm.begin(targetIndex = 3)
+        sm.beginFadeForTest(targetIndex = 3)
         sm.advance(0.85f)
 
         val threadCount = 8
@@ -126,7 +133,7 @@ class CrossfadeStateMachineTest {
         val sm = CrossfadeStateMachine()
         assertFalse(sm.tryClaimSwap(1))
 
-        sm.begin(targetIndex = 4)
+        sm.beginFadeForTest(targetIndex = 4)
         assertFalse(sm.tryClaimSwap(3))
         assertTrue(sm.tryClaimSwap(4))
         assertFalse(sm.tryClaimSwap(4))
@@ -160,9 +167,9 @@ class CrossfadeStateMachineTest {
         assertEquals(0f, start.effectiveIncomingGain, 1e-4f)
 
         val mid = CrossfadeCurve.equalPowerGains(0.5f)
-        assertTrue("Midpoint trim must attenuate overlap", mid.headroomTrim < 0.85f && mid.headroomTrim > 0.83f)
+        assertTrue("Midpoint trim must attenuate overlap (got ${mid.headroomTrim})", mid.headroomTrim in 0.70f..0.72f)
         val combinedMidPeak = mid.effectiveOutgoingGain + mid.effectiveIncomingGain
-        assertTrue("Combined effective peak must stay <= 1.19x (got $combinedMidPeak)", combinedMidPeak <= 1.19f)
+        assertTrue("Combined effective peak must stay <= 1.001x (got $combinedMidPeak)", combinedMidPeak <= 1.001f)
 
         val end = CrossfadeCurve.equalPowerGains(1f)
         assertEquals(1f, end.headroomTrim, 1e-4f)
@@ -170,12 +177,58 @@ class CrossfadeStateMachineTest {
         assertEquals(1f, end.effectiveIncomingGain, 1e-4f)
 
         val sm = CrossfadeStateMachine()
-        sm.begin(targetIndex = 1)
+        sm.beginFadeForTest(targetIndex = 1)
         sm.advance(0.5f)
         assertEquals(mid.headroomTrim, sm.status.headroomTrim, 1e-4f)
-        assertTrue(sm.status.effectiveOutgoingGain + sm.status.effectiveIncomingGain <= 1.19f)
+        assertTrue(sm.status.effectiveOutgoingGain + sm.status.effectiveIncomingGain <= 1.001f)
 
         sm.advance(1.0f)
         assertEquals(1f, sm.status.headroomTrim, 1e-4f)
+    }
+
+    @Test
+    fun canStart_honorsLeadTimeWindowBeforeFadeBegins() {
+        val sm = CrossfadeStateMachine()
+        // 7s remaining on a 6s crossfade: does not start without lead time, starts with 1.5s lead time
+        assertFalse(
+            sm.canStart(
+                crossfadeSeconds = 6,
+                isPlaying = true,
+                repeatOne = false,
+                sleepAfterTrack = false,
+                durationMs = 180_000L,
+                positionMs = 173_000L,
+                nextIndex = 1,
+                currentIndex = 0,
+                leadTimeMs = 0L,
+            ),
+        )
+        assertTrue(
+            sm.canStart(
+                crossfadeSeconds = 6,
+                isPlaying = true,
+                repeatOne = false,
+                sleepAfterTrack = false,
+                durationMs = 180_000L,
+                positionMs = 173_000L,
+                nextIndex = 1,
+                currentIndex = 0,
+                leadTimeMs = 1_500L,
+            ),
+        )
+        // 8s remaining is still outside 6s + 1.5s lead window
+        assertFalse(
+            sm.canStart(
+                crossfadeSeconds = 6,
+                isPlaying = true,
+                repeatOne = false,
+                sleepAfterTrack = false,
+                durationMs = 180_000L,
+                positionMs = 172_000L,
+                nextIndex = 1,
+                currentIndex = 0,
+                leadTimeMs = 1_500L,
+            ),
+        )
     }
 }

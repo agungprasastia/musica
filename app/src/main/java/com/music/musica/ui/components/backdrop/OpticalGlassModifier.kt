@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -228,7 +229,7 @@ fun Modifier.opticalLiquidGlass(
     hazeState: HazeState,
     enabled: Boolean = LocalLiquidGlassEnabled.current,
     onDarkBackdrop: Boolean = false,
-    exportTo: AppBackdropLayer? = LocalGlassExport.current,
+    exportTo: AppBackdropLayer? = null,
 ): Modifier {
     val backdrop = LocalAppBackdrop.current
     val performanceMode = LocalGlassPerformanceMode.current
@@ -259,6 +260,19 @@ fun Modifier.opticalLiquidGlass(
 
     val surfaceLayer = rememberGraphicsLayer()
     var selfCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            selfCoords = null
+        }
+    }
+    DisposableEffect(exportTo) {
+        if (exportTo != null) {
+            exportTo.coordinates = selfCoords?.takeIf { it.isAttached }
+        }
+        onDispose {
+            exportTo?.clearRecordingState()
+        }
+    }
 
     val dispersionShader = remember(tier) {
         if (tier == GlassRenderTier.OPTICAL_AGSL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -321,10 +335,17 @@ fun Modifier.opticalLiquidGlass(
                 return@drawBehind
             }
 
-            val myRoot = myCoords.positionInRoot()
-            val bgRoot = bgCoords.positionInRoot()
-            val dx = myRoot.x - bgRoot.x
-            val dy = myRoot.y - bgRoot.y
+            // Transform into backdrop's local space so ancestor scaling (e.g. NowPlaying opening)
+            // never misaligns the refracted sample window.
+            val localInBackdrop = runCatching {
+                bgCoords.localPositionOf(myCoords, Offset.Zero)
+            }.getOrElse {
+                val myRoot = myCoords.positionInRoot()
+                val bgRoot = bgCoords.positionInRoot()
+                Offset(myRoot.x - bgRoot.x, myRoot.y - bgRoot.y)
+            }
+            val dx = localInBackdrop.x
+            val dy = localInBackdrop.y
 
             val scaledW = (size.width * scale).roundToInt().coerceAtLeast(1)
             val scaledH = (size.height * scale).roundToInt().coerceAtLeast(1)
@@ -368,7 +389,7 @@ fun Modifier.opticalLiquidGlass(
 
                 if (!renderCache.matchesEffect(scaledW, scaledH, blurPx, tl, tr, br, bl, refrHeight, refrAmount)) {
                     val baseEffect = Api31Effects.blurWithVibrancy(blurPx, vibrancyFilter)
-                    val finalEffect = if (useDispersion && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val finalEffect = if (useDispersion) {
                         Api33Shaders.chainDispersion(
                             shader = dispersionShader,
                             input = baseEffect,
@@ -416,7 +437,7 @@ fun Modifier.opticalLiquidGlass(
                         drawRect(brush = sheenBrush)
                     }
                 }
-                exportTo.hasRecorded = true
+                if (!exportTo.hasRecorded) exportTo.hasRecorded = true
                 drawLayer(exportTo.graphicsLayer)
             } else {
                 // Host modifier already applies .clip(shape); avoid redundant stencil path clip.

@@ -324,4 +324,69 @@ class QueueManagerTest {
         assertEquals(1, qm.queue.count { it.videoId == "A" })
         assertEquals("A", qm.currentSong?.videoId)
     }
+
+    @Test
+    fun restore_preservesCanonicalShuffleOrderSoUnshuffleWorksAfterProcessDeath() {
+        val original = QueueManager(Random(123))
+        val tracks = (1..6).map { song("s$it") }
+        original.setQueue(tracks, startIndex = 0)
+        original.toggleShuffle()
+        assertTrue(original.shuffleEnabled)
+        val shuffledIds = original.queue.map { it.videoId }
+        assertTrue(shuffledIds != tracks.map { it.videoId })
+
+        val restored = QueueManager(Random(123))
+        restored.restore(
+            songs = original.queue,
+            currentIndex = original.currentIndex,
+            shuffleEnabled = original.shuffleEnabled,
+            repeatMode = original.repeatMode,
+            tiers = original.items.map { it.tier },
+            entryIds = original.items.map { it.entryId },
+            canonicalIndices = original.exportCanonicalIndices(),
+            originalOrderKeys = original.exportOriginalOrderKeys(),
+        )
+        assertTrue(restored.shuffleEnabled)
+        assertEquals(shuffledIds, restored.queue.map { it.videoId })
+
+        // Turning shuffle off on the restored queue must recover the canonical album order
+        restored.toggleShuffle()
+        assertFalse(restored.shuffleEnabled)
+        assertEquals(tracks.map { it.videoId }, restored.queue.map { it.videoId })
+    }
+
+    @Test
+    fun move_acrossTierBoundariesUpdatesTierToPreserveInvariant() {
+        val qm = QueueManager()
+        qm.setQueue(listOf(song("c1"), song("c2"), song("c3")), startIndex = 0)
+        qm.playNext(song("u1"))
+        qm.appendAutoplaySongs(listOf(song("a1"), song("a2")))
+        // Timeline: [c1(0,C), u1(1,U), c2(2,C), c3(3,C), a1(4,A), a2(5,A)]
+
+        // Drag autoplay track a1 right after current (into USER_QUEUE zone before u1) -> becomes USER_QUEUE
+        qm.move(fromIndex = 4, toIndex = 1)
+        assertEquals("a1", qm.items[1].song.videoId)
+        assertEquals(QueueTier.USER_QUEUE, qm.items[1].tier)
+
+        // Drag u1 (now at index 2) down to index 5 (after a2) -> becomes AUTOPLAY so tiers stay monotonic
+        qm.move(fromIndex = 2, toIndex = 5)
+        val upcomingTiers = qm.items.drop(qm.currentIndex + 1).map { it.tier.ordinal }
+        assertEquals("Upcoming tiers must remain monotonically non-decreasing", upcomingTiers.sorted(), upcomingTiers)
+    }
+
+    @Test
+    fun playNextAndAddToQueue_onEmptyQueuePreserveShuffleModeAndExactOrder() {
+        val qm1 = QueueManager()
+        qm1.setInitialModes(shuffleEnabled = true, repeatMode = RepeatMode.ALL)
+        qm1.playNext(song("A"))
+        assertTrue("playNext on empty queue must not reset shuffleEnabled", qm1.shuffleEnabled)
+        assertEquals(listOf("A"), qm1.queue.map { it.videoId })
+
+        val qm2 = QueueManager()
+        qm2.setInitialModes(shuffleEnabled = true, repeatMode = RepeatMode.OFF)
+        qm2.addAllToQueue(listOf(song("X"), song("Y"), song("Z")))
+        assertTrue("addAllToQueue on empty queue must preserve shuffleEnabled", qm2.shuffleEnabled)
+        assertEquals(listOf("X", "Y", "Z"), qm2.queue.map { it.videoId })
+        assertEquals(0, qm2.currentIndex)
+    }
 }

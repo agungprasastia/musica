@@ -15,16 +15,113 @@ import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.innertubex.extraction.TokenProvider
 import com.metrolist.innertubex.extraction.YtConfigParserImpl
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
-import com.metrolist.innertubex.models.YouTubeClient
 import com.metrolist.innertubex.models.YouTubeLocale
 import com.music.musica.core.network.HttpClients
+import com.music.musica.core.network.monotonicNowMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.IOException
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Tracks InnerTubeX-minted URLs and per-video excluded client profiles using a monotonic clock.
+ * Ensures a refusal for a fallback or stale URL never poisons an unrelated InnerTubeX profile.
+ */
+internal class MintedClientTracker(
+    private val clockMs: () -> Long = ::monotonicNowMs,
+    private val excludedTtlMs: Long = EXCLUDED_CLIENT_TTL_MS,
+    private val maxTracked: Int = MAX_TRACKED_EXCLUSIONS,
+    private val maxMintedUrls: Int = MAX_MINTED_URLS,
+) {
+    private data class MintedStream(val videoId: String, val profileId: String)
+
+    private val excludedClients = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
+    private val mintedByUrlLock = Any()
+    private val mintedByUrl = object : LinkedHashMap<String, MintedStream>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MintedStream>?): Boolean =
+            size > maxMintedUrls
+    }
+
+    fun recordMinted(url: String, videoId: String, profileId: String) {
+        if (url.isBlank() || profileId.isBlank()) return
+        synchronized(mintedByUrlLock) {
+            mintedByUrl[url] = MintedStream(videoId = videoId, profileId = profileId)
+        }
+    }
+
+    /**
+     * Records a server refusal for [url] only if it was actually minted by InnerTubeX for [videoId].
+     * @return the excluded `profileId`, or `null` if [url] did not come from InnerTubeX for [videoId].
+     */
+    fun onRefused(videoId: String, url: String): String? {
+        val minted = synchronized(mintedByUrlLock) {
+            val existing = mintedByUrl[url] ?: return null
+            if (existing.videoId != videoId) return null
+            mintedByUrl.remove(url)
+            existing
+        }
+        val now = clockMs()
+        excludedClients.compute(videoId) { _, existing ->
+            val map = existing ?: ConcurrentHashMap()
+            map[minted.profileId] = now + excludedTtlMs
+            map
+        }
+        if (excludedClients.size > maxTracked) {
+            for (key in excludedClients.keys.toList()) {
+                excludedClients.computeIfPresent(key) { _, map ->
+                    map.entries.removeIf { it.value <= now }
+                    if (map.isEmpty()) null else map
+                }
+            }
+            if (excludedClients.size > maxTracked) {
+                val eldestKey = excludedClients.entries
+                    .asSequence()
+                    .filter { it.key != videoId }
+                    .minByOrNull { entry -> entry.value.values.maxOrNull() ?: Long.MIN_VALUE }
+                    ?.key
+                if (eldestKey != null) {
+                    excludedClients.remove(eldestKey)
+                }
+            }
+        }
+        return minted.profileId
+    }
+
+    fun activeExcludedClients(videoId: String): Set<String> {
+        val now = clockMs()
+        var active: Set<String> = emptySet()
+        excludedClients.computeIfPresent(videoId) { _, map ->
+            map.entries.removeIf { it.value <= now }
+            if (map.isEmpty()) {
+                null
+            } else {
+                active = map.keys.toSet()
+                map
+            }
+        }
+        return active
+    }
+
+    fun clear() {
+        excludedClients.clear()
+        synchronized(mintedByUrlLock) {
+            mintedByUrl.clear()
+        }
+    }
+
+    companion object {
+        const val EXCLUDED_CLIENT_TTL_MS = 10 * 60 * 1000L
+        const val MAX_TRACKED_EXCLUSIONS = 128
+        const val MAX_MINTED_URLS = 256
+    }
+}
 
 /**
  * Primary YouTube stream extractor backed by the open-source InnerTubeX library.
@@ -36,12 +133,14 @@ class InnerTubeXSource(
     private val languageProvider: () -> String = { "en" },
     private val regionProvider: () -> String = { "US" },
     tokenProvider: TokenProvider,
+    private val onSessionReset: () -> Unit = {},
 ) : StreamSource {
 
     override val name: String = "InnerTubeX"
+    override val maxResolveAttempts: Int = 3
 
     private val prefs = context.getSharedPreferences("musica_itx_config", Context.MODE_PRIVATE)
-    private val playerCacheDir = File(context.filesDir, "itx_players").apply { mkdirs() }
+    private val playerCacheDir = resolveNoBackupPlayerCacheDir(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val logger = InnerTubeLogger { event ->
@@ -77,47 +176,55 @@ class InnerTubeXSource(
         logger = logger,
     )
 
-    private val excludedClients = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
-    private val lastProfileByVideo = ConcurrentHashMap<String, String>()
+    private val clientTracker = MintedClientTracker()
+    private var lastSyncedCookie: String? = null
+    private var prewarmJob: Job? = null
 
-    fun prewarmAsync() {
-        scope.launch {
-            runCatching {
-                cipherService.setPreprocessedPlayerCache(::readPlayerCache, ::writePlayerCache)
-                syncContext()
-                extractor.prewarm()
-            }.onFailure { Log.w(TAG, "Prewarm skipped: ${it.message}") }
+    private val playerCacheInitJob = scope.launch {
+        runCatching {
+            cipherService.setPreprocessedPlayerCache(::readPlayerCache, ::writePlayerCache)
         }
     }
 
+    fun prewarmAsync(delayMs: Long = 0L) {
+        prewarmJob?.cancel()
+        prewarmJob = scope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            try {
+                playerCacheInitJob.join()
+                syncContext()
+                extractor.prewarm()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "Prewarm skipped: ${e.message}")
+            }
+        }
+    }
+
+    override fun onSessionChanged() {
+        clientTracker.clear()
+        clearInnerTubeSession()
+        onSessionReset()
+        prewarmAsync()
+    }
+
     override fun onStreamRefused(videoId: String, stream: ResolvedStream) {
-        val profileId = lastProfileByVideo[videoId]
-            ?: stream.sourceClient.removePrefix("InnerTubeX:").takeIf { it.isNotBlank() && it != stream.sourceClient }
-            ?: return
-        val now = System.currentTimeMillis()
-        val perVideo = excludedClients.computeIfAbsent(videoId) { ConcurrentHashMap() }
-        perVideo[profileId] = now + EXCLUDED_CLIENT_TTL_MS
-        if (excludedClients.size > MAX_TRACKED_EXCLUSIONS) {
-            excludedClients.entries.removeIf { entry ->
-                entry.value.entries.removeIf { it.value <= now }
-                entry.value.isEmpty()
+        val profileId = clientTracker.onRefused(videoId = videoId, url = stream.url) ?: return
+        scope.launch {
+            try {
+                cipherService.refreshAfterStreamRejection()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "Cipher refresh after rejection failed: ${e.message}")
             }
         }
         Log.w(TAG, "Excluding refused InnerTubeX client profile '$profileId' for $videoId")
     }
 
-    private fun activeExcludedClients(videoId: String): Set<String> {
-        val map = excludedClients[videoId] ?: return emptySet()
-        val now = System.currentTimeMillis()
-        map.entries.removeIf { it.value <= now }
-        if (map.isEmpty()) {
-            excludedClients.remove(videoId, map)
-            return emptySet()
-        }
-        return map.keys.toSet()
-    }
-
     override suspend fun resolve(videoId: String, maxKbps: Int): ResolvedStream? {
+        playerCacheInitJob.join()
         syncContext()
         val quality = when {
             maxKbps <= 80 -> AudioQuality.LOW
@@ -131,7 +238,7 @@ class InnerTubeXSource(
             extractor.extract(
                 videoId = videoId,
                 hints = hints,
-                excludedClients = activeExcludedClients(videoId),
+                excludedClients = clientTracker.activeExcludedClients(videoId),
                 audioQuality = quality,
                 clientPlaybackNonce = generateClientPlaybackNonce(),
             )
@@ -144,8 +251,11 @@ class InnerTubeXSource(
             }
             // Fall through to NewPipeFallbackSource instead of short-circuiting on client-catalog refusal.
             return null
-        } catch (t: Throwable) {
-            Log.w(TAG, "InnerTubeExtractor error for $videoId (${t::class.simpleName}): ${t.message}")
+        } catch (le: LinkageError) {
+            Log.w(TAG, "InnerTubeExtractor linkage error for $videoId: ${le.message}")
+            throw IOException("InnerTubeExtractor linkage failure", le)
+        } catch (e: Exception) {
+            Log.w(TAG, "InnerTubeExtractor error for $videoId (${e::class.simpleName}): ${e.message}")
             return null
         } ?: return null
 
@@ -154,7 +264,7 @@ class InnerTubeXSource(
             return null
         }
 
-        lastProfileByVideo[videoId] = stream.profileId
+        clientTracker.recordMinted(url = stream.audioUrl, videoId = videoId, profileId = stream.profileId)
         return ResolvedStream(
             videoId = videoId,
             url = stream.audioUrl,
@@ -168,9 +278,23 @@ class InnerTubeXSource(
     }
 
     @Synchronized
+    private fun clearInnerTubeSession() {
+        lastSyncedCookie = null
+        innerTube.cookie = null
+        innerTube.visitorData = null
+    }
+
+    @Synchronized
     private fun syncContext() {
-        innerTube.cookie = cookieProvider()
-        innerTube.visitorData = visitorDataProvider()
+        val cookie = cookieProvider()?.takeIf { it.isNotBlank() }
+        val visitorData = visitorDataProvider()?.takeIf { it.isNotBlank() }
+        if (cookie != lastSyncedCookie) {
+            clientTracker.clear()
+            lastSyncedCookie = cookie
+        }
+        innerTube.cookie = cookie
+        // Explicitly sync null when visitorData is absent so stale session visitorData is cleared cleanly.
+        innerTube.visitorData = visitorData
         innerTube.locale = YouTubeLocale(gl = regionProvider(), hl = languageProvider())
     }
 
@@ -195,53 +319,35 @@ class InnerTubeXSource(
             ?.forEach { it.delete() }
     }
 
-    internal sealed interface PlayabilityRotationOutcome<out T> {
-        data class Playable<T>(val client: T) : PlayabilityRotationOutcome<T>
-        data class Unplayable(val error: StreamError) : PlayabilityRotationOutcome<Nothing>
-        data object CheckSkipped : PlayabilityRotationOutcome<Nothing>
-    }
-
     companion object {
         private const val TAG = "MusicaITX"
-        private const val DEFAULT_CONFIG_URL =
-            "https://raw.githubusercontent.com/MetrolistGroup/innertubex/main/config/player-config.json"
-        private const val EXCLUDED_CLIENT_TTL_MS = 10 * 60 * 1000L
-        private const val MAX_TRACKED_EXCLUSIONS = 128
 
-        internal val AGE_GATE_ROTATION_CLIENTS: List<YouTubeClient> = listOf(
-            YouTubeClient.WEB_REMIX,
-            YouTubeClient.ANDROID_MUSIC,
-            YouTubeClient.WEB,
-        )
+        /**
+         * Faraday remote cipher registry URL matching `innertubex-android:v0.7.0`
+         * (`RemotePlayerConfigStore` + `GitHubPlayerConfigClient` require `https://`,
+         * `MetrolistGroup/faraday` host/path allowlist, and `/player_configs.json` suffix).
+         */
+        internal const val DEFAULT_CONFIG_URL =
+            "https://cdn.jsdelivr.net/gh/MetrolistGroup/faraday@main/registry/player_configs.json"
 
-        internal suspend fun <T> resolvePlayabilityWithRotation(
-            clients: List<T>,
-            checker: suspend (T) -> PlayabilityCheckResult?,
-        ): PlayabilityRotationOutcome<T> {
-            var lastRetriableError: StreamError? = null
-            for (client in clients) {
-                when (val result = checker(client)) {
-                    null -> return if (lastRetriableError != null) {
-                        PlayabilityRotationOutcome.Unplayable(lastRetriableError)
-                    } else {
-                        PlayabilityRotationOutcome.CheckSkipped
-                    }
-                    PlayabilityCheckResult.Playable -> return PlayabilityRotationOutcome.Playable(client)
-                    is PlayabilityCheckResult.Unplayable -> {
-                        val err = result.error
-                        if (err is StreamError.AgeRestricted || !err.isPermanent) {
-                            lastRetriableError = err
-                            continue
+        private fun resolveNoBackupPlayerCacheDir(context: Context): File {
+            val target = File(context.noBackupFilesDir, "itx_players").apply { mkdirs() }
+            val legacy = File(context.filesDir, "itx_players")
+            if (legacy.isDirectory && legacy.absolutePath != target.absolutePath) {
+                runCatching {
+                    legacy.listFiles()?.forEach { file ->
+                        val dest = File(target, file.name)
+                        if (file.isFile && !dest.exists()) {
+                            if (!file.renameTo(dest)) {
+                                file.copyTo(dest, overwrite = true)
+                                file.delete()
+                            }
                         }
-                        return PlayabilityRotationOutcome.Unplayable(err)
                     }
+                    legacy.deleteRecursively()
                 }
             }
-            return if (lastRetriableError != null) {
-                PlayabilityRotationOutcome.Unplayable(lastRetriableError)
-            } else {
-                PlayabilityRotationOutcome.CheckSkipped
-            }
+            return target
         }
     }
 }

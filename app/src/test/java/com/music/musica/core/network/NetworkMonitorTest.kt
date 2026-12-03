@@ -52,4 +52,37 @@ class NetworkMonitorTest {
             ),
         )
     }
+
+    @Test
+    fun resolveTypeOnLost_marksOfflineWhenLostNetworkIsStillReportedActiveOrNull() {
+        // Android often invokes onLost(net) while activeNetwork still returns net.
+        assertEquals(
+            NetworkType.OFFLINE,
+            NetworkMonitor.resolveTypeOnLost(
+                lostNetwork = "wifi-1",
+                activeNetwork = "wifi-1",
+                classifyActive = { NetworkType.WIFI },
+            ),
+        )
+        assertEquals(
+            NetworkType.OFFLINE,
+            NetworkMonitor.resolveTypeOnLost(
+                lostNetwork = "wifi-1",
+                activeNetwork = null,
+                classifyActive = { NetworkType.WIFI },
+            ),
+        )
+    }
+
+    @Test
+    fun resolveTypeOnLost_preservesSurvivingNetworkDuringHandoff() {
+        assertEquals(
+            NetworkType.CELLULAR,
+            NetworkMonitor.resolveTypeOnLost(
+                lostNetwork = "wifi-1",
+                activeNetwork = "cell-2",
+                classifyActive = { NetworkType.CELLULAR },
+            ),
+        )
+    }
 }

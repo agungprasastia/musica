@@ -480,8 +480,8 @@ internal fun GlassSelectionPill(
 
     val lensLayer = rememberGraphicsLayer()
     val clipPathObj = remember { Path() }
-    var clipPathW by remember { mutableStateOf(Float.NaN) }
-    var clipPathH by remember { mutableStateOf(Float.NaN) }
+    var clipPathW by remember { mutableFloatStateOf(Float.NaN) }
+    var clipPathH by remember { mutableFloatStateOf(Float.NaN) }
     var clipPathDir by remember { mutableStateOf<androidx.compose.ui.unit.LayoutDirection?>(null) }
     var selfCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
@@ -528,15 +528,17 @@ internal fun GlassSelectionPill(
                 lensLayer.record(size = IntSize(wPx, hPx)) {
                     val pageCoords = pageBackdrop.coordinates
                     if (pageBackdrop.hasRecorded && pageCoords != null && pageCoords.isAttached) {
-                        val pRoot = pageCoords.positionInRoot()
-                        translate(left = pRoot.x - myRoot.x, top = pRoot.y - myRoot.y) {
+                        val rel = runCatching { myCoords.localPositionOf(pageCoords, Offset.Zero) }
+                            .getOrElse { pageCoords.positionInRoot() - myRoot }
+                        translate(left = rel.x, top = rel.y) {
                             drawLayer(pageBackdrop.graphicsLayer)
                         }
                     }
                     val barCoords = barGlass.coordinates
                     if (barGlass.hasRecorded && barCoords != null && barCoords.isAttached) {
-                        val bRoot = barCoords.positionInRoot()
-                        translate(left = bRoot.x - myRoot.x, top = bRoot.y - myRoot.y) {
+                        val rel = runCatching { myCoords.localPositionOf(barCoords, Offset.Zero) }
+                            .getOrElse { barCoords.positionInRoot() - myRoot }
+                        translate(left = rel.x, top = rel.y) {
                             drawLayer(barGlass.graphicsLayer)
                         }
                     }
@@ -549,8 +551,9 @@ internal fun GlassSelectionPill(
                     }
                     val rowCoords = tabRow.coordinates
                     if (tabRow.hasRecorded && rowCoords != null && rowCoords.isAttached) {
-                        val rRoot = rowCoords.positionInRoot()
-                        translate(left = rRoot.x - myRoot.x, top = rRoot.y - myRoot.y) {
+                        val rel = runCatching { myCoords.localPositionOf(rowCoords, Offset.Zero) }
+                            .getOrElse { rowCoords.positionInRoot() - myRoot }
+                        translate(left = rel.x, top = rel.y) {
                             drawLayer(tabRow.graphicsLayer)
                         }
                     }

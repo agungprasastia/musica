@@ -183,11 +183,13 @@ internal fun NowPlayingTopHeader(
                 } else {
                     Modifier.pointerInput(reduceAnimation) {
                         val velocityTracker = VelocityTracker()
+                        var trackedY = 0f
                         var localDragY = 0f
                         try {
                             detectVerticalDragGestures(
                                 onDragStart = {
                                     velocityTracker.resetTracking()
+                                    trackedY = 0f
                                     val motion = currentSheetMotion
                                     if (motion != null) {
                                         motion.beginSheetDrag()
@@ -227,7 +229,8 @@ internal fun NowPlayingTopHeader(
                                     }
                                 },
                                 onVerticalDrag = { change, dragAmount ->
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    trackedY += dragAmount
+                                    velocityTracker.addPosition(change.uptimeMillis, Offset(0f, trackedY))
                                     val motion = currentSheetMotion
                                     if (motion != null) {
                                         motion.dragSheetBy(dragAmount)

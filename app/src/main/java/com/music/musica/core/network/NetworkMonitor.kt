@@ -36,7 +36,16 @@ class NetworkMonitor(context: Context) {
         }
 
         override fun onLost(network: Network) {
-            _networkType.value = currentType()
+            val active = connectivityManager.activeNetwork
+            _networkType.value = resolveTypeOnLost(
+                lostNetwork = network,
+                activeNetwork = active,
+                classifyActive = {
+                    active?.let { connectivityManager.getNetworkCapabilities(it) }
+                        ?.let(::classify)
+                        ?: NetworkType.OFFLINE
+                },
+            )
         }
     }
 
@@ -60,6 +69,17 @@ class NetworkMonitor(context: Context) {
     }
 
     internal companion object {
+        fun resolveTypeOnLost(
+            lostNetwork: Any,
+            activeNetwork: Any?,
+            classifyActive: () -> NetworkType,
+        ): NetworkType {
+            if (activeNetwork == null || activeNetwork == lostNetwork) {
+                return NetworkType.OFFLINE
+            }
+            return classifyActive()
+        }
+
         fun classifyCapabilities(
             hasInternet: Boolean,
             hasWifiOrEthernet: Boolean,

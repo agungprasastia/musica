@@ -22,11 +22,13 @@ import com.music.musica.core.model.UserPlaylist
 import com.music.musica.core.network.NetworkType
 import com.music.musica.data.backup.BackupImportMode
 import com.music.musica.data.backup.BackupImportResult
+import com.music.musica.data.backup.ParsedBackup
 import com.music.musica.data.repository.ReplayPassSection
 import com.music.musica.playback.EqualizerMode
 import com.music.musica.playback.EqualizerPreset
 import com.music.musica.ui.components.BrowseActionTarget
 import com.music.musica.ui.navigation.AppNavigator
+import com.music.musica.ui.onboarding.YtMusicCapturedSession
 import com.music.musica.ui.viewmodel.AppContainerViewModelDeps
 import com.music.musica.ui.viewmodel.BrowseFeedController
 import com.music.musica.ui.viewmodel.DetailAndLibraryController
@@ -37,9 +39,16 @@ import com.music.musica.ui.viewmodel.SearchController
 import com.music.musica.ui.viewmodel.SettingsAndUpdatesController
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 const val LOCAL_LIKED_SONGS_BROWSE_ID = "local_liked_songs"
 
@@ -56,14 +65,13 @@ data class DeletedLocalPlaylistSnapshot(
  */
 class MainViewModel internal constructor(
     private val deps: MainViewModelDeps,
-    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     suggestionDebounceMs: Long = 260L,
 ) : ViewModel() {
 
     val player: PlayerPort get() = deps.player
 
     val loadedSettings = deps.settingsAndUpdates.loadedSettings
-    val settings = deps.settingsAndUpdates.settings
     val authSession = deps.settingsAndUpdates.authSession
     val authNotice = deps.settingsAndUpdates.authNotice
     val playerState = deps.player.state
@@ -84,7 +92,7 @@ class MainViewModel internal constructor(
         scope = viewModelScope,
         port = deps.browse,
         player = deps.player,
-        settings = settings,
+        settings = deps.settingsAndUpdates.settings,
         recentlyPlayedSongs = detailAndLibrary.recentlyPlayedSongs,
         openDetail = detailAndLibrary::openDetail,
         formatError = deps::formatError,
@@ -103,23 +111,41 @@ class MainViewModel internal constructor(
         scope = viewModelScope,
         port = deps.lyrics,
         playerState = playerState,
-        settings = settings,
+        settings = deps.settingsAndUpdates.settings,
         getString = { resId, args -> deps.getString(resId, *args) },
+        playbackProgress = playbackProgress,
     )
 
     val settingsAndUpdates = SettingsAndUpdatesController(
         scope = viewModelScope,
         port = deps.settingsAndUpdates,
         player = deps.player,
-        onLanguageChanged = {
-            browseFeed.loadHome(isRefresh = true)
-            browseFeed.loadTopPicks(rebuild = true)
-            browseFeed.loadExplore(isRefresh = true)
-            browseFeed.loadMixes(isRefresh = true)
+        onLanguageChanged = { language ->
+            val resolvedTag = language.tag.ifBlank { java.util.Locale.getDefault().language }
+            browseFeed.reloadForContextChange(
+                clearTopPicksCache = false,
+                includeExplore = true,
+                languageTagOverride = resolvedTag,
+            )
         },
         getString = { resId, args -> deps.getString(resId, *args) },
         ioDispatcher = ioDispatcher,
+        onBackupReplaced = {
+            detailAndLibrary.onBackupReplaced()
+            browseFeed.reloadForContextChange(
+                clearTopPicksCache = true,
+                includeExplore = true,
+            )
+        },
     )
+
+    private val authTransitionMutex = Mutex()
+    private val authTransitionSeq = AtomicLong(0L)
+
+    private val _databaseRecoveredNotice = MutableStateFlow(false)
+    val databaseRecoveredNotice: StateFlow<Boolean> = _databaseRecoveredNotice.asStateFlow()
+
+    val settings get() = settingsAndUpdates.settings
 
     // ---- Exposed StateFlows & Unified Navigator ----
 
@@ -184,13 +210,25 @@ class MainViewModel internal constructor(
     val lyricsTranslationNotice get() = lyrics.translationNotice
 
     init {
-        deps.player.connect()
         viewModelScope.launch {
+            deps.settingsAndUpdates.awaitStartupReady()
+            deps.player.connect()
+            refreshAccountProfileOnly()
             loadedSettings.filterNotNull().first()
             browseFeed.loadHome(isRefresh = false)
             browseFeed.loadTopPicks(rebuild = false)
         }
-        refreshAccountProfileOnly()
+        viewModelScope.launch {
+            deps.settingsAndUpdates.awaitStartupReady()
+            if (deps.settingsAndUpdates.consumeDatabaseRecoveryNotice()) {
+                _databaseRecoveredNotice.value = true
+            } else {
+                deps.library.localPlaylists.first()
+                if (deps.settingsAndUpdates.consumeDatabaseRecoveryNotice()) {
+                    _databaseRecoveredNotice.value = true
+                }
+            }
+        }
         observeNetworkRecovery()
         settingsAndUpdates.checkForUpdateOnLaunch()
     }
@@ -224,34 +262,133 @@ class MainViewModel internal constructor(
     fun completeOnboarding() = settingsAndUpdates.completeOnboarding()
     fun consumeAuthNotice() = deps.settingsAndUpdates.consumeAuthNotice()
     fun consumeLibraryNotice() = detailAndLibrary.consumeLibraryNotice()
+    fun consumeDatabaseRecoveredNotice() {
+        _databaseRecoveredNotice.value = false
+    }
 
     fun onGoogleCookieCaptured(cookie: String) {
-        if (!deps.settingsAndUpdates.saveSession(GoogleSession(cookie = cookie))) return
-        deps.settingsAndUpdates.clearNetworkSessionCaches()
-        deps.settingsAndUpdates.clearStreamAndBrowseCaches()
-        settingsAndUpdates.completeOnboarding()
-        refreshAccountProfileOnly()
-        detailAndLibrary.syncSignedInLibrary()
-        browseFeed.loadHome(isRefresh = true)
-        browseFeed.loadTopPicks(rebuild = true)
-        browseFeed.loadMixes(isRefresh = true)
+        onGoogleSessionCaptured(YtMusicCapturedSession(cookie = cookie))
+    }
+
+    fun onGoogleSessionCaptured(captured: YtMusicCapturedSession) {
+        val cleanCookie = captured.cookie.trim()
+        if (cleanCookie.isBlank()) return
+        val seq = authTransitionSeq.incrementAndGet()
+        viewModelScope.launch {
+            authTransitionMutex.withLock {
+                if (authTransitionSeq.get() != seq) return@withLock
+                val prevCookie = deps.settingsAndUpdates.currentCookie
+                val switchingAccount = deps.settingsAndUpdates.isSignedIn && prevCookie != cleanCookie
+                val reason = if (switchingAccount) "switch" else "signin"
+                withContext(ioDispatcher) {
+                    deps.settingsAndUpdates.beginAccountTransition(reason)
+                }
+
+                if (switchingAccount) {
+                    clearAllAccountScopedStateBeforeReload(clearPlaybackQueue = true)
+                } else {
+                    search.resetForAccountChange()
+                    browseFeed.resetForAccountChange()
+                    detailAndLibrary.prepareForAccountTransition()
+                    deps.settingsAndUpdates.clearNetworkSessionCaches()
+                    deps.settingsAndUpdates.clearStreamAndBrowseCaches()
+                    deps.settingsAndUpdates.resetPoTokenForSessionChange()
+                }
+
+                val session = GoogleSession(
+                    cookie = cleanCookie,
+                    visitorData = captured.visitorData,
+                    dataSyncId = captured.dataSyncId,
+                    delegatedSessionId = captured.delegatedSessionId,
+                    authUser = captured.authUser,
+                    clientVersion = captured.clientVersion,
+                )
+                val saved = withContext(ioDispatcher) {
+                    deps.settingsAndUpdates.saveSession(session)
+                }
+                if (!saved) {
+                    // Cleanup already completed and previous session was preserved: clear transition
+                    // journal so next cold start does not wipe Account A, then recover feeds & scope.
+                    withContext(ioDispatcher) {
+                        deps.settingsAndUpdates.completeAccountTransition()
+                    }
+                    if (deps.settingsAndUpdates.isSignedIn) {
+                        deps.settingsAndUpdates.adoptPersistedBrandChannelScopeIfPresent()
+                        deps.settingsAndUpdates.notifyStreamSessionChanged()
+                        detailAndLibrary.syncSignedInLibrary()
+                    }
+                    browseFeed.reloadForContextChange(clearTopPicksCache = false, includeExplore = true)
+                    return@withLock
+                }
+
+                deps.settingsAndUpdates.adoptSessionScope(
+                    cookie = cleanCookie,
+                    dataSyncId = captured.dataSyncId,
+                    pageId = captured.delegatedSessionId,
+                    authUser = captured.authUser,
+                    visitorData = captured.visitorData,
+                    clientVersion = captured.clientVersion,
+                    loggedIn = true,
+                )
+                // Notify stream sources ONLY after saveSession + adoptSessionScope so InnerTubeX
+                // prewarm runs with the NEW account's cookie & visitorData (#14).
+                deps.settingsAndUpdates.notifyStreamSessionChanged()
+                withContext(ioDispatcher) {
+                    deps.settingsAndUpdates.completeAccountTransition()
+                }
+
+                settingsAndUpdates.completeOnboarding()
+                if (authTransitionSeq.get() != seq) return@withLock
+                refreshAccountProfileOnly(expectedCookie = cleanCookie)
+                detailAndLibrary.syncSignedInLibrary()
+                browseFeed.reloadForContextChange(clearTopPicksCache = false, includeExplore = true)
+            }
+        }
     }
 
     fun signOut() {
-        deps.settingsAndUpdates.clearSession()
-        deps.settingsAndUpdates.clearNetworkSessionCaches()
-        deps.settingsAndUpdates.clearWebViewCookies()
-        detailAndLibrary.onSignedOut()
-        deps.settingsAndUpdates.clearStreamAndBrowseCaches()
-        browseFeed.loadHome(isRefresh = true)
-        browseFeed.loadTopPicks(rebuild = true)
-        browseFeed.loadMixes(isRefresh = true)
+        val seq = authTransitionSeq.incrementAndGet()
+        viewModelScope.launch {
+            authTransitionMutex.withLock {
+                if (authTransitionSeq.get() != seq) return@withLock
+                withContext(ioDispatcher) {
+                    deps.settingsAndUpdates.beginAccountTransition("signout")
+                    deps.settingsAndUpdates.clearSession()
+                }
+                deps.settingsAndUpdates.clearWebViewCookies()
+                clearAllAccountScopedStateBeforeReload(clearPlaybackQueue = true)
+                deps.settingsAndUpdates.notifyStreamSessionChanged()
+                withContext(ioDispatcher) {
+                    deps.settingsAndUpdates.completeAccountTransition()
+                }
+                if (authTransitionSeq.get() != seq) return@withLock
+                browseFeed.reloadForContextChange(clearTopPicksCache = false, includeExplore = true)
+            }
+        }
     }
 
-    private fun refreshAccountProfileOnly() {
+    private suspend fun clearAllAccountScopedStateBeforeReload(clearPlaybackQueue: Boolean) {
+        search.resetForAccountChange()
+        browseFeed.resetForAccountChange()
+        detailAndLibrary.clearAccountDataSynchronously()
+        deps.settingsAndUpdates.clearNetworkSessionCaches()
+        deps.settingsAndUpdates.clearStreamAndBrowseCaches()
+        deps.settingsAndUpdates.resetPoTokenForSessionChange()
+        if (clearPlaybackQueue) {
+            deps.player.clearPlaybackQueue()
+            deps.settingsAndUpdates.clearLastPlayedSnapshot()
+        }
+    }
+
+    private fun refreshAccountProfileOnly(expectedCookie: String? = deps.settingsAndUpdates.currentCookie) {
         if (!deps.settingsAndUpdates.isSignedIn) return
+        val targetCookie = expectedCookie?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
-            deps.settingsAndUpdates.fetchAccountProfile()?.let { deps.settingsAndUpdates.updateProfile(it) }
+            deps.settingsAndUpdates.fetchAccountProfile()?.let { profile ->
+                withContext(ioDispatcher) {
+                    deps.settingsAndUpdates.updateProfile(profile, expectedCookie = targetCookie)
+                }
+            }
         }
     }
 
@@ -360,6 +497,10 @@ class MainViewModel internal constructor(
     suspend fun exportFullBackupJson(): String = settingsAndUpdates.exportFullBackupJson()
     suspend fun importBackupJson(raw: String, mode: BackupImportMode = BackupImportMode.MERGE): BackupImportResult =
         settingsAndUpdates.importBackupJson(raw, mode)
+    suspend fun importParsedBackup(
+        parsed: ParsedBackup,
+        mode: BackupImportMode = BackupImportMode.MERGE,
+    ): BackupImportResult = settingsAndUpdates.importParsedBackup(parsed, mode)
     fun setCrossfadeSeconds(seconds: Int) = settingsAndUpdates.setCrossfadeSeconds(seconds)
     fun setSkipSilence(enabled: Boolean) = settingsAndUpdates.setSkipSilence(enabled)
     fun setAutoplay(enabled: Boolean) = settingsAndUpdates.setAutoplay(enabled)

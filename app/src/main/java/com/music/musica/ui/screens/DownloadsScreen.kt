@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -80,8 +81,11 @@ fun DownloadsScreen(
     onCancelDownload: (String) -> Unit = {},
     onRemoveDownload: (String) -> Unit,
 ) {
-    val completedSongs = remember(downloads) {
-        downloads.filter { it.state == DownloadState.COMPLETED }.map { it.song }
+    val uniqueDownloads = remember(downloads) {
+        downloads.distinctBy { it.song.videoId }
+    }
+    val completedSongs = remember(uniqueDownloads) {
+        uniqueDownloads.filter { it.state == DownloadState.COMPLETED }.map { it.song }
     }
     val completedIndexById = remember(completedSongs) {
         completedSongs.withIndex().associate { it.value.videoId to it.index }
@@ -90,9 +94,12 @@ fun DownloadsScreen(
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val singlesTitle = stringResource(R.string.downloads_singles_collection)
     val offlineBadge = stringResource(R.string.downloads_badge_offline)
-    val collections = remember(downloads, singlesTitle) {
-        DownloadQueueCoordinator.groupByCollection(downloads, singlesTitle)
+    val collections = remember(uniqueDownloads, singlesTitle) {
+        DownloadQueueCoordinator.groupByCollection(uniqueDownloads, singlesTitle)
+            .distinctBy { it.collectionId?.takeIf { id -> id.isNotBlank() } ?: "__singles__:${it.title}" }
     }
+    val tracksListState = rememberLazyListState()
+    val collectionsListState = rememberLazyListState()
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(
@@ -189,10 +196,11 @@ fun DownloadsScreen(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (selectedTab == 0) {
                     LazyColumn(
+                        state = tracksListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 6.dp, bottom = bottomPadding + 22.dp),
                     ) {
-                        itemsIndexed(downloads, key = { _, d -> d.song.videoId }) { _, item ->
+                        itemsIndexed(uniqueDownloads, key = { _, d -> "dl_${d.song.videoId}" }) { _, item ->
                             val completedIndex = completedIndexById[item.song.videoId] ?: -1
                             val isActive = item.state == DownloadState.QUEUED || item.state == DownloadState.DOWNLOADING
                             Row(
@@ -244,9 +252,10 @@ fun DownloadsScreen(
                                     if (item.state == DownloadState.DOWNLOADING) {
                                         Spacer(Modifier.height(4.dp))
                                         LinearProgressIndicator(
-                                            progress = { item.progressPercent / 100f },
+                                            progress = { (item.progressPercent / 100f).coerceIn(0f, 1f) },
                                             color = MusicaAccentRed,
                                             trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                                            drawStopIndicator = {},
                                             modifier = Modifier.fillMaxWidth(),
                                         )
                                     } else if (item.state == DownloadState.QUEUED && !waitingForWifi) {
@@ -288,6 +297,7 @@ fun DownloadsScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = collectionsListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
                             start = 16.dp,
@@ -297,7 +307,13 @@ fun DownloadsScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(collections, key = { it.collectionId ?: "__singles__" }) { group ->
+                        items(
+                            collections,
+                            key = { group ->
+                                group.collectionId?.takeIf { it.isNotBlank() }?.let { "col_$it" }
+                                    ?: "col_singles_${group.title}"
+                            },
+                        ) { group ->
                             val playable = group.completedSongs
                             Row(
                                 modifier = Modifier

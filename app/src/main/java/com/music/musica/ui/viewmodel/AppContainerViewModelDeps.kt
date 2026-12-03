@@ -1,12 +1,13 @@
 package com.music.musica.ui.viewmodel
 
 import android.app.Application
-import android.webkit.CookieManager
+import com.music.musica.ui.onboarding.clearGoogleWebSession
 import androidx.annotation.StringRes
 import coil3.SingletonImageLoader
 import com.music.musica.AppContainer
 import com.music.musica.core.auth.AuthStoreNotice
 import com.music.musica.core.auth.GoogleSession
+import com.music.musica.core.database.MusicaDatabase
 import com.music.musica.core.database.SearchHistoryEntity
 import com.music.musica.core.model.AccountProfile
 import com.music.musica.core.model.AlbumRef
@@ -35,6 +36,7 @@ import com.music.musica.core.settings.UserSettings
 import com.music.musica.data.backup.BackupImportMode
 import com.music.musica.data.backup.BackupImportResult
 import com.music.musica.data.backup.FullBackupSerializer
+import com.music.musica.data.backup.ParsedBackup
 import com.music.musica.data.download.DownloadedTrackItem
 import com.music.musica.data.innertube.InnertubeParsers
 import com.music.musica.data.lyrics.LyricLine
@@ -71,10 +73,7 @@ internal class AppContainerViewModelDeps(
     override val browse: BrowseFeedPort = object : BrowseFeedPort {
         override val isSignedIn: Boolean get() = container.authStore.isSignedIn
         override val authIdentityKey: String
-            get() {
-                val cookie = container.authStore.currentCookie?.takeIf { it.isNotBlank() }
-                return if (cookie != null) "signed:${cookie.hashCode()}" else "guest"
-            }
+            get() = container.authStore.authIdentityKey()
 
         override suspend fun loadHome(continuation: String?): Result<BrowsePage> =
             container.ytMusicRepository.loadHome(continuation)
@@ -92,6 +91,10 @@ internal class AppContainerViewModelDeps(
 
         override suspend fun saveTopPicksCache(stored: StoredTopPicks) {
             container.topPicksCacheStore.save(stored)
+        }
+
+        override suspend fun clearTopPicksCache() {
+            container.topPicksCacheStore.clear()
         }
 
         override fun seedArtistPortraits(photos: Map<String, String>) = container.artistPortraitResolver.seed(photos)
@@ -120,6 +123,9 @@ internal class AppContainerViewModelDeps(
     override val search: SearchPort = object : SearchPort {
         override suspend fun search(query: String, filter: SearchFilter, continuation: String?): Result<SearchPage> =
             container.ytMusicRepository.search(query, filter, continuation)
+
+        override suspend fun searchTypeahead(query: String): Result<SearchPage> =
+            container.ytMusicRepository.searchTypeahead(query)
 
         override suspend fun suggestionBundle(query: String): InnertubeParsers.SearchSuggestionBundle =
             container.ytMusicRepository.suggestionBundle(query)
@@ -181,6 +187,8 @@ internal class AppContainerViewModelDeps(
             container.libraryRepository.createPlaylist(title)
         override suspend fun createPlaylistWithStatus(title: String): PlaylistCreateResult =
             container.libraryRepository.createPlaylistWithStatus(title)
+        override suspend fun createLocalOnlyPlaylist(title: String): UserPlaylist =
+            container.libraryRepository.createLocalOnlyPlaylist(title)
         override suspend fun renamePlaylist(playlistId: String, newTitle: String): Boolean =
             container.libraryRepository.renamePlaylist(playlistId, newTitle)
         override suspend fun deletePlaylist(playlistId: String): Boolean =
@@ -199,7 +207,7 @@ internal class AppContainerViewModelDeps(
         override suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean =
             container.libraryRepository.addSongToPlaylist(playlistId, song)
         override suspend fun syncFromYouTubeMusic() = container.libraryRepository.syncFromYouTubeMusic()
-        override suspend fun clearRemoteYtmPlaylists() = container.libraryRepository.clearRemoteYtmPlaylists()
+        override suspend fun clearSignedInAccountData() = container.libraryRepository.clearSignedInAccountData()
         override suspend fun clearHistory() = container.libraryRepository.clearHistory()
         override suspend fun clearActiveHistorySessions() = container.playHistorySessionTracker.clearActiveSessions()
         override fun observeReplay(period: ReplayPeriod): Flow<ReplaySummary> =
@@ -236,6 +244,7 @@ internal class AppContainerViewModelDeps(
         override fun removeQueueItem(index: Int) = container.playerController.removeQueueItem(index)
         override fun clearUpcomingQueue() = container.playerController.clearUpcomingQueue()
         override fun clearUserQueue() = container.playerController.clearUserQueue()
+        override fun clearPlaybackQueue() = container.playerController.clearPlaybackQueue()
         override fun selectQueueIndex(index: Int) = container.playerController.selectQueueIndex(index)
         override fun togglePlayPause() = container.playerController.togglePlayPause()
         override fun skipNext() = container.playerController.skipNext()
@@ -262,6 +271,7 @@ internal class AppContainerViewModelDeps(
             preferWordSynced: Boolean,
             forceSource: LyricsSourceId?,
             onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
+            forceRefresh: Boolean,
         ): LyricsResult? = container.lyricsRepository.fetchLyrics(
             query = query,
             enabledSources = enabledSources,
@@ -269,6 +279,7 @@ internal class AppContainerViewModelDeps(
             preferWordSynced = preferWordSynced,
             forceSource = forceSource,
             onProviderStatus = onProviderStatus,
+            forceRefresh = forceRefresh,
         )
 
         override suspend fun fetchLyricsDetailed(
@@ -278,6 +289,7 @@ internal class AppContainerViewModelDeps(
             preferWordSynced: Boolean,
             forceSource: LyricsSourceId?,
             onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
+            forceRefresh: Boolean,
         ): LyricsFetchOutcome = container.lyricsRepository.fetchLyricsDetailed(
             query = query,
             enabledSources = enabledSources,
@@ -285,6 +297,7 @@ internal class AppContainerViewModelDeps(
             preferWordSynced = preferWordSynced,
             forceSource = forceSource,
             onProviderStatus = onProviderStatus,
+            forceRefresh = forceRefresh,
         )
 
         override suspend fun fetchSingleProvider(query: LyricsQuery, source: LyricsSourceId): LyricsResult? =
@@ -322,11 +335,38 @@ internal class AppContainerViewModelDeps(
         override val updateDownloadState: StateFlow<UpdateDownloadState> get() = container.updateChecker.downloadState
         override val appInstalledAtMs: Long = container.readPackageFirstInstallTimeMs()
         override val isSignedIn: Boolean get() = container.authStore.isSignedIn
+        override val currentCookie: String? get() = container.authStore.currentCookie
 
+        override suspend fun awaitStartupReady() {
+            container.startupReady.await()
+        }
+        override fun beginAccountTransition(reason: String) = container.authStore.beginAccountTransition(reason)
+        override fun completeAccountTransition() = container.authStore.completeAccountTransition()
+        override fun adoptPersistedBrandChannelScopeIfPresent() = container.adoptPersistedBrandChannelScopeIfPresent()
+        override fun adoptSessionScope(
+            cookie: String,
+            dataSyncId: String?,
+            pageId: String?,
+            authUser: String?,
+            visitorData: String?,
+            clientVersion: String?,
+            loggedIn: Boolean,
+        ) = container.innertubeClient.adoptSessionScope(
+            cookie = cookie,
+            dataSyncId = dataSyncId,
+            pageId = pageId,
+            authUser = authUser,
+            visitorData = visitorData,
+            clientVersion = clientVersion,
+            loggedIn = loggedIn,
+            // Caller (MainViewModel.onGoogleSessionCaptured) already persisted visitorData via saveSession() on ioDispatcher.
+            persistVisitorData = false,
+        )
         override fun saveSession(session: GoogleSession): Boolean = container.authStore.saveSession(session)
         override fun clearSession() = container.authStore.clearSession()
         override fun consumeAuthNotice() = container.authStore.consumeNotice()
-        override fun updateProfile(profile: AccountProfile) = container.authStore.updateProfile(profile)
+        override fun updateProfile(profile: AccountProfile, expectedCookie: String?) =
+            container.authStore.updateProfile(profile, expectedCookie = expectedCookie)
         override suspend fun fetchAccountProfile(): AccountProfile? = container.ytMusicRepository.fetchAccountProfile()
         override fun clearNetworkSessionCaches() {
             container.innertubeClient.clearSessionScope()
@@ -336,15 +376,18 @@ internal class AppContainerViewModelDeps(
             container.ytMusicRepository.clearCache()
             container.streamResolver.clearCache()
         }
+        override fun notifyStreamSessionChanged() {
+            container.streamResolver.onSessionChanged()
+        }
         override fun clearBrowseCache() = container.ytMusicRepository.clearCache()
         override fun clearStreamCache() = container.streamResolver.clearCache()
+        override fun resetPoTokenForSessionChange() = container.resetPoTokenForSessionChange()
+        override fun clearLastPlayedSnapshot() = container.clearLastPlayedSnapshot()
         override fun clearWebViewCookies() {
-            runCatching {
-                val cm = CookieManager.getInstance()
-                cm.removeAllCookies(null)
-                cm.flush()
-            }
+            clearGoogleWebSession()
         }
+        override fun consumeDatabaseRecoveryNotice(): Boolean =
+            MusicaDatabase.consumeRecoveredFromMigrationFailure()
 
         override suspend fun setOnboardingCompleted(completed: Boolean) = container.settingsStore.setOnboardingCompleted(completed)
         override suspend fun setHomeSignInBannerDismissed(dismissed: Boolean) = container.settingsStore.setHomeSignInBannerDismissed(dismissed)
@@ -369,8 +412,9 @@ internal class AppContainerViewModelDeps(
         override suspend fun setWifiQuality(quality: AudioQuality) = container.settingsStore.setWifiQuality(quality)
         override suspend fun setCellularQuality(quality: AudioQuality) = container.settingsStore.setCellularQuality(quality)
         override suspend fun setDownloadQuality(quality: AudioQuality) = container.settingsStore.setDownloadQuality(quality)
-        override suspend fun setWifiOnlyDownloads(enabled: Boolean) = container.settingsStore.setWifiOnlyDownloads(enabled)
-        override fun applyWifiOnlyRequirement(enabled: Boolean) = container.downloadRepository.applyWifiOnlyRequirement(enabled)
+        override suspend fun setWifiOnlyDownloads(enabled: Boolean) =
+            container.settingsStore.setWifiOnlyDownloads(enabled)
+        override fun applyWifiOnlyRequirement(enabled: Boolean) = container.applyWifiOnlyRequirement(enabled)
         override suspend fun setPreferWordSyncedLyrics(prefer: Boolean) = container.settingsStore.setPreferWordSyncedLyrics(prefer)
         override suspend fun setTranslationLanguage(languageCode: String) = container.settingsStore.setTranslationLanguage(languageCode)
         override suspend fun setShowLyricsCardLogo(show: Boolean) = container.settingsStore.setShowLyricsCardLogo(show)
@@ -393,11 +437,29 @@ internal class AppContainerViewModelDeps(
             val loader = SingletonImageLoader.get(container.appContext)
             loader.memoryCache?.clear()
             loader.diskCache?.clear()
+            com.music.musica.data.YouTubeThumbnailFallback.clearKnownMissing()
+            com.music.musica.ui.components.clearBlurredArtworkCache()
+            com.music.musica.ui.theme.clearArtworkPaletteCache()
+            com.music.musica.ui.components.clearBackdropCaches()
         }
         override suspend fun exportFullBackupJson(currentSettings: UserSettings): String =
             FullBackupSerializer.exportFromDatabase(container.database, currentSettings)
-        override suspend fun importBackupJson(raw: String, mode: BackupImportMode): BackupImportResult =
-            FullBackupSerializer.importIntoDatabase(container.database, container.settingsStore, raw, mode)
+        override suspend fun importBackupJson(raw: String, mode: BackupImportMode): BackupImportResult {
+            val result = FullBackupSerializer.importIntoDatabase(container.database, container.settingsStore, raw, mode)
+            if (result is BackupImportResult.Success && mode == BackupImportMode.REPLACE) {
+                container.playHistorySessionTracker.clearActiveSessions()
+                container.ytMusicRepository.clearCache()
+            }
+            return result
+        }
+        override suspend fun importParsedBackup(parsed: ParsedBackup, mode: BackupImportMode): BackupImportResult {
+            val result = FullBackupSerializer.importIntoDatabase(container.database, container.settingsStore, parsed, mode)
+            if (result is BackupImportResult.Success && mode == BackupImportMode.REPLACE) {
+                container.playHistorySessionTracker.clearActiveSessions()
+                container.ytMusicRepository.clearCache()
+            }
+            return result
+        }
 
         override suspend fun clearStaleUpdateCache() {
             container.updateChecker.clearStaleCache(application)
@@ -407,8 +469,8 @@ internal class AppContainerViewModelDeps(
             container.updateChecker.downloadApk(application, info)
         }
         override fun cancelUpdateDownload() = container.updateChecker.cancelDownload()
-        override fun installUpdateApk(file: File, expectedSha256: String): InstallLaunchResult =
-            container.updateChecker.installApk(application, file, expectedSha256)
+        override suspend fun installUpdateApkAsync(file: File, expectedSha256: String): InstallLaunchResult =
+            container.updateChecker.installApkAsync(application, file, expectedSha256)
     }
 
     override fun formatError(error: Throwable): String = error.toFriendlyMessage(application)

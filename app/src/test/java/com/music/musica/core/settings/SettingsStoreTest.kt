@@ -11,6 +11,7 @@ import com.music.musica.core.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
@@ -18,6 +19,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class SettingsStoreTest {
 
@@ -181,5 +183,52 @@ class SettingsStoreTest {
         // Restoring an older backup from Oct 2026 moves memberSinceMs back to Oct 2026
         store.restoreFrom(UserSettings(memberSinceMs = oct2026))
         assertEquals(oct2026, store.settings.first().memberSinceMs)
+
+        // Exact overwrite rollback restores Nov 2026 (or 0L) even when current value is earlier
+        store.restoreFrom(UserSettings(memberSinceMs = nov2026), exactMemberSinceOverwrite = true)
+        assertEquals(nov2026, store.settings.first().memberSinceMs)
+        store.restoreFrom(UserSettings(memberSinceMs = 0L), exactMemberSinceOverwrite = true)
+        assertEquals(0L, store.settings.first().memberSinceMs)
+    }
+
+    @Test
+    fun ioExceptionOnDataStoreRead_recoversWithDefaultSettingsInsteadOfCrashing() = runTest {
+        val failingDataStore = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = flow {
+                throw IOException("Corrupt protobuf file")
+            }
+
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+                throw IOException("Corrupt protobuf file")
+        }
+
+        val store = SettingsStore(failingDataStore)
+        assertEquals(UserSettings(), store.settings.first())
+    }
+
+    @Test
+    fun wifiOnlyMirror_defaultsFailClosedWhenUnsetAndSyncsSynchronouslyOnUpdates() = runTest {
+        val mirror = object : WifiOnlyDownloadsMirror {
+            var stored: Boolean? = null
+            override fun hasValue(): Boolean = stored != null
+            override fun read(defaultWhenUnset: Boolean): Boolean = stored ?: defaultWhenUnset
+            override fun write(enabled: Boolean) { stored = enabled }
+        }
+        val store = SettingsStore(FakePreferencesDataStore(), wifiOnlyMirror = mirror)
+
+        // Before DataStore has emitted or been written, sync mirror defaults fail-closed (true)
+        assertTrue(store.readWifiOnlyDownloadsSync())
+
+        // Initial DataStore read seeds the mirror with DataStore's value (false)
+        assertFalse(store.settings.first().wifiOnlyDownloads)
+        assertFalse(store.readWifiOnlyDownloadsSync())
+
+        // Toggling updates mirror synchronously
+        store.setWifiOnlyDownloads(true)
+        assertTrue(store.readWifiOnlyDownloadsSync())
+
+        // Restore updates mirror synchronously too
+        store.restoreFrom(UserSettings(wifiOnlyDownloads = false))
+        assertFalse(store.readWifiOnlyDownloadsSync())
     }
 }

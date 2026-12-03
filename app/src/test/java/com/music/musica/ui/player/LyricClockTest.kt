@@ -91,4 +91,136 @@ class LyricClockTest {
         )
         assertEquals(2.0, clock.rate, 0.05)
     }
+
+    @Test
+    fun observe_updatesDisplayedMsWhenInactiveAndUsesNowNanosAcrossResume() {
+        val clock = LyricClock()
+        clock.observe(
+            reportedMs = 10_000L,
+            sampledAtNanos = 0L,
+            isPlaying = true,
+            discontinuity = 1L,
+            active = true,
+            nowNanos = 0L,
+        )
+        // Backgrounded (active = false): displayedMs must track reported position without leaving stale value
+        val bg = clock.observe(
+            reportedMs = 25_000L,
+            sampledAtNanos = 15_000L * msToNs,
+            isPlaying = true,
+            discontinuity = 1L,
+            active = false,
+            nowNanos = 15_000L * msToNs,
+        )
+        assertEquals(25_000L, bg)
+
+        // Pause at t=15_000ms, then resume 3s later (nowNanos=18_000ms) with a stale pre-pause sample (14_900ms):
+        // must anchor to nowNanos (not stale sampledAtNanos) so the next frame advances smoothly by ~16ms, not +3100ms.
+        clock.observe(
+            reportedMs = 25_000L,
+            sampledAtNanos = 15_000L * msToNs,
+            isPlaying = false,
+            discontinuity = 1L,
+            active = true,
+            nowNanos = 15_000L * msToNs,
+        )
+        clock.observe(
+            reportedMs = 24_900L,
+            sampledAtNanos = 14_900L * msToNs,
+            isPlaying = true,
+            discontinuity = 1L,
+            active = true,
+            nowNanos = 18_000L * msToNs,
+        )
+        val firstFrameAfterResume = clock.advance(18_016L * msToNs)
+        assertTrue(
+            "Expected smooth ~25016ms after resume (no 3s phantom jump), got $firstFrameAfterResume",
+            firstFrameAfterResume in 25_000L..25_050L,
+        )
+    }
+
+    @Test
+    fun observe_doesNotJumpForwardAfterRepeatedPausedTicksBeforeResume() {
+        val clock = LyricClock()
+        // Play up to 10s
+        clock.observe(reportedMs = 10_000L, sampledAtNanos = 0L, isPlaying = true, discontinuity = 1L, nowNanos = 0L)
+        clock.advance(500L * msToNs)
+        // Pause at t=500ms
+        clock.observe(
+            reportedMs = 10_500L,
+            sampledAtNanos = 500L * msToNs,
+            isPlaying = false,
+            discontinuity = 1L,
+            nowNanos = 500L * msToNs,
+        )
+        // Buffering / polling tick arrives 5s into the pause (wasPlaying is already false!)
+        clock.observe(
+            reportedMs = 10_500L,
+            sampledAtNanos = 5_500L * msToNs,
+            isPlaying = false,
+            discontinuity = 1L,
+            nowNanos = 5_500L * msToNs,
+        )
+        // Resume 5s later at t=10_500ms while last sample timestamp is still 5_500ms
+        clock.observe(
+            reportedMs = 10_500L,
+            sampledAtNanos = 5_500L * msToNs,
+            isPlaying = true,
+            discontinuity = 1L,
+            nowNanos = 10_500L * msToNs,
+        )
+        val afterOneFrame = clock.advance(10_516L * msToNs)
+        assertTrue(
+            "Must not extrapolate pause duration forward on resume: expected ~10516ms, got $afterOneFrame",
+            afterOneFrame in 10_500L..10_560L,
+        )
+    }
+
+    @Test
+    fun restart_clearsActiveGlideAndSuspectState() {
+        val clock = LyricClock()
+        clock.observe(reportedMs = 10_000L, sampledAtNanos = 0L, isPlaying = true, discontinuity = 1L, nowNanos = 0L)
+        // Start a short glide via announced discontinuity
+        clock.observe(reportedMs = 11_000L, sampledAtNanos = 100L * msToNs, isPlaying = true, discontinuity = 2L, nowNanos = 100L * msToNs)
+        clock.restart(nowNanos = 150L * msToNs)
+        // After restart, clock must advance cleanly from current state without stalling in an old glide
+        val advanced = clock.advance(166L * msToNs)
+        assertTrue("Expected positive position after restart, got $advanced", advanced >= 10_000L)
+    }
+
+    @Test
+    fun negativeOffsetAtTrackStart_doesNotPinLearnedRateToQuarterSpeed() {
+        val msToNs = 1_000_000L
+        val clock = LyricClock(initialRate = 1.0)
+        val offsetMs = -3_000L
+        val disc = LyricClock.packDiscontinuity(seekGeneration = 1, offsetMs = offsetMs)
+
+        // Feed 1x playback samples from position 0ms..2500ms while effectiveReported is negative (-3000..-500)
+        for (tMs in 0L..2500L step 250L) {
+            val out = clock.observe(
+                reportedMs = tMs + offsetMs,
+                sampledAtNanos = tMs * msToNs,
+                isPlaying = true,
+                discontinuity = disc,
+                playbackSpeedHint = 1.0f,
+                nowNanos = tMs * msToNs,
+            )
+            assertEquals("Public currentMs clamps negative offsets to 0", 0L, out)
+        }
+
+        // Now cross into positive lyrics time (t=3500ms -> effective=500ms) and advance 500ms
+        clock.observe(
+            reportedMs = 3_500L + offsetMs,
+            sampledAtNanos = 3_500L * msToNs,
+            isPlaying = true,
+            discontinuity = disc,
+            playbackSpeedHint = 1.0f,
+            nowNanos = 3_500L * msToNs,
+        )
+        val advanced = clock.advance(4_000L * msToNs)
+        assertTrue(
+            "Expected ~1000ms at 1x rate (not ~625ms pinned at 0.25x), got $advanced",
+            advanced in 900L..1100L,
+        )
+    }
 }

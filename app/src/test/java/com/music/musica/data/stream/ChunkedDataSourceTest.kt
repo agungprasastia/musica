@@ -13,10 +13,13 @@ import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 
 @OptIn(UnstableApi::class)
@@ -60,6 +63,90 @@ class ChunkedDataSourceTest {
                 "https://example.com/audio.mp3",
             ),
         )
+    }
+
+    @Test
+    fun isGoogleVideoUrl_restrictsChunkingStrictlyToGoogleVideoHosts() {
+        assertTrue(ChunkedDataSource.isGoogleVideoUrl("https://googlevideo.com/videoplayback?clen=1000"))
+        assertTrue(ChunkedDataSource.isGoogleVideoUrl("https://rr3---sn-abc.googlevideo.com/videoplayback?clen=1000"))
+        assertFalse(ChunkedDataSource.isGoogleVideoUrl("https://example.com/videoplayback?clen=1000"))
+        assertFalse(ChunkedDataSource.isGoogleVideoUrl("https://evil-googlevideo.com/videoplayback?clen=1000"))
+        assertFalse(ChunkedDataSource.isGoogleVideoUrl("https://googlevideo.com.evil.com/videoplayback?clen=1000"))
+    }
+
+    @Test
+    fun resolveChunkBytesForUrl_enforcesNarrowClientCapWithMinOfAndHostGuard() {
+        val vrUrl = "https://rr1.googlevideo.com/videoplayback?c=ANDROID_VR&clen=4000000"
+        val tvSimplyUrl = "https://rr1.googlevideo.com/videoplayback?c=TVHTML5_SIMPLY_EMBEDDED_PLAYER&clen=4000000"
+        val iosUrl = "https://rr1.googlevideo.com/videoplayback?c=IOS&clen=4000000"
+        val thirdPartyUrl = "https://cdn.example.com/audio.mp3?c=ANDROID_VR&clen=4000000"
+
+        // Narrow clients MUST be capped at 512 KiB even when configuredChunkBytes is larger (e.g. 2 MiB)
+        assertEquals(
+            ChunkedDataSource.SMALL_CLIENT_CHUNK_BYTES,
+            ChunkedDataSource.resolveChunkBytesForUrl(vrUrl, configuredChunkBytes = 2L * 1024L * 1024L),
+        )
+        assertEquals(
+            ChunkedDataSource.SMALL_CLIENT_CHUNK_BYTES,
+            ChunkedDataSource.resolveChunkBytesForUrl(tvSimplyUrl, configuredChunkBytes = 2L * 1024L * 1024L),
+        )
+        // Smaller configured chunk size still wins via minOf
+        assertEquals(
+            128L * 1024L,
+            ChunkedDataSource.resolveChunkBytesForUrl(vrUrl, configuredChunkBytes = 128L * 1024L),
+        )
+        // Standard googlevideo client capped at 1 MiB
+        assertEquals(
+            ChunkedDataSource.DEFAULT_CHUNK_BYTES,
+            ChunkedDataSource.resolveChunkBytesForUrl(iosUrl, configuredChunkBytes = 2L * 1024L * 1024L),
+        )
+        // Non-googlevideo host returns Long.MAX_VALUE (no googlevideo chunking)
+        assertEquals(
+            Long.MAX_VALUE,
+            ChunkedDataSource.resolveChunkBytesForUrl(thirdPartyUrl, configuredChunkBytes = 1024L * 1024L),
+        )
+    }
+
+    @Test
+    fun chunkedEngine_guardsAgainstLongOverflowAndClosesUpstreamAfterOpenFailure() {
+        var openedPos = -1L
+        var openedLen = -1L
+        var closedCount = 0
+        val overflowEngine = ChunkedRangeEngine(
+            chunkBytes = 1_024L,
+            openRange = { pos, len ->
+                openedPos = pos
+                openedLen = len
+            },
+            readRange = { _, _, _ -> C.RESULT_END_OF_INPUT },
+            closeRange = { closedCount++ },
+        )
+        // safeStart + Long.MAX_VALUE would overflow to negative without overflow guard
+        val remaining = overflowEngine.open(
+            startPosition = 100L,
+            requestedLength = Long.MAX_VALUE,
+            totalContentLength = 1_000L,
+        )
+        assertEquals(900L, remaining)
+        assertEquals(100L, openedPos)
+        assertEquals(900L, openedLen)
+        overflowEngine.close()
+        assertEquals(1, closedCount)
+
+        // When openRange throws, close() must still invoke closeRange() per Media3 DataSource contract
+        var closeAfterFailureCount = 0
+        val failingEngine = ChunkedRangeEngine(
+            chunkBytes = 1_024L,
+            openRange = { _, _ -> throw IOException("403 Forbidden") },
+            readRange = { _, _, _ -> C.RESULT_END_OF_INPUT },
+            closeRange = { closeAfterFailureCount++ },
+        )
+        val caught = runCatching {
+            failingEngine.open(startPosition = 0L, requestedLength = null, totalContentLength = 2_048L)
+        }.exceptionOrNull()
+        assertTrue(caught is IOException)
+        failingEngine.close()
+        assertEquals(1, closeAfterFailureCount)
     }
 
     @Test
@@ -116,7 +203,7 @@ class ChunkedDataSourceTest {
         assertEquals(2_500L, totalBytes)
 
         val out = ByteArrayOutputStream()
-        val scratch = ByteArray(333) // Odd buffer size to exercise mid-chunk boundary crossings
+        val scratch = ByteArray(333)
         while (true) {
             val read = engine.read(scratch, 0, scratch.size)
             if (read == C.RESULT_END_OF_INPUT) break
@@ -145,7 +232,7 @@ class ChunkedDataSourceTest {
                 observedRanges.add("$pos-${pos + len - 1}")
                 val actualLen = if (!firstChunkTruncated) {
                     firstChunkTruncated = true
-                    400 // Simulate server ending range early after 400 bytes
+                    400
                 } else {
                     len.toInt()
                 }

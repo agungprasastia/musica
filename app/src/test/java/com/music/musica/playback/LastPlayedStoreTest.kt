@@ -103,4 +103,51 @@ class LastPlayedStoreTest {
         store.save(LastPlayedSnapshot(queue = emptyList(), currentIndex = -1, positionMs = 0L))
         assertNull(store.load())
     }
+
+    @Test
+    fun warmRestartGenerationContinuity_persistsNewSavesAndDropsOutOfOrderStaleWrites() {
+        val file = File(tempFolder.root, "warm_restart.json")
+        val store = LastPlayedStore(file)
+
+        // Simulate Service instance 1 saving 43 generations
+        var lastGen = 0L
+        repeat(43) { idx ->
+            lastGen = store.nextGeneration()
+            store.saveIfLatest(
+                lastGen,
+                LastPlayedSnapshot(queue = listOf(song(idx)), currentIndex = 0, positionMs = idx * 1_000L),
+            )
+        }
+        assertEquals(43L, lastGen)
+        assertEquals("vid_42", store.load()?.currentSong?.videoId)
+
+        // Simulate warm-restarted Service instance 2 requesting next generation from the singleton store
+        val restartGen = store.nextGeneration()
+        assertEquals(44L, restartGen)
+        store.saveIfLatest(
+            restartGen,
+            LastPlayedSnapshot(queue = listOf(song(99)), currentIndex = 0, positionMs = 9_000L),
+        )
+        assertEquals("vid_99", store.load()?.currentSong?.videoId)
+
+        // Out-of-order delayed write from an older generation is still safely ignored
+        store.saveIfLatest(
+            12L,
+            LastPlayedSnapshot(queue = listOf(song(12)), currentIndex = 0, positionMs = 1_000L),
+        )
+        assertEquals("vid_99", store.load()?.currentSong?.videoId)
+
+        // External high generation advances the store counter so subsequent nextGeneration() stays monotonic
+        store.saveIfLatest(
+            100L,
+            LastPlayedSnapshot(queue = listOf(song(100)), currentIndex = 0, positionMs = 2_000L),
+        )
+        val afterJump = store.nextGeneration()
+        assertEquals(101L, afterJump)
+        store.saveIfLatest(
+            afterJump,
+            LastPlayedSnapshot(queue = listOf(song(101)), currentIndex = 0, positionMs = 3_000L),
+        )
+        assertEquals("vid_101", store.load()?.currentSong?.videoId)
+    }
 }

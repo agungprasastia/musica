@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -27,14 +28,18 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -56,6 +61,7 @@ import com.music.musica.ui.components.FLOATING_BAR_MAX_WIDTH
 import com.music.musica.ui.components.FloatingBarsTapGuard
 import com.music.musica.ui.components.FloatingGlassNavBar
 import com.music.musica.ui.components.FoldingTabBarScrollConnection
+import com.music.musica.ui.components.LiquidGlassSnackbarHost
 import com.music.musica.ui.components.LocalLiquidGlassEnabled
 import com.music.musica.ui.components.LocalReduceAnimation
 import com.music.musica.ui.components.MiniPlayer
@@ -66,6 +72,7 @@ import com.music.musica.ui.components.glassContentColor
 import com.music.musica.ui.haptics.LocalMusicaHaptics
 import com.music.musica.ui.haptics.MusicaHaptic
 import com.music.musica.ui.onboarding.OnboardingScreen
+import com.music.musica.ui.onboarding.YtMusicCapturedSession
 import com.music.musica.ui.onboarding.YtMusicLoginWebView
 import com.music.musica.ui.player.MiniPlayerPull
 import dev.chrisbanes.haze.HazeState
@@ -76,7 +83,7 @@ import kotlinx.coroutines.withContext
 internal data class BackupLauncherActions(
     val launchExport: () -> Unit,
     val launchImport: () -> Unit,
-    val executeImport: (String, BackupImportMode) -> Unit,
+    val executeImport: (ParsedBackup, BackupImportMode) -> Unit,
 )
 
 /**
@@ -90,6 +97,7 @@ internal fun rememberBackupLauncherActions(
     onShowSnackbar: (String, String?, (() -> Unit)?) -> Unit,
 ): BackupLauncherActions {
     val appContext = LocalContext.current.applicationContext
+    val currentResources by rememberUpdatedState(LocalResources.current)
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -109,43 +117,51 @@ internal fun rememberBackupLauncherActions(
                 }.getOrDefault(false)
             }
             val msgRes = if (ok) R.string.settings_backup_saved else R.string.settings_backup_failed
-            onShowSnackbar(appContext.getString(msgRes), null, null)
+            onShowSnackbar(currentResources.getString(msgRes), null, null)
         }
     }
 
-    val executeBackupImport: (String, BackupImportMode) -> Unit = remember(vm, appContext, onApplyLanguage, onShowSnackbar) {
-        { rawText, mode ->
+    val executeBackupImport: (ParsedBackup, BackupImportMode) -> Unit = remember(vm, onApplyLanguage, onShowSnackbar) {
+        { parsed, mode ->
             vm.viewModelScope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    vm.importBackupJson(rawText, mode)
-                }
+                val result = vm.importParsedBackup(parsed, mode)
                 when (result) {
                     is BackupImportResult.Success -> {
                         onApplyLanguage(result.restoredLanguage)
-                        val msg = if (result.schemaVersion >= 2) {
-                            appContext.getString(
-                                R.string.backup_import_success_detail,
-                                result.songsImported,
-                                result.playlistsImported,
-                                result.historyImported,
-                            )
-                        } else {
-                            appContext.getString(R.string.settings_backup_restored)
+                        val msg = when {
+                            result.schemaVersion >= 2 && result.skippedEntries > 0 -> {
+                                currentResources.getString(
+                                    R.string.backup_import_success_detail_with_skipped,
+                                    result.songsImported,
+                                    result.playlistsImported,
+                                    result.historyImported,
+                                    result.skippedEntries,
+                                )
+                            }
+                            result.schemaVersion >= 2 -> {
+                                currentResources.getString(
+                                    R.string.backup_import_success_detail,
+                                    result.songsImported,
+                                    result.playlistsImported,
+                                    result.historyImported,
+                                )
+                            }
+                            else -> currentResources.getString(R.string.settings_backup_restored)
                         }
                         onShowSnackbar(msg, null, null)
                     }
                     is BackupImportResult.Failure -> {
                         val msg = when (result.kind) {
-                            BackupImportErrorKind.UNSUPPORTED_VERSION -> appContext.getString(
+                            BackupImportErrorKind.UNSUPPORTED_VERSION -> currentResources.getString(
                                 R.string.backup_import_unsupported_version,
                                 result.foundVersion ?: 0,
                                 result.maxSupportedVersion,
                             )
-                            BackupImportErrorKind.FILE_TOO_LARGE -> appContext.getString(
+                            BackupImportErrorKind.FILE_TOO_LARGE -> currentResources.getString(
                                 R.string.backup_import_file_too_large,
                                 (FullBackupSerializer.MAX_BACKUP_FILE_BYTES / (1024 * 1024)).toInt(),
                             )
-                            else -> appContext.getString(R.string.backup_import_failed_detail, result.detail)
+                            else -> currentResources.getString(R.string.backup_import_failed_detail, result.detail)
                         }
                         onShowSnackbar(msg, null, null)
                     }
@@ -159,33 +175,34 @@ internal fun rememberBackupLauncherActions(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         vm.viewModelScope.launch {
-            val readAndParsed = withContext(Dispatchers.IO) {
+            val parsedResult = withContext(Dispatchers.IO) {
                 runCatching {
                     val text = appContext.contentResolver.openInputStream(uri)?.use { stream ->
                         FullBackupSerializer.readBoundedUtf8(stream)
                     } ?: throw IllegalStateException("Could not read selected file")
-                    text to FullBackupSerializer.parse(text)
+                    // Parse once and discard the raw UTF-8 string immediately instead of pinning up to 25 MB in UI state (#17).
+                    FullBackupSerializer.parse(text)
                 }
             }
-            readAndParsed.onSuccess { (rawText, parsed) ->
+            parsedResult.onSuccess { parsed ->
                 when (parsed) {
-                    is ParsedBackup.FullV2 -> overlay.pendingBackupImport = rawText to parsed.data
-                    is ParsedBackup.SettingsOnlyV1 -> executeBackupImport(rawText, BackupImportMode.MERGE)
+                    is ParsedBackup.FullV2 -> overlay.pendingBackupImport = parsed
+                    is ParsedBackup.SettingsOnlyV1 -> executeBackupImport(parsed, BackupImportMode.MERGE)
                 }
             }.onFailure { err ->
                 val msg = when (err) {
-                    is UnsupportedBackupVersionException -> appContext.getString(
+                    is UnsupportedBackupVersionException -> currentResources.getString(
                         R.string.backup_import_unsupported_version,
                         err.foundVersion,
                         err.maxSupportedVersion,
                     )
-                    is BackupTooLargeException -> appContext.getString(
+                    is BackupTooLargeException -> currentResources.getString(
                         R.string.backup_import_file_too_large,
                         (err.maxBytes / (1024 * 1024)).toInt(),
                     )
-                    else -> appContext.getString(
+                    else -> currentResources.getString(
                         R.string.backup_import_failed_detail,
-                        err.message ?: appContext.getString(R.string.settings_backup_failed),
+                        err.message ?: currentResources.getString(R.string.settings_backup_failed),
                     )
                 }
                 onShowSnackbar(msg, null, null)
@@ -213,10 +230,13 @@ internal fun MusicaOnboardingGate(
     isSignedIn: Boolean,
     onboardingLoginOpen: Boolean,
     onboardingCompleting: Boolean,
+    snackbarHostState: SnackbarHostState,
+    hazeState: HazeState,
     onOpenLogin: () -> Unit,
     onCloseLogin: () -> Unit,
     onContinueGuest: () -> Unit,
     onCookieCaptured: (String) -> Unit,
+    onSessionCaptured: (YtMusicCapturedSession) -> Unit,
 ) {
     CompositionLocalProvider(
         LocalLiquidGlassEnabled provides settings.frostedGlassEnabled,
@@ -239,8 +259,17 @@ internal fun MusicaOnboardingGate(
                 YtMusicLoginWebView(
                     onCookieCaptured = onCookieCaptured,
                     onDismiss = onCloseLogin,
+                    onSessionCaptured = onSessionCaptured,
                 )
             }
+            LiquidGlassSnackbarHost(
+                hostState = snackbarHostState,
+                hazeState = hazeState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 20.dp),
+            )
         }
     }
 }

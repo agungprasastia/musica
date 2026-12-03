@@ -31,7 +31,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RenderEffect
@@ -240,13 +239,13 @@ internal fun ProLyricLineRow(
                 .fillMaxWidth()
                 .padding(start = startLanePad, end = endLanePad)
                 .graphicsLayer {
+                    this.alpha = alpha
                     scaleX = scale
                     scaleY = scale
                     translationY = handoverOffsetProvider()
                     transformOrigin = TransformOrigin(if (alignEnd) 1f else 0f, 0.5f)
                     renderEffect = cachedLyricBlurEffect(blurDpState.value, densityValue)
                 }
-                .alpha(alpha)
                 .clip(RoundedCornerShape(14.dp))
                 .then(
                     if (picking && selectedForShare) {

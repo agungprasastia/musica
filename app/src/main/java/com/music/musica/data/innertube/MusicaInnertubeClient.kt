@@ -11,17 +11,28 @@ import com.music.musica.core.model.SearchPage
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.TopPickMood
 import com.music.musica.core.network.HttpClients
+import com.music.musica.core.network.monotonicNowMs
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.Url
 import io.ktor.http.contentType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
@@ -43,6 +54,9 @@ class MusicaInnertubeClient(
     private val onVisitorDataUpdated: (String) -> Unit = {},
     private val languageProvider: () -> String = { "en" },
     private val regionProvider: () -> String = { "US" },
+    private val signatureTimestampProvider: suspend (String) -> Int? = { null },
+    private val originUrl: String = MUSIC_ORIGIN,
+    private val swJsDataUrl: String = YOUTUBE_SW_JS_DATA_URL,
 ) {
 
     suspend fun browseHome(continuation: String? = null): BrowsePage {
@@ -80,9 +94,9 @@ class MusicaInnertubeClient(
 
     suspend fun browseHistory(): List<Song> {
         if (cookieProvider().isNullOrBlank()) return emptyList()
-        val root = postMusic("browse") {
+        val root = postMusicOrThrow("browse") {
             put("browseId", "FEmusic_history")
-        } ?: return emptyList()
+        }
         return InnertubeParsers.parseHistorySongs(root)
     }
 
@@ -93,9 +107,16 @@ class MusicaInnertubeClient(
         return InnertubeParsers.parseTwoRowItemsDeep(root)
     }
 
-    suspend fun browseLibrary(browseId: String = "FEmusic_liked_playlists"): BrowsePage {
-        val root = postMusicOrThrow("browse") {
-            put("browseId", browseId)
+    suspend fun browseLibrary(
+        browseId: String = "FEmusic_liked_playlists",
+        continuation: String? = null,
+    ): BrowsePage {
+        val root = if (continuation == null) {
+            postMusicOrThrow("browse") {
+                put("browseId", browseId)
+            }
+        } else {
+            postMusicOrThrow("browse", continuation = continuation) {}
         }
         return InnertubeParsers.parseBrowseHome(root)
     }
@@ -144,6 +165,14 @@ class MusicaInnertubeClient(
                 put("query", query)
                 filter.innertubeParams?.let { put("params", it) }
             }
+        }
+        return InnertubeParsers.parseSearchPage(root)
+    }
+
+    /** Anonymous typeahead search so debounced partial keystrokes never pollute YTM search history. */
+    suspend fun searchTypeahead(query: String): SearchPage {
+        val root = postMusicOrThrow("search", anonymous = true) {
+            put("query", query)
         }
         return InnertubeParsers.parseSearchPage(root)
     }
@@ -264,7 +293,7 @@ class MusicaInnertubeClient(
 
     suspend fun createPlaylist(title: String, description: String = ""): String? {
         if (cookieProvider().isNullOrBlank()) return null
-        val root = postMusic("playlist/create") {
+        val root = postMusic("playlist/create", retryTransient = false) {
             put("title", title)
             put("description", description)
             put("privacyStatus", "PRIVATE")
@@ -272,29 +301,29 @@ class MusicaInnertubeClient(
         return (root["playlistId"] as? JsonPrimitive)?.contentOrNull
     }
 
-    suspend fun addSongToPlaylist(playlistId: String, videoId: String): Boolean {
-        if (cookieProvider().isNullOrBlank()) return false
+    suspend fun addSongToPlaylistWithSetVideoId(playlistId: String, videoId: String): Pair<Boolean, String?> {
+        if (cookieProvider().isNullOrBlank()) return false to null
         val cleanId = playlistId.removePrefix("VL")
-        return isMutationSucceeded(
-            postMusic("browse/edit_playlist") {
-                put("playlistId", cleanId)
-                putJsonArray("actions") {
-                    add(
-                        buildJsonObject {
-                            put("action", "ACTION_ADD_VIDEO")
-                            put("addedVideoId", videoId)
-                        },
-                    )
-                }
-            },
-        )
+        val root = postMusic("browse/edit_playlist", retryTransient = false) {
+            put("playlistId", cleanId)
+            putJsonArray("actions") {
+                add(
+                    buildJsonObject {
+                        put("action", "ACTION_ADD_VIDEO")
+                        put("addedVideoId", videoId)
+                    },
+                )
+            }
+        }
+        if (!isMutationSucceeded(root)) return false to null
+        return true to root?.let { InnertubeParsers.parseAddedSetVideoId(it) }
     }
 
     suspend fun deletePlaylist(playlistId: String): Boolean {
         if (cookieProvider().isNullOrBlank()) return false
         val cleanId = playlistId.removePrefix("VL")
         return isMutationSucceeded(
-            postMusic("playlist/delete") {
+            postMusic("playlist/delete", retryTransient = false) {
                 put("playlistId", cleanId)
             },
         )
@@ -304,7 +333,7 @@ class MusicaInnertubeClient(
         if (cookieProvider().isNullOrBlank()) return false
         val cleanId = playlistId.removePrefix("VL")
         return isMutationSucceeded(
-            postMusic("browse/edit_playlist") {
+            postMusic("browse/edit_playlist", retryTransient = false) {
                 put("playlistId", cleanId)
                 putJsonArray("actions") {
                     add(
@@ -330,7 +359,7 @@ class MusicaInnertubeClient(
         if (cookieProvider().isNullOrBlank()) return false
         val cleanId = playlistId.removePrefix("VL")
         return isMutationSucceeded(
-            postMusic("browse/edit_playlist") {
+            postMusic("browse/edit_playlist", retryTransient = false) {
                 put("playlistId", cleanId)
                 putJsonArray("actions") {
                     add(
@@ -338,31 +367,6 @@ class MusicaInnertubeClient(
                             put("action", "ACTION_REMOVE_VIDEO")
                             put("removedVideoId", videoId)
                             if (!setVideoId.isNullOrBlank()) put("setVideoId", setVideoId)
-                        },
-                    )
-                }
-            },
-        )
-    }
-
-    suspend fun movePlaylistItem(
-        playlistId: String,
-        setVideoId: String,
-        movedBeforeSetVideoId: String?,
-    ): Boolean {
-        if (cookieProvider().isNullOrBlank()) return false
-        val cleanId = playlistId.removePrefix("VL")
-        return isMutationSucceeded(
-            postMusic("browse/edit_playlist") {
-                put("playlistId", cleanId)
-                putJsonArray("actions") {
-                    add(
-                        buildJsonObject {
-                            put("action", "ACTION_MOVE_VIDEO_BEFORE")
-                            put("setVideoId", setVideoId)
-                            if (!movedBeforeSetVideoId.isNullOrBlank()) {
-                                put("movedSetVideoIdSuccessor", movedBeforeSetVideoId)
-                            }
                         },
                     )
                 }
@@ -397,12 +401,35 @@ class MusicaInnertubeClient(
 
     suspend fun fetchPlaybackTracking(videoId: String): PlaybackTrackingUrls? {
         if (cookieProvider().isNullOrBlank()) return null
+        val sts = runCatching { signatureTimestampProvider(videoId) }.getOrNull()
         val root = postMusic("player") {
             put("videoId", videoId)
             put("contentCheckOk", true)
             put("racyCheckOk", true)
+            putJsonObject("playbackContext") {
+                putJsonObject("contentPlaybackContext") {
+                    put("html5Preference", "HTML5_PREF_WANTS")
+                    put("referer", "$MUSIC_ORIGIN/watch?v=$videoId")
+                    sts?.let { put("signatureTimestamp", it) }
+                }
+            }
         } ?: return null
         return InnertubeParsers.parsePlaybackTracking(root)
+    }
+
+    internal fun isAllowedTrackingUrl(url: String): Boolean {
+        val parsed = runCatching { Url(url) }.getOrNull() ?: return false
+        val scheme = parsed.protocol.name.lowercase()
+        if (scheme == "https" && HttpClients.isTrustedGoogleHost(parsed.host)) {
+            return true
+        }
+        if (baseUrl != MUSIC_API_BASE) {
+            val baseParsed = runCatching { Url(baseUrl) }.getOrNull() ?: return false
+            if (parsed.host.equals(baseParsed.host, ignoreCase = true) && parsed.port == baseParsed.port) {
+                return true
+            }
+        }
+        return false
     }
 
     suspend fun pingTrackingUrl(
@@ -410,12 +437,47 @@ class MusicaInnertubeClient(
         queryParams: Map<String, String>,
     ): Int {
         val cookie = cookieProvider()?.takeIf { it.isNotBlank() } ?: return 0
+        if (!isAllowedTrackingUrl(baseUrl)) return 0
         val scope = ensureSessionScope(cookie)
+        val visitor = scope?.visitorData
+            ?: visitorDataProvider()?.takeIf { it.isNotBlank() }
+            ?: bootstrappedVisitorData
+        val clientVersion = scope?.clientVersion ?: WEB_REMIX_VERSION
+        val hl = normalizeLanguage(languageProvider())
+        val cr = regionProvider()
+        val isAtr = baseUrl.contains("/api/stats/atr", ignoreCase = true)
+        val existingParamNames = runCatching { Url(baseUrl).parameters.names() }.getOrDefault(emptySet())
         val response = http.get(baseUrl) {
-            queryParams.forEach { (k, v) -> parameter(k, v) }
+            if (isAtr) {
+                queryParams["cpn"]?.let { cpn ->
+                    if ("cpn" !in existingParamNames) {
+                        parameter("cpn", cpn)
+                    }
+                }
+            } else {
+                val merged = linkedMapOf<String, String>()
+                merged["ver"] = "2"
+                merged["c"] = "WEB_REMIX"
+                merged["cver"] = clientVersion
+                merged["cplayer"] = "UNIPLAYER"
+                merged["cbr"] = "Chrome"
+                merged["cbrver"] = "141.0.0.0"
+                merged["cos"] = "Windows"
+                merged["cosver"] = "10.0"
+                merged["hl"] = hl
+                merged["cr"] = cr
+                merged.putAll(queryParams)
+                merged.forEach { (k, v) ->
+                    if (k !in existingParamNames) {
+                        parameter(k, v)
+                    }
+                }
+            }
             header("User-Agent", WEB_USER_AGENT)
             header("Origin", MUSIC_ORIGIN)
+            header("X-Origin", MUSIC_ORIGIN)
             header("Referer", "$MUSIC_ORIGIN/")
+            if (visitor != null) header("X-Goog-Visitor-Id", visitor)
             header("Cookie", cookie)
             header("X-Goog-AuthUser", scope?.authUser ?: "0")
             scope?.pageId?.let { header("X-Goog-PageId", it) }
@@ -427,7 +489,8 @@ class MusicaInnertubeClient(
     }
 
     private data class SessionScope(
-        val cookieHash: Int,
+        val cookie: String,
+        val loggedIn: Boolean,
         val dataSyncId: String?,
         val pageId: String?,
         val authUser: String,
@@ -438,29 +501,199 @@ class MusicaInnertubeClient(
     @Volatile
     private var sessionScope: SessionScope? = null
     private val scopeMutex = Mutex()
+    private val sessionGen = AtomicLong(0L)
+    private val sessionStateLock = Any()
+
+    @Volatile
+    private var bootstrappedVisitorData: String? = null
+    @Volatile
+    private var lastVisitorBootstrapFailureAtMs: Long? = null
+    private val visitorBootstrapMutex = Mutex()
 
     fun clearSessionScope() {
-        sessionScope = null
-    }
-
-    private suspend fun ensureSessionScope(cookie: String): SessionScope? {
-        if (baseUrl != MUSIC_API_BASE) return null
-        val hash = cookie.hashCode()
-        sessionScope?.takeIf { it.cookieHash == hash }?.let { return it }
-        return scopeMutex.withLock {
-            sessionScope?.takeIf { it.cookieHash == hash }?.let { return@withLock it }
-            val resolved = runCatching { fetchSessionScope(cookie, hash) }.getOrNull()
-            if (resolved != null) {
-                sessionScope = resolved
-                resolved.visitorData?.let(onVisitorDataUpdated)
-            }
-            resolved
+        synchronized(sessionStateLock) {
+            sessionGen.incrementAndGet()
+            sessionScope = null
+            bootstrappedVisitorData = null
+            lastVisitorBootstrapFailureAtMs = null
         }
     }
 
-    private suspend fun fetchSessionScope(cookie: String, cookieHash: Int): SessionScope? {
+    /**
+     * Adopts ytcfg session scope captured directly from the login WebView (including Brand Channel
+     * `DELEGATED_SESSION_ID` / `DATASYNC_ID`) so subsequent requests stay scoped without an extra shell fetch.
+     */
+    fun adoptSessionScope(
+        cookie: String,
+        dataSyncId: String?,
+        pageId: String?,
+        authUser: String? = "0",
+        visitorData: String? = null,
+        clientVersion: String? = null,
+        loggedIn: Boolean = true,
+        persistVisitorData: Boolean = true,
+    ) {
+        if (cookie.isBlank()) return
+        val normalizedPageId = pageId?.takeIf { it.isNotBlank() }
+        val normalizedDataSyncId = normalizedPageId ?: normalizeDataSyncId(dataSyncId)
+        val normalizedAuthUser = authUser?.takeIf { it.isNotBlank() } ?: "0"
+        val normalizedVisitor = if (loggedIn) visitorData?.takeIf { it.isNotBlank() } else null
+        val adoptedGen = synchronized(sessionStateLock) {
+            val nextGen = sessionGen.incrementAndGet()
+            val normalizedVersion = clientVersion?.takeIf { it.isNotBlank() } ?: sessionScope?.clientVersion
+            sessionScope = if (!loggedIn) {
+                SessionScope(
+                    cookie = cookie,
+                    loggedIn = false,
+                    dataSyncId = null,
+                    pageId = null,
+                    authUser = "0",
+                    clientVersion = normalizedVersion,
+                    visitorData = null,
+                )
+            } else {
+                SessionScope(
+                    cookie = cookie,
+                    loggedIn = true,
+                    dataSyncId = normalizedDataSyncId,
+                    pageId = normalizedPageId,
+                    authUser = normalizedAuthUser,
+                    clientVersion = normalizedVersion,
+                    visitorData = normalizedVisitor,
+                )
+            }
+            nextGen
+        }
+        if (persistVisitorData &&
+            loggedIn &&
+            normalizedVisitor != null &&
+            sessionGen.get() == adoptedGen &&
+            cookieProvider() == cookie
+        ) {
+            onVisitorDataUpdated(normalizedVisitor)
+        }
+    }
+
+    private fun shouldFetchSessionShell(): Boolean =
+        baseUrl == MUSIC_API_BASE || originUrl != MUSIC_ORIGIN
+
+    private fun shouldBootstrapVisitorData(): Boolean =
+        baseUrl == MUSIC_API_BASE || swJsDataUrl != YOUTUBE_SW_JS_DATA_URL
+
+    internal suspend fun ensureVisitorDataInternal(
+        refresh: Boolean = false,
+        persistToAuthStore: Boolean = true,
+    ): String? {
+        if (!refresh) {
+            val existing = sessionScope?.takeIf { it.loggedIn && it.cookie == cookieProvider() }?.visitorData
+                ?: visitorDataProvider()?.takeIf { it.isNotBlank() }
+                ?: bootstrappedVisitorData
+            if (!existing.isNullOrBlank()) return existing
+        }
+        if (!shouldBootstrapVisitorData()) return bootstrappedVisitorData
+        return visitorBootstrapMutex.withLock {
+            if (!refresh) {
+                val existing = sessionScope?.takeIf { it.loggedIn && it.cookie == cookieProvider() }?.visitorData
+                    ?: visitorDataProvider()?.takeIf { it.isNotBlank() }
+                    ?: bootstrappedVisitorData
+                if (!existing.isNullOrBlank()) return@withLock existing
+                val lastFailure = lastVisitorBootstrapFailureAtMs
+                if (lastFailure != null && (monotonicNowMs() - lastFailure) < VISITOR_BOOTSTRAP_RETRY_COOLDOWN_MS) {
+                    return@withLock null
+                }
+            }
+            val startGen = sessionGen.get()
+            val activeCookieAtStart = cookieProvider()?.takeIf { it.isNotBlank() }
+            val minted = try {
+                fetchVisitorDataFromSwJs()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            val currentCookie = cookieProvider()?.takeIf { it.isNotBlank() }
+            var shouldPersistMinted = false
+            val committed = synchronized(sessionStateLock) {
+                if (sessionGen.get() != startGen || currentCookie != activeCookieAtStart) {
+                    return@synchronized null
+                }
+                if (!minted.isNullOrBlank()) {
+                    bootstrappedVisitorData = minted
+                    lastVisitorBootstrapFailureAtMs = null
+                    val hasSessionBoundVisitor = sessionScope?.let {
+                        it.loggedIn && it.cookie == currentCookie && !it.visitorData.isNullOrBlank()
+                    } == true
+                    shouldPersistMinted = persistToAuthStore && !hasSessionBoundVisitor
+                    minted
+                } else {
+                    lastVisitorBootstrapFailureAtMs = monotonicNowMs()
+                    null
+                }
+            }
+            if (committed != null && shouldPersistMinted && sessionGen.get() == startGen && cookieProvider()?.takeIf { it.isNotBlank() } == activeCookieAtStart) {
+                onVisitorDataUpdated(committed)
+            }
+            committed
+        }
+    }
+
+    private suspend fun fetchVisitorDataFromSwJs(): String? {
+        val response = http.get(swJsDataUrl) {
+            header("User-Agent", WEB_USER_AGENT)
+        }
+        if (response.status.value !in 200..299) return null
+        val body = response.bodyAsText()
+        val stripped = if (body.startsWith(")]}'")) {
+            body.substringAfter("\n", body.drop(4))
+        } else {
+            body
+        }.trim()
+        if (stripped.isEmpty()) return null
+        val payload = HttpClients.json.parseToJsonElement(stripped)
+        return findVisitorData(payload)
+    }
+
+    private fun findVisitorData(element: JsonElement): String? = when (element) {
+        is JsonArray -> element.firstNotNullOfOrNull { findVisitorData(it) }
+        is JsonObject -> element.values.firstNotNullOfOrNull { findVisitorData(it) }
+        is JsonPrimitive -> element.contentOrNull?.takeIf { VISITOR_DATA_REGEX.matches(it) }
+    }
+
+    private suspend fun ensureSessionScope(cookie: String): SessionScope? {
+        if (!shouldFetchSessionShell()) return null
+        sessionScope?.takeIf { it.cookie == cookie }?.let { return it }
+        return scopeMutex.withLock {
+            if (cookieProvider() != cookie) return@withLock null
+            sessionScope?.takeIf { it.cookie == cookie }?.let { return@withLock it }
+            val startGen = sessionGen.get()
+            val resolved = try {
+                fetchSessionScope(cookie)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            // Re-verify session generation and active cookie atomically after network round-trip
+            // so sign-out, account-switch, or Brand Channel adoption cannot be overwritten.
+            val committed = synchronized(sessionStateLock) {
+                if (resolved != null && sessionGen.get() == startGen && cookieProvider() == cookie) {
+                    sessionScope = resolved
+                    resolved
+                } else {
+                    null
+                }
+            }
+            if (committed != null && committed.loggedIn && sessionGen.get() == startGen && cookieProvider() == cookie) {
+                committed.visitorData?.let(onVisitorDataUpdated)
+            }
+            committed
+        }
+    }
+
+    private suspend fun fetchSessionScope(cookie: String): SessionScope? {
         val hl = normalizeLanguage(languageProvider())
-        val response = http.get("$MUSIC_ORIGIN/") {
+        val shellBase = originUrl.trimEnd('/')
+        val response = http.get("$shellBase/") {
             header("User-Agent", WEB_USER_AGENT)
             header("Accept-Language", acceptLanguageHeader(hl))
             header("Cookie", cookie)
@@ -473,7 +706,16 @@ class MusicaInnertubeClient(
         val loggedIn = CONFIG_LOGGED_IN.find(html)?.groupValues?.get(1) == "true"
         val clientVersion = CONFIG_CLIENT_VERSION.find(html)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
         if (!loggedIn) {
-            return null
+            // Cache a signed-out sentinel so expired cookies don't re-fetch 500 KB HTML in a loop.
+            return SessionScope(
+                cookie = cookie,
+                loggedIn = false,
+                dataSyncId = null,
+                pageId = null,
+                authUser = "0",
+                clientVersion = clientVersion,
+                visitorData = null,
+            )
         }
         val pageId = CONFIG_PAGE_ID.find(html)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
         val dataSyncId = pageId ?: normalizeDataSyncId(
@@ -482,7 +724,8 @@ class MusicaInnertubeClient(
         val authUser = CONFIG_SESSION_INDEX.find(html)?.groupValues?.get(1)?.takeIf { it.isNotBlank() } ?: "0"
         val visitor = CONFIG_VISITOR_DATA.find(html)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
         return SessionScope(
-            cookieHash = cookieHash,
+            cookie = cookie,
+            loggedIn = true,
             dataSyncId = dataSyncId,
             pageId = pageId,
             authUser = authUser,
@@ -495,23 +738,58 @@ class MusicaInnertubeClient(
         endpoint: String,
         continuation: String? = null,
         languageOverride: String? = null,
+        anonymous: Boolean = false,
+        retryTransient: Boolean = true,
         bodyBuilder: JsonObjectBuilder.() -> Unit,
     ): JsonObject = postMusic(
         endpoint = endpoint,
         continuation = continuation,
         languageOverride = languageOverride,
+        anonymous = anonymous,
+        retryTransient = retryTransient,
         bodyBuilder = bodyBuilder,
-    ) ?: throw java.io.IOException("YouTube Music request failed ($endpoint)")
+    ) ?: throw IOException("YouTube Music request failed ($endpoint)")
+
+    private suspend fun executeWithTransientRetry(
+        request: suspend () -> HttpResponse,
+    ): HttpResponse {
+        var attempt = 0
+        var lastError: IOException? = null
+        while (attempt < MAX_TRANSIENT_ATTEMPTS) {
+            try {
+                return request()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (timeout: HttpRequestTimeoutException) {
+                throw timeout
+            } catch (timeout: SocketTimeoutException) {
+                throw timeout
+            } catch (io: IOException) {
+                lastError = io
+                attempt++
+                if (attempt >= MAX_TRANSIENT_ATTEMPTS) throw io
+                delay(250L * attempt)
+            }
+        }
+        throw lastError ?: IOException("Request failed")
+    }
 
     private suspend fun postMusic(
         endpoint: String,
         continuation: String? = null,
         languageOverride: String? = null,
+        anonymous: Boolean = false,
+        retriedAuth: Boolean = false,
+        retryTransient: Boolean = true,
         bodyBuilder: JsonObjectBuilder.() -> Unit,
     ): JsonObject? {
-        val cookie = cookieProvider()?.takeIf { it.isNotBlank() }
+        val startGen = sessionGen.get()
+        val cookie = if (anonymous) null else cookieProvider()?.takeIf { it.isNotBlank() }
         val scope = if (cookie != null) ensureSessionScope(cookie) else null
-        val visitor = scope?.visitorData ?: visitorDataProvider()?.takeIf { it.isNotBlank() }
+        val visitor = scope?.visitorData
+            ?: visitorDataProvider()?.takeIf { it.isNotBlank() }
+            ?: bootstrappedVisitorData
+            ?: ensureVisitorDataInternal(refresh = false, persistToAuthStore = !anonymous)
         val hl = normalizeLanguage(languageOverride?.takeIf { it.isNotBlank() } ?: languageProvider())
         val clientVersion = scope?.clientVersion ?: WEB_REMIX_VERSION
         val payload = buildJsonObject {
@@ -531,35 +809,66 @@ class MusicaInnertubeClient(
                     put("useSsl", true)
                 }
             }
+            if (!continuation.isNullOrBlank()) {
+                put("continuation", continuation)
+            }
             bodyBuilder()
         }
 
-        val response = http.post("${baseUrl.trimEnd('/')}/$endpoint") {
-            parameter("prettyPrint", "false")
-            parameter("hl", hl)
-            if (!continuation.isNullOrBlank()) {
-                parameter("ctoken", continuation)
-                parameter("continuation", continuation)
-                parameter("type", "next")
-            }
-            contentType(ContentType.Application.Json)
-            header("User-Agent", WEB_USER_AGENT)
-            header("Accept-Language", acceptLanguageHeader(hl))
-            header("Origin", MUSIC_ORIGIN)
-            header("Referer", "$MUSIC_ORIGIN/")
-            header("X-Origin", MUSIC_ORIGIN)
-            header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
-            header("X-YouTube-Client-Version", clientVersion)
-            if (visitor != null) header("X-Goog-Visitor-Id", visitor)
-            if (cookie != null) {
-                header("Cookie", cookie)
-                header("X-Goog-AuthUser", scope?.authUser ?: "0")
-                scope?.pageId?.let { header("X-Goog-PageId", it) }
-                SapisidHashSigner.authorizationHeader(cookie, MUSIC_ORIGIN)?.let {
-                    header("Authorization", it)
+        val sendRequest: suspend () -> HttpResponse = {
+            http.post("${baseUrl.trimEnd('/')}/$endpoint") {
+                parameter("prettyPrint", "false")
+                parameter("hl", hl)
+                if (!continuation.isNullOrBlank()) {
+                    parameter("ctoken", continuation)
+                    parameter("continuation", continuation)
+                    parameter("type", "next")
                 }
+                contentType(ContentType.Application.Json)
+                header("User-Agent", WEB_USER_AGENT)
+                header("Accept-Language", acceptLanguageHeader(hl))
+                header("Origin", MUSIC_ORIGIN)
+                header("Referer", "$MUSIC_ORIGIN/")
+                header("X-Origin", MUSIC_ORIGIN)
+                header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
+                header("X-YouTube-Client-Version", clientVersion)
+                if (visitor != null) header("X-Goog-Visitor-Id", visitor)
+                if (cookie != null) {
+                    header("Cookie", cookie)
+                    header("X-Goog-AuthUser", scope?.authUser ?: "0")
+                    scope?.pageId?.let { header("X-Goog-PageId", it) }
+                    SapisidHashSigner.authorizationHeader(cookie, MUSIC_ORIGIN)?.let {
+                        header("Authorization", it)
+                    }
+                }
+                setBody(payload.toString())
             }
-            setBody(payload.toString())
+        }
+
+        val response = if (retryTransient) {
+            executeWithTransientRetry(sendRequest)
+        } else {
+            sendRequest()
+        }
+
+        if ((response.status.value == 401 || response.status.value == 403) &&
+            !retriedAuth &&
+            cookie != null &&
+            shouldFetchSessionShell() &&
+            scope?.loggedIn != false &&
+            sessionGen.get() == startGen &&
+            cookieProvider()?.takeIf { it.isNotBlank() } == cookie
+        ) {
+            clearSessionScope()
+            return postMusic(
+                endpoint = endpoint,
+                continuation = continuation,
+                languageOverride = languageOverride,
+                anonymous = anonymous,
+                retriedAuth = true,
+                retryTransient = retryTransient,
+                bodyBuilder = bodyBuilder,
+            )
         }
 
         if (response.status.value !in 200..299) return null
@@ -571,7 +880,13 @@ class MusicaInnertubeClient(
         val newVisitor = (obj["responseContext"] as? JsonObject)
             ?.let { it["visitorData"] as? JsonPrimitive }
             ?.contentOrNull
-        if (!newVisitor.isNullOrBlank() && newVisitor != visitor && scope?.visitorData == null) {
+        if (!anonymous &&
+            !newVisitor.isNullOrBlank() &&
+            newVisitor != visitor &&
+            scope?.visitorData == null &&
+            sessionGen.get() == startGen &&
+            cookieProvider()?.takeIf { it.isNotBlank() } == cookie
+        ) {
             onVisitorDataUpdated(newVisitor)
         }
         return obj
@@ -595,35 +910,27 @@ class MusicaInnertubeClient(
         endpoint: String,
         bodyBuilder: JsonObjectBuilder.() -> Unit,
     ): JsonObject? {
-        val cookie = cookieProvider()?.takeIf { it.isNotBlank() }
         val payload = buildJsonObject {
             putJsonObject("context") {
                 putJsonObject("client") {
                     put("clientName", "ANDROID_MUSIC")
                     put("clientVersion", ANDROID_MUSIC_VERSION)
                     put("androidSdkVersion", 34)
-                    put("hl", languageProvider())
+                    put("hl", normalizeLanguage(languageProvider()))
                     put("gl", regionProvider())
                 }
             }
             bodyBuilder()
         }
-        val response = http.post("${baseUrl.trimEnd('/')}/$endpoint") {
-            parameter("prettyPrint", "false")
-            contentType(ContentType.Application.Json)
-            header("User-Agent", ANDROID_MUSIC_UA)
-            header("X-YouTube-Client-Name", ANDROID_MUSIC_CLIENT_ID)
-            header("X-YouTube-Client-Version", ANDROID_MUSIC_VERSION)
-            if (cookie != null) {
-                header("Cookie", cookie)
-                header("Origin", MUSIC_ORIGIN)
-                header("X-Origin", MUSIC_ORIGIN)
-                header("X-Goog-AuthUser", "0")
-                SapisidHashSigner.authorizationHeader(cookie, MUSIC_ORIGIN)?.let {
-                    header("Authorization", it)
-                }
+        val response = executeWithTransientRetry {
+            http.post("${baseUrl.trimEnd('/')}/$endpoint") {
+                parameter("prettyPrint", "false")
+                contentType(ContentType.Application.Json)
+                header("User-Agent", ANDROID_MUSIC_UA)
+                header("X-YouTube-Client-Name", ANDROID_MUSIC_CLIENT_ID)
+                header("X-YouTube-Client-Version", ANDROID_MUSIC_VERSION)
+                setBody(payload.toString())
             }
-            setBody(payload.toString())
         }
         if (response.status.value !in 200..299) return null
         return runCatching { HttpClients.json.parseToJsonElement(response.bodyAsText()).jsonObject }.getOrNull()
@@ -637,6 +944,9 @@ class MusicaInnertubeClient(
     companion object {
         const val MUSIC_API_BASE = "https://music.youtube.com/youtubei/v1"
         const val MUSIC_ORIGIN = "https://music.youtube.com"
+        private const val YOUTUBE_SW_JS_DATA_URL = "https://www.youtube.com/sw.js_data"
+        private const val VISITOR_BOOTSTRAP_RETRY_COOLDOWN_MS = 60_000L
+        private const val MAX_TRANSIENT_ATTEMPTS = 3
         private const val WEB_REMIX_CLIENT_ID = "67"
         private const val WEB_REMIX_VERSION = "1.20260101.01.00"
         private const val ANDROID_MUSIC_CLIENT_ID = "21"
@@ -646,6 +956,7 @@ class MusicaInnertubeClient(
         private const val ANDROID_MUSIC_UA =
             "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 14) gzip"
 
+        private val VISITOR_DATA_REGEX = Regex("""Cg[A-Za-z0-9_%-]{40,}""")
         private val CONFIG_LOGGED_IN = Regex(""""LOGGED_IN"\s*:\s*(true|false)""")
         private val CONFIG_DATASYNC_ID = Regex(""""DATASYNC_ID"\s*:\s*"([^"]+)"""")
         private val CONFIG_PAGE_ID = Regex(""""DELEGATED_SESSION_ID"\s*:\s*"([^"]+)"""")

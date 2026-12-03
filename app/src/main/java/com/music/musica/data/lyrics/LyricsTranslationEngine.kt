@@ -1,12 +1,16 @@
 package com.music.musica.data.lyrics
 
 import com.music.musica.core.network.HttpClients
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -14,16 +18,21 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+import kotlin.coroutines.resume
 
 data class TranslationLanguage(
     val code: String,
@@ -95,6 +104,7 @@ class LyricsTranslationEngine(
     )
 
     private val diskDir: File? = cacheDir?.let { File(it, DISK_CACHE_DIR_NAME) }
+    private val diskMutex = Mutex()
 
     suspend fun translate(
         trackId: String,
@@ -283,27 +293,26 @@ class LyricsTranslationEngine(
         if (converted.any { it == null }) null else converted.flatMap { it!! }
     }
 
-    private fun executeGoogleTranslate(
+    private suspend fun executeGoogleTranslate(
         text: String,
         sourceLang: String,
         targetLang: String,
         dt: String,
     ): TranslateBatchResponse? {
-        val url = "https://translate.googleapis.com/translate_a/single" +
-            "?client=dict-chrome-ex&sl=${LyricsHttp.enc(sourceLang)}&tl=${LyricsHttp.enc(targetLang)}&dt=$dt"
         val form = FormBody.Builder()
+            .add("client", "dict-chrome-ex")
+            .add("sl", sourceLang)
+            .add("tl", targetLang)
+            .add("dt", dt)
             .add("q", text)
             .build()
         val req = Request.Builder()
-            .url(url)
+            .url(TRANSLATE_ENDPOINT)
             .post(form)
             .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
             .build()
-        val raw = runCatching {
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) resp.body.string() else null
-            }
-        }.getOrNull() ?: return null
+        val raw = client.newCall(req).awaitBodyOrNull() ?: return null
 
         val root = runCatching { HttpClients.json.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return null
         val sentences = root.getOrNull(0) as? JsonArray ?: return null
@@ -322,24 +331,57 @@ class LyricsTranslationEngine(
         )
     }
 
-    private fun executeGoogleInputTools(text: String, sourceLang: String): String? {
+    internal fun buildGoogleInputToolsRequest(text: String, sourceLang: String): Request {
         val itc = "$sourceLang-t-i0-und"
-        val url = "https://inputtools.google.com/request?text=${LyricsHttp.enc(text)}&itc=${LyricsHttp.enc(itc)}&num=1&cp=0&cs=1&ie=utf-8&oe=utf-8"
-        val req = Request.Builder()
-            .url(url)
-            .post(FormBody.Builder().build())
-            .header("User-Agent", USER_AGENT)
+        val form = FormBody.Builder()
+            .add("text", text)
+            .add("itc", itc)
+            .add("num", "1")
+            .add("cp", "0")
+            .add("cs", "1")
+            .add("ie", "utf-8")
+            .add("oe", "utf-8")
             .build()
-        val raw = runCatching {
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) resp.body.string() else null
-            }
-        }.getOrNull() ?: return null
+        return Request.Builder()
+            .url(INPUT_TOOLS_ENDPOINT)
+            .post(form)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .build()
+    }
+
+    private suspend fun executeGoogleInputTools(text: String, sourceLang: String): String? {
+        val req = buildGoogleInputToolsRequest(text, sourceLang)
+        val raw = client.newCall(req).awaitBodyOrNull() ?: return null
         val root = runCatching { HttpClients.json.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return null
         if ((root.getOrNull(0) as? JsonPrimitive)?.contentOrNull != "SUCCESS") return null
         val candidates = (((root.getOrNull(1) as? JsonArray)?.getOrNull(0) as? JsonArray)?.getOrNull(1) as? JsonArray)
             ?: return null
         return (candidates.firstOrNull() as? JsonPrimitive)?.contentOrNull
+    }
+
+    private suspend fun Call.awaitBodyOrNull(): String? = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { runCatching { cancel() } }
+        enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val body = try {
+                        response.use { resp ->
+                            if (resp.isSuccessful) resp.body.string() else null
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (cont.isActive) cont.resume(body)
+                }
+            },
+        )
     }
 
     // ---- Slot Flattening, Batching & Reconstruction -------------------------
@@ -425,8 +467,10 @@ class LyricsTranslationEngine(
             var matchedIndexedCount = 0
             for (i in matches.indices) {
                 val m = matches[i]
-                val num = (m.groupValues.getOrNull(1)?.takeIf { it.isNotEmpty() }
-                    ?: m.groupValues.getOrNull(2)?.takeIf { it.isNotEmpty() })?.toIntOrNull()
+                val rawIndex = (1..4).firstNotNullOfOrNull { g ->
+                    m.groupValues.getOrNull(g)?.takeIf { it.isNotEmpty() }
+                }
+                val num = rawIndex?.let(::parseUnicodeDigits)
                 val start = m.range.last + 1
                 val end = matches.getOrNull(i + 1)?.range?.first ?: raw.length
                 val cleaned = sanitizeTranslatedSlot(raw.substring(start, end))
@@ -472,18 +516,20 @@ class LyricsTranslationEngine(
         memoryCache[key]?.let { return it }
         val dir = diskDir ?: return null
         return withContext(Dispatchers.IO) {
-            val file = File(dir, "$key.gz")
-            if (!file.exists()) return@withContext null
-            runCatching {
-                GZIPInputStream(file.inputStream()).bufferedReader(Charsets.UTF_8).use { reader ->
-                    val payload = HttpClients.json.decodeFromString<CachedTranslationPayload>(reader.readText())
-                    if (payload.version == CachedTranslationPayload.CACHE_VERSION) {
-                        file.setLastModified(System.currentTimeMillis())
-                        memoryCache[key] = payload
-                        payload
-                    } else null
-                }
-            }.getOrNull()
+            diskMutex.withLock {
+                val file = File(dir, "$key.gz")
+                if (!file.exists()) return@withLock null
+                runCatching {
+                    GZIPInputStream(file.inputStream()).bufferedReader(Charsets.UTF_8).use { reader ->
+                        val payload = HttpClients.json.decodeFromString<CachedTranslationPayload>(reader.readText())
+                        if (payload.version == CachedTranslationPayload.CACHE_VERSION) {
+                            file.setLastModified(System.currentTimeMillis())
+                            memoryCache[key] = payload
+                            payload
+                        } else null
+                    }
+                }.getOrNull()
+            }
         }
     }
 
@@ -491,18 +537,20 @@ class LyricsTranslationEngine(
         memoryCache[key] = payload
         val dir = diskDir ?: return
         withContext(Dispatchers.IO) {
-            runCatching {
-                if (!dir.exists()) dir.mkdirs()
+            diskMutex.withLock {
                 val tmp = File(dir, "$key.gz.tmp")
-                val target = File(dir, "$key.gz")
-                GZIPOutputStream(tmp.outputStream()).bufferedWriter(Charsets.UTF_8).use { writer ->
-                    writer.write(HttpClients.json.encodeToString(payload))
-                }
-                if (!tmp.renameTo(target)) {
-                    tmp.copyTo(target, overwrite = true)
-                    tmp.delete()
-                }
-                pruneDiskCache(dir)
+                runCatching {
+                    if (!dir.exists()) dir.mkdirs()
+                    val target = File(dir, "$key.gz")
+                    GZIPOutputStream(tmp.outputStream()).bufferedWriter(Charsets.UTF_8).use { writer ->
+                        writer.write(HttpClients.json.encodeToString(payload))
+                    }
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                    pruneDiskCache(dir)
+                }.onFailure { tmp.delete() }
             }
         }
     }
@@ -541,11 +589,27 @@ class LyricsTranslationEngine(
         private const val DEFAULT_RETRY_DELAY_MS = 350L
         private const val SAME_LANG_UNCHANGED_RATIO = 0.80f
         private const val ROMANIZED_REPAIR_THRESHOLD = 0.33f
+        private const val TRANSLATE_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
+        private const val INPUT_TOOLS_ENDPOINT = "https://inputtools.google.com/request"
         private const val MARKER_OPEN = '\uE000'
         private const val MARKER_CLOSE = '\uE001'
-        // Tolerates Google Translate dropping either the opening \uE000 or closing \uE001 around the 4-digit slot index
-        private val DELIMITER_REGEX = Regex("""(?:\uE000\s*)?(\d{4})\s*\uE001|\uE000\s*(\d{4})(?:\s*\uE001)?""")
+        // Script-safe delimiter: handles Unicode decimal digits (Devanagari/Arabic/etc.), Chinese
+        // double-\uE000 closing markers, garbled non-ASCII tokens inside PUA brackets, and dropped openers/closers.
+        private val DELIMITER_REGEX = Regex(
+            """\uE000\s*([^\uE000\uE001\s]{1,8})\s*\uE001|\uE000\s*(\p{Nd}{4})\s*\uE000|(\p{Nd}{4})\s*\uE001|\uE000\s*(\p{Nd}{4})""",
+        )
         private val LEADING_ORPHAN_MARKER_REGEX = Regex("""^\s*[\uE000\uE001]+\s*""")
+
+        internal fun parseUnicodeDigits(raw: String): Int? {
+            if (raw.isEmpty()) return null
+            var acc = 0
+            for (ch in raw) {
+                val digit = Character.getNumericValue(ch)
+                if (digit !in 0..9) return null
+                acc = acc * 10 + digit
+            }
+            return acc
+        }
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36"
 

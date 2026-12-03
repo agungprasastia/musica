@@ -38,7 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,7 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.music.musica.R
 import com.music.musica.core.model.QueueTier
 import com.music.musica.core.model.RepeatMode
@@ -79,6 +81,7 @@ import com.music.musica.ui.components.LocalReduceAnimation
 import com.music.musica.ui.haptics.LocalMusicaHaptics
 import com.music.musica.ui.haptics.MusicaHaptic
 import com.music.musica.ui.theme.MusicaAccentRed
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -186,9 +189,61 @@ fun QueuePanel(
         if (sections.history.isEmpty()) 0 else 1 + sections.history.size
     }
     var hasScrolledOnce by remember { mutableStateOf(false) }
+    var activeDraggingKey by remember { mutableStateOf<String?>(null) }
     val currentEntryKey = effectiveItems.getOrNull(currentIndex)?.entryId
-    LaunchedEffect(currentIndex, currentEntryKey) {
-        if (currentIndex >= 0) {
+    val currentEffectiveItems by rememberUpdatedState(effectiveItems)
+    val currentOnSelectIndex by rememberUpdatedState(onSelectIndex)
+    val currentOnMoveItem by rememberUpdatedState(onMoveItem)
+    val currentOnRemoveItem by rememberUpdatedState(onRemoveItem)
+    // Track in-flight removals by entryId so rapid swipes before IPC state refresh adjust
+    // indices accurately and never remove the wrong track or double-remove the same entry.
+    val queueScope = rememberCoroutineScope()
+    var pendingRemovedEntryIds by remember { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(effectiveItems) {
+        if (pendingRemovedEntryIds.isNotEmpty()) {
+            val liveIds = effectiveItems.mapTo(HashSet(effectiveItems.size)) { it.entryId }
+            val stillPresent = pendingRemovedEntryIds.filterTo(HashSet()) { it in liveIds }
+            if (stillPresent.size != pendingRemovedEntryIds.size) {
+                pendingRemovedEntryIds = stillPresent
+            }
+        }
+    }
+
+    val selectByEntryId: (String) -> Unit = { entryId ->
+        val idx = currentEffectiveItems.indexOfFirst { it.entryId == entryId }
+        if (idx >= 0) currentOnSelectIndex(idx)
+    }
+    val moveByEntryIds: (String, String) -> Unit = { fromEntryId, toEntryId ->
+        val items = currentEffectiveItems
+        val fromIdx = items.indexOfFirst { it.entryId == fromEntryId }
+        val toIdx = items.indexOfFirst { it.entryId == toEntryId }
+        if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) {
+            currentOnMoveItem(fromIdx, toIdx)
+        }
+    }
+    val removeByEntryId: (String) -> Unit = { entryId ->
+        if (entryId !in pendingRemovedEntryIds) {
+            val items = currentEffectiveItems
+            val liveIdx = items.indexOfFirst { it.entryId == entryId }
+            if (liveIdx >= 0) {
+                var removedBefore = 0
+                for (i in 0 until liveIdx) {
+                    if (items[i].entryId in pendingRemovedEntryIds) removedBefore++
+                }
+                pendingRemovedEntryIds = pendingRemovedEntryIds + entryId
+                queueScope.launch {
+                    kotlinx.coroutines.delay(2_000L)
+                    pendingRemovedEntryIds = pendingRemovedEntryIds - entryId
+                }
+                val adjustedIdx = (liveIdx - removedBefore).coerceAtLeast(0)
+                currentOnRemoveItem(adjustedIdx)
+            }
+        }
+    }
+    // Key ONLY on currentEntryKey so deleting a "Previously played" history item (which shifts
+    // currentIndex without changing the active song) never yanks the user away from history.
+    LaunchedEffect(currentEntryKey) {
+        if (currentEntryKey != null && activeDraggingKey == null) {
             if (hasScrolledOnce) {
                 if (listState.firstVisibleItemIndex != upcomingStartSlot || listState.firstVisibleItemScrollOffset != 0) {
                     listState.animateScrollToItem(upcomingStartSlot)
@@ -221,28 +276,32 @@ fun QueuePanel(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
+                .drawWithCache {
                     val edgePx = 24.dp.toPx().coerceAtMost(size.height * 0.18f)
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black),
-                            startY = 0f,
-                            endY = edgePx,
-                        ),
-                        size = Size(size.width, edgePx),
-                        blendMode = BlendMode.DstIn,
+                    val topBrush = Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black),
+                        startY = 0f,
+                        endY = edgePx,
                     )
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.Black, Color.Transparent),
-                            startY = size.height - edgePx,
-                            endY = size.height,
-                        ),
-                        topLeft = Offset(0f, size.height - edgePx),
-                        size = Size(size.width, edgePx),
-                        blendMode = BlendMode.DstIn,
+                    val bottomBrush = Brush.verticalGradient(
+                        colors = listOf(Color.Black, Color.Transparent),
+                        startY = size.height - edgePx,
+                        endY = size.height,
                     )
+                    onDrawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = topBrush,
+                            size = Size(size.width, edgePx),
+                            blendMode = BlendMode.DstIn,
+                        )
+                        drawRect(
+                            brush = bottomBrush,
+                            topLeft = Offset(0f, size.height - edgePx),
+                            size = Size(size.width, edgePx),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
                 },
             contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
         ) {
@@ -262,10 +321,10 @@ fun QueuePanel(
                         sectionRows = sections.history,
                         positionInSection = -1,
                         draggable = false,
-                        onClick = { onSelectIndex(row.timelineIndex) },
-                        onMove = onMoveItem,
-                        onRemove = { onRemoveItem(row.timelineIndex) },
-                        modifier = queueRowMotion(reduceAnimation),
+                        onClick = { selectByEntryId(row.item.entryId) },
+                        onMoveByEntryId = moveByEntryIds,
+                        onRemove = { removeByEntryId(row.item.entryId) },
+                        modifier = Modifier.queueRowMotion(this, reduceAnimation),
                     )
                 }
             }
@@ -296,9 +355,12 @@ fun QueuePanel(
                 sectionRows(
                     rows = sections.userQueue,
                     reduceAnimation = reduceAnimation,
-                    onSelectIndex = onSelectIndex,
-                    onMoveItem = onMoveItem,
-                    onRemoveItem = onRemoveItem,
+                    onSelectByEntryId = selectByEntryId,
+                    onMoveByEntryId = moveByEntryIds,
+                    onRemoveByEntryId = removeByEntryId,
+                    onDragStateChange = { key, dragging ->
+                        activeDraggingKey = if (dragging) key else if (activeDraggingKey == key) null else activeDraggingKey
+                    },
                 )
             }
 
@@ -316,9 +378,12 @@ fun QueuePanel(
                 sectionRows(
                     rows = sections.context,
                     reduceAnimation = reduceAnimation,
-                    onSelectIndex = onSelectIndex,
-                    onMoveItem = onMoveItem,
-                    onRemoveItem = onRemoveItem,
+                    onSelectByEntryId = selectByEntryId,
+                    onMoveByEntryId = moveByEntryIds,
+                    onRemoveByEntryId = removeByEntryId,
+                    onDragStateChange = { key, dragging ->
+                        activeDraggingKey = if (dragging) key else if (activeDraggingKey == key) null else activeDraggingKey
+                    },
                 )
             }
 
@@ -333,9 +398,12 @@ fun QueuePanel(
                     sectionRows(
                         rows = sections.autoplay,
                         reduceAnimation = reduceAnimation,
-                        onSelectIndex = onSelectIndex,
-                        onMoveItem = onMoveItem,
-                        onRemoveItem = onRemoveItem,
+                        onSelectByEntryId = selectByEntryId,
+                        onMoveByEntryId = moveByEntryIds,
+                        onRemoveByEntryId = removeByEntryId,
+                        onDragStateChange = { key, dragging ->
+                            activeDraggingKey = if (dragging) key else if (activeDraggingKey == key) null else activeDraggingKey
+                        },
                     )
                 }
             }
@@ -343,23 +411,28 @@ fun QueuePanel(
     }
 }
 
-private fun LazyItemScope.queueRowMotion(reduceAnimation: Boolean): Modifier =
-    if (reduceAnimation) {
-        Modifier
-    } else {
-        Modifier.animateItem(
+private fun Modifier.queueRowMotion(
+    itemScope: LazyItemScope,
+    reduceAnimation: Boolean,
+): Modifier = if (reduceAnimation) {
+    this
+} else {
+    with(itemScope) {
+        this@queueRowMotion.animateItem(
             fadeInSpec = tween(160),
             fadeOutSpec = null,
             placementSpec = QUEUE_ROW_MOTION,
         )
     }
+}
 
 private fun LazyListScope.sectionRows(
     rows: List<QueueRowModel>,
     reduceAnimation: Boolean,
-    onSelectIndex: (Int) -> Unit,
-    onMoveItem: (Int, Int) -> Unit,
-    onRemoveItem: (Int) -> Unit,
+    onSelectByEntryId: (String) -> Unit,
+    onMoveByEntryId: (String, String) -> Unit,
+    onRemoveByEntryId: (String) -> Unit,
+    onDragStateChange: (String, Boolean) -> Unit,
 ) {
     itemsIndexed(
         items = rows,
@@ -370,10 +443,11 @@ private fun LazyListScope.sectionRows(
             sectionRows = rows,
             positionInSection = posInSection,
             draggable = rows.size > 1,
-            onClick = { onSelectIndex(row.timelineIndex) },
-            onMove = onMoveItem,
-            onRemove = { onRemoveItem(row.timelineIndex) },
-            modifier = queueRowMotion(reduceAnimation),
+            onClick = { onSelectByEntryId(row.item.entryId) },
+            onMoveByEntryId = onMoveByEntryId,
+            onRemove = { onRemoveByEntryId(row.item.entryId) },
+            onDragStateChange = { dragging -> onDragStateChange(row.key, dragging) },
+            modifier = Modifier.queueRowMotion(this, reduceAnimation),
         )
     }
 }
@@ -446,11 +520,13 @@ private fun QueueSwipeDragRow(
     positionInSection: Int,
     draggable: Boolean,
     onClick: () -> Unit,
-    onMove: (Int, Int) -> Unit,
+    onMoveByEntryId: (String, String) -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
+    onDragStateChange: (Boolean) -> Unit = {},
 ) {
     val song = row.item.song
+    val entryId = row.item.entryId
     val scope = rememberCoroutineScope()
     val haptics = LocalMusicaHaptics.current
     val density = LocalDensity.current
@@ -463,15 +539,35 @@ private fun QueueSwipeDragRow(
     val rowShape = remember { ContinuousCornerShape(14.dp) }
 
     val settleSwipeX = remember { Animatable(0f) }
+    var rowWidthPx by remember { mutableFloatStateOf(0f) }
     var isSwiping by remember { mutableStateOf(false) }
+    var pendingRemoval by remember { mutableStateOf(false) }
     var liveSwipeX by remember { mutableFloatStateOf(0f) }
+    var isDraggingOrder by remember { mutableStateOf(false) }
     var dragAccumY by remember { mutableFloatStateOf(0f) }
-    var livePosInSection by remember { mutableIntStateOf(positionInSection) }
+    var awaitingTargetPos by remember { mutableStateOf<Int?>(null) }
+    var awaitingFromPos by remember { mutableStateOf<Int?>(null) }
+    var awaitingSinceNanos by remember { mutableLongStateOf(0L) }
     val currentSectionRows by rememberUpdatedState(sectionRows)
-    val currentPosInSection by rememberUpdatedState(positionInSection)
-    val currentOnMove by rememberUpdatedState(onMove)
+    val currentOnMoveByEntryId by rememberUpdatedState(onMoveByEntryId)
     val currentOnRemove by rememberUpdatedState(onRemove)
+    val currentOnDragStateChange by rememberUpdatedState(onDragStateChange)
     val currentSwipeX: () -> Float = { if (isSwiping) liveSwipeX else settleSwipeX.value }
+
+    // Clear awaitingTargetPos whenever the row lands at its target, shifts externally, or times out.
+    LaunchedEffect(positionInSection, awaitingTargetPos) {
+        val target = awaitingTargetPos ?: return@LaunchedEffect
+        if (positionInSection == target || (awaitingFromPos != null && positionInSection != awaitingFromPos)) {
+            awaitingTargetPos = null
+            awaitingFromPos = null
+        } else {
+            delay(250L)
+            if (awaitingTargetPos == target) {
+                awaitingTargetPos = null
+                awaitingFromPos = null
+            }
+        }
+    }
 
     val rowCustomActions = remember(positionInSection, sectionRows.size, draggable, moveUpLabel, moveDownLabel, removeLabel) {
         buildList {
@@ -479,9 +575,9 @@ private fun QueueSwipeDragRow(
                 add(
                     CustomAccessibilityAction(moveUpLabel) {
                         val rows = currentSectionRows
-                        val pos = currentPosInSection
+                        val pos = rows.indexOfFirst { it.item.entryId == entryId }
                         if (pos in 1 until rows.size) {
-                            currentOnMove(rows[pos].timelineIndex, rows[pos - 1].timelineIndex)
+                            currentOnMoveByEntryId(rows[pos].item.entryId, rows[pos - 1].item.entryId)
                         }
                         true
                     },
@@ -491,9 +587,9 @@ private fun QueueSwipeDragRow(
                 add(
                     CustomAccessibilityAction(moveDownLabel) {
                         val rows = currentSectionRows
-                        val pos = currentPosInSection
+                        val pos = rows.indexOfFirst { it.item.entryId == entryId }
                         if (pos in 0 until rows.lastIndex) {
-                            currentOnMove(rows[pos].timelineIndex, rows[pos + 1].timelineIndex)
+                            currentOnMoveByEntryId(rows[pos].item.entryId, rows[pos + 1].item.entryId)
                         }
                         true
                     },
@@ -511,22 +607,39 @@ private fun QueueSwipeDragRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .zIndex(if (isDraggingOrder) 1f else 0f)
+            .onSizeChanged { if (it.width > 0) rowWidthPx = it.width.toFloat() }
             .padding(horizontal = 14.dp, vertical = 2.dp)
             .clip(rowShape)
             .pointerInput(reduceAnimation) {
                 try {
                     detectHorizontalDragGestures(
                         onDragStart = {
+                            if (pendingRemoval) return@detectHorizontalDragGestures
                             liveSwipeX = settleSwipeX.value
                             isSwiping = true
                         },
                         onDragEnd = {
+                            if (!isSwiping) return@detectHorizontalDragGestures
                             val released = liveSwipeX
                             isSwiping = false
                             liveSwipeX = 0f
                             if (released <= -removeThresholdPx) {
+                                pendingRemoval = true
                                 haptics.play(MusicaHaptic.Slam)
-                                scope.launch { settleSwipeX.snapTo(0f) }
+                                val exitTarget = -maxOf(rowWidthPx, removeThresholdPx * 3f)
+                                scope.launch {
+                                    settleSwipeX.snapTo(released)
+                                    if (reduceAnimation) {
+                                        settleSwipeX.snapTo(exitTarget)
+                                    } else {
+                                        settleSwipeX.animateTo(exitTarget, tween(150, easing = FastOutSlowInEasing))
+                                    }
+                                    // Safety fallback: recover cleanly if IPC removal somehow failed
+                                    delay(2_000L)
+                                    pendingRemoval = false
+                                    settleSwipeX.snapTo(0f)
+                                }
                                 currentOnRemove()
                             } else {
                                 scope.launch {
@@ -540,6 +653,7 @@ private fun QueueSwipeDragRow(
                             }
                         },
                         onDragCancel = {
+                            if (!isSwiping) return@detectHorizontalDragGestures
                             val released = liveSwipeX
                             isSwiping = false
                             liveSwipeX = 0f
@@ -549,6 +663,7 @@ private fun QueueSwipeDragRow(
                             }
                         },
                         onHorizontalDrag = { _, dragAmount ->
+                            if (!isSwiping || pendingRemoval) return@detectHorizontalDragGestures
                             liveSwipeX = (liveSwipeX + dragAmount).coerceIn(-removeThresholdPx * 1.4f, 0f)
                         },
                     )
@@ -591,11 +706,17 @@ private fun QueueSwipeDragRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { translationX = currentSwipeX() }
+                .graphicsLayer {
+                    translationX = currentSwipeX()
+                    if (isDraggingOrder) {
+                        scaleX = 1.02f
+                        scaleY = 1.02f
+                    }
+                }
                 .clip(rowShape)
-                .background(Color.White.copy(alpha = 0.04f))
+                .background(Color.White.copy(alpha = if (isDraggingOrder) 0.12f else 0.04f))
                 .semantics { customActions = rowCustomActions }
-                .clickable(onClick = onClick)
+                .clickable(enabled = !pendingRemoval, onClick = onClick)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -627,42 +748,88 @@ private fun QueueSwipeDragRow(
             }
 
             if (draggable) {
+                val draggedKey = row.key
+                val draggedEntryId = row.item.entryId
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .pointerInput(Unit) {
+                        .pointerInput(draggedKey) {
                             try {
                                 detectVerticalDragGestures(
                                     onDragStart = {
                                         dragAccumY = 0f
-                                        livePosInSection = currentPosInSection
+                                        awaitingTargetPos = null
+                                        awaitingFromPos = null
+                                        awaitingSinceNanos = 0L
+                                        isDraggingOrder = true
+                                        currentOnDragStateChange(true)
                                         haptics.play(MusicaHaptic.Tick)
                                     },
-                                    onDragEnd = { dragAccumY = 0f },
-                                    onDragCancel = { dragAccumY = 0f },
+                                    onDragEnd = {
+                                        dragAccumY = 0f
+                                        awaitingTargetPos = null
+                                        awaitingFromPos = null
+                                        awaitingSinceNanos = 0L
+                                        isDraggingOrder = false
+                                        currentOnDragStateChange(false)
+                                    },
+                                    onDragCancel = {
+                                        dragAccumY = 0f
+                                        awaitingTargetPos = null
+                                        awaitingFromPos = null
+                                        awaitingSinceNanos = 0L
+                                        isDraggingOrder = false
+                                        currentOnDragStateChange(false)
+                                    },
                                     onVerticalDrag = { change, dragAmount ->
                                         change.consume()
                                         dragAccumY += dragAmount
                                         val rows = currentSectionRows
-                                        if (dragAccumY >= slotHeightPx && livePosInSection in 0 until rows.lastIndex) {
+                                        val actualPos = rows.indexOfFirst { it.item.entryId == draggedEntryId }
+                                            .takeIf { it >= 0 }
+                                            ?: rows.indexOfFirst { it.key == draggedKey }
+                                        if (actualPos < 0) return@detectVerticalDragGestures
+                                        // Wait briefly for previous async IPC swap to settle, but recover
+                                        // immediately if indices shifted externally or 250ms elapsed.
+                                        val pendingTarget = awaitingTargetPos
+                                        if (pendingTarget != null) {
+                                            val settled = actualPos == pendingTarget
+                                            val shiftedExternally = awaitingFromPos != null && actualPos != awaitingFromPos
+                                            val timedOut = (System.nanoTime() - awaitingSinceNanos) >= 250_000_000L
+                                            if (!settled && !shiftedExternally && !timedOut) {
+                                                return@detectVerticalDragGestures
+                                            }
+                                            awaitingTargetPos = null
+                                            awaitingFromPos = null
+                                        }
+                                        if (dragAccumY >= slotHeightPx && actualPos in 0 until rows.lastIndex) {
                                             dragAccumY -= slotHeightPx
-                                            val fromTimeline = rows[livePosInSection].timelineIndex
-                                            val toTimeline = rows[livePosInSection + 1].timelineIndex
+                                            val fromId = rows[actualPos].item.entryId
+                                            val toId = rows[actualPos + 1].item.entryId
+                                            awaitingFromPos = actualPos
+                                            awaitingTargetPos = actualPos + 1
+                                            awaitingSinceNanos = System.nanoTime()
                                             haptics.play(MusicaHaptic.Tick)
-                                            currentOnMove(fromTimeline, toTimeline)
-                                            livePosInSection += 1
-                                        } else if (dragAccumY <= -slotHeightPx && livePosInSection in 1 until rows.size) {
+                                            currentOnMoveByEntryId(fromId, toId)
+                                        } else if (dragAccumY <= -slotHeightPx && actualPos in 1 until rows.size) {
                                             dragAccumY += slotHeightPx
-                                            val fromTimeline = rows[livePosInSection].timelineIndex
-                                            val toTimeline = rows[livePosInSection - 1].timelineIndex
+                                            val fromId = rows[actualPos].item.entryId
+                                            val toId = rows[actualPos - 1].item.entryId
+                                            awaitingFromPos = actualPos
+                                            awaitingTargetPos = actualPos - 1
+                                            awaitingSinceNanos = System.nanoTime()
                                             haptics.play(MusicaHaptic.Tick)
-                                            currentOnMove(fromTimeline, toTimeline)
-                                            livePosInSection -= 1
+                                            currentOnMoveByEntryId(fromId, toId)
                                         }
                                     },
                                 )
                             } finally {
                                 dragAccumY = 0f
+                                awaitingTargetPos = null
+                                awaitingFromPos = null
+                                awaitingSinceNanos = 0L
+                                isDraggingOrder = false
+                                currentOnDragStateChange(false)
                             }
                         },
                     contentAlignment = Alignment.Center,

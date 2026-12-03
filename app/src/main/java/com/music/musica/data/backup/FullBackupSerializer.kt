@@ -15,7 +15,9 @@ import com.music.musica.core.settings.SettingsStore
 import com.music.musica.core.settings.UserSettings
 import com.music.musica.core.settings.earliestPositiveTimestamp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
@@ -156,9 +158,6 @@ class BackupTooLargeException(
     "Backup file exceeds maximum allowed size (${maxBytes / (1024 * 1024)} MB)",
 )
 
-internal class BackupSettingsRestoreException(cause: Throwable) :
-    RuntimeException("Failed to restore settings: ${cause.message}", cause)
-
 internal interface BackupDatabaseGateway {
     suspend fun <T> runInTransaction(block: suspend () -> T): T
     suspend fun clearAllForReplace()
@@ -177,7 +176,7 @@ internal interface BackupDatabaseGateway {
 
 internal interface BackupSettingsGateway {
     suspend fun readCurrent(): UserSettings
-    suspend fun restoreFrom(restored: UserSettings)
+    suspend fun restoreFrom(restored: UserSettings, exactMemberSinceOverwrite: Boolean = false)
 }
 
 private class RoomBackupDatabaseGateway(
@@ -215,7 +214,8 @@ private class DataStoreBackupSettingsGateway(
     private val settingsStore: SettingsStore,
 ) : BackupSettingsGateway {
     override suspend fun readCurrent(): UserSettings = settingsStore.settings.first()
-    override suspend fun restoreFrom(restored: UserSettings) = settingsStore.restoreFrom(restored)
+    override suspend fun restoreFrom(restored: UserSettings, exactMemberSinceOverwrite: Boolean) =
+        settingsStore.restoreFrom(restored, exactMemberSinceOverwrite = exactMemberSinceOverwrite)
 }
 
 /**
@@ -230,6 +230,7 @@ object FullBackupSerializer {
 
     private val KNOWN_V1_SETTINGS_KEYS = setOf(
         "onboardingCompleted",
+        "homeSignInBannerDismissed",
         "themeMode",
         "playerTheme",
         "fullBleedCoverArt",
@@ -240,6 +241,7 @@ object FullBackupSerializer {
         "sleepTimerFadeOut",
         "audioCacheLimitMb",
         "frostedGlassEnabled",
+        "glassPerformanceMode",
         "reduceAnimation",
         "hideTopPicks",
         "appLanguage",
@@ -251,6 +253,8 @@ object FullBackupSerializer {
         "crossfadeSeconds",
         "skipSilence",
         "autoplayEnabled",
+        "shuffleEnabled",
+        "repeatMode",
         "playbackSpeed",
         "preferWordSyncedLyrics",
         "enabledLyricsSources",
@@ -268,6 +272,12 @@ object FullBackupSerializer {
     )
 
     const val MAX_BACKUP_FILE_BYTES: Long = 25L * 1024L * 1024L
+    internal const val MAX_SONGS_COUNT = 50_000
+    internal const val MAX_PLAYLISTS_COUNT = 2_000
+    internal const val MAX_PLAYLIST_TRACKS_COUNT = 10_000
+    internal const val MAX_HISTORY_COUNT = 100_000
+    internal const val MAX_ARTISTS_COUNT = 10_000
+    internal const val MAX_COLLECTIONS_COUNT = 10_000
 
     /**
      * Reads UTF-8 text from [input] in bounded chunks, aborting immediately with
@@ -292,9 +302,47 @@ object FullBackupSerializer {
     fun encodeV2(backup: MusicaBackupV2): String =
         HttpClients.json.encodeToString(backup)
 
+    private fun utf8ByteLength(text: String): Long {
+        var bytes = 0L
+        var i = 0
+        val len = text.length
+        while (i < len) {
+            val c = text[i].code
+            when {
+                c < 0x80 -> bytes += 1L
+                c < 0x800 -> bytes += 2L
+                c in 0xD800..0xDBFF && i + 1 < len && text[i + 1].code in 0xDC00..0xDFFF -> {
+                    bytes += 4L
+                    i++
+                }
+                else -> bytes += 3L
+            }
+            i++
+        }
+        return bytes
+    }
+
+    private fun decodeSettingsResilient(element: kotlinx.serialization.json.JsonElement): UserSettings {
+        val direct = runCatching { HttpClients.json.decodeFromJsonElement<UserSettings>(element) }
+        if (direct.isSuccess) return direct.getOrThrow()
+        val obj = element as? JsonObject ?: return UserSettings()
+        // Drop only unrecognized/incompatible fields (e.g., future enum values) so the rest of
+        // the user's backup restores cleanly with safe defaults.
+        val validEntries = linkedMapOf<String, kotlinx.serialization.json.JsonElement>()
+        for ((key, value) in obj) {
+            val probe = JsonObject(mapOf(key to value))
+            if (runCatching { HttpClients.json.decodeFromJsonElement<UserSettings>(probe) }.isSuccess) {
+                validEntries[key] = value
+            }
+        }
+        return runCatching { HttpClients.json.decodeFromJsonElement<UserSettings>(JsonObject(validEntries)) }
+            .getOrDefault(UserSettings())
+    }
+
     fun parse(rawJson: String, maxBytes: Long = MAX_BACKUP_FILE_BYTES): ParsedBackup {
-        if (rawJson.length.toLong() > maxBytes) {
-            throw BackupTooLargeException(actualBytes = rawJson.length.toLong(), maxBytes = maxBytes)
+        val actualBytes = utf8ByteLength(rawJson)
+        if (actualBytes > maxBytes) {
+            throw BackupTooLargeException(actualBytes = actualBytes, maxBytes = maxBytes)
         }
         val cleaned = rawJson.removePrefix("\uFEFF").trim()
         val element = HttpClients.json.parseToJsonElement(cleaned)
@@ -315,20 +363,22 @@ object FullBackupSerializer {
             if (obj.keys.none { it in KNOWN_V1_SETTINGS_KEYS }) {
                 throw IllegalArgumentException("Unrecognized backup JSON format")
             }
-            val v1Settings = HttpClients.json.decodeFromJsonElement<UserSettings>(obj)
+            val v1Settings = decodeSettingsResilient(obj)
             ParsedBackup.SettingsOnlyV1(v1Settings)
         }
     }
 
     private inline fun <reified T> decodeListResilient(
         array: JsonArray?,
+        maxElements: Int,
         isValid: (T) -> Boolean = { true },
     ): Pair<List<T>, Int> {
         if (array == null) return emptyList<T>() to 0
-        val out = ArrayList<T>(array.size)
-        var skipped = 0
-        for (elem in array) {
-            val decoded = runCatching { HttpClients.json.decodeFromJsonElement<T>(elem) }.getOrNull()
+        val limit = minOf(array.size, maxElements)
+        val out = ArrayList<T>(limit)
+        var skipped = (array.size - limit).coerceAtLeast(0)
+        for (i in 0 until limit) {
+            val decoded = runCatching { HttpClients.json.decodeFromJsonElement<T>(array[i]) }.getOrNull()
             if (decoded != null && isValid(decoded)) {
                 out += decoded
             } else {
@@ -342,26 +392,51 @@ object FullBackupSerializer {
         val exportedAtMs = (obj["exportedAtMs"] as? JsonPrimitive)?.longOrNull ?: System.currentTimeMillis()
         val settingsObj = obj["settings"]
         val settings = if (settingsObj != null) {
-            HttpClients.json.decodeFromJsonElement<UserSettings>(settingsObj)
+            decodeSettingsResilient(settingsObj)
         } else {
             UserSettings()
         }
-        val (songs, skippedSongs) = decodeListResilient<SongBackup>(obj["songs"] as? JsonArray) {
+        val (songs, skippedSongs) = decodeListResilient<SongBackup>(
+            array = obj["songs"] as? JsonArray,
+            maxElements = MAX_SONGS_COUNT,
+        ) {
             it.videoId.isNotBlank() && it.title.isNotBlank()
         }
-        val (playlists, skippedPlaylists) = decodeListResilient<PlaylistBackup>(obj["playlists"] as? JsonArray) {
+        var skippedPlaylistTracks = 0
+        val (rawPlaylists, skippedPlaylists) = decodeListResilient<PlaylistBackup>(
+            array = obj["playlists"] as? JsonArray,
+            maxElements = MAX_PLAYLISTS_COUNT,
+        ) {
             it.playlistId.isNotBlank() && it.title.isNotBlank()
         }
-        val (history, skippedHistory) = decodeListResilient<PlayHistoryBackup>(obj["playHistory"] as? JsonArray) {
+        val playlists = rawPlaylists.map { pl ->
+            if (pl.trackVideoIds.size > MAX_PLAYLIST_TRACKS_COUNT) {
+                skippedPlaylistTracks += pl.trackVideoIds.size - MAX_PLAYLIST_TRACKS_COUNT
+                pl.copy(trackVideoIds = pl.trackVideoIds.take(MAX_PLAYLIST_TRACKS_COUNT))
+            } else {
+                pl
+            }
+        }
+        val (history, skippedHistory) = decodeListResilient<PlayHistoryBackup>(
+            array = obj["playHistory"] as? JsonArray,
+            maxElements = MAX_HISTORY_COUNT,
+        ) {
             it.videoId.isNotBlank() && it.playedAtMs > 0L
         }
-        val (artists, skippedArtists) = decodeListResilient<SubscribedArtistBackup>(obj["subscribedArtists"] as? JsonArray) {
+        val (artists, skippedArtists) = decodeListResilient<SubscribedArtistBackup>(
+            array = obj["subscribedArtists"] as? JsonArray,
+            maxElements = MAX_ARTISTS_COUNT,
+        ) {
             it.browseId.isNotBlank() && it.name.isNotBlank()
         }
-        val (collections, skippedCollections) = decodeListResilient<SavedCollectionBackup>(obj["savedCollections"] as? JsonArray) {
+        val (collections, skippedCollections) = decodeListResilient<SavedCollectionBackup>(
+            array = obj["savedCollections"] as? JsonArray,
+            maxElements = MAX_COLLECTIONS_COUNT,
+        ) {
             it.browseId.isNotBlank() && it.title.isNotBlank()
         }
-        val totalSkipped = skippedSongs + skippedPlaylists + skippedHistory + skippedArtists + skippedCollections
+        val totalSkipped = skippedSongs + skippedPlaylists + skippedPlaylistTracks +
+            skippedHistory + skippedArtists + skippedCollections
         return ParsedBackup.FullV2(
             data = MusicaBackupV2(
                 schemaVersion = version,
@@ -482,6 +557,35 @@ object FullBackupSerializer {
         mode = mode,
     )
 
+    /**
+     * Imports an already-parsed [ParsedBackup] directly without retaining or re-parsing the
+     * raw 25 MB JSON string (Wave 2 hook for `MusicaChrome.kt` / `SettingsAndUpdatesController.kt`).
+     */
+    suspend fun importIntoDatabase(
+        db: MusicaDatabase,
+        settingsStore: SettingsStore,
+        parsed: ParsedBackup,
+        mode: BackupImportMode = BackupImportMode.MERGE,
+    ): BackupImportResult = importParsedWithGateways(
+        db = RoomBackupDatabaseGateway(db),
+        settings = DataStoreBackupSettingsGateway(settingsStore),
+        parsed = parsed,
+        mode = mode,
+    )
+
+    suspend fun importIntoDatabase(
+        db: MusicaDatabase,
+        settingsStore: SettingsStore,
+        data: MusicaBackupV2,
+        mode: BackupImportMode = BackupImportMode.MERGE,
+        skippedEntries: Int = 0,
+    ): BackupImportResult = importParsedWithGateways(
+        db = RoomBackupDatabaseGateway(db),
+        settings = DataStoreBackupSettingsGateway(settingsStore),
+        parsed = ParsedBackup.FullV2(data = data, skippedEntries = skippedEntries),
+        mode = mode,
+    )
+
     internal suspend fun importWithGateways(
         db: BackupDatabaseGateway,
         settings: BackupSettingsGateway,
@@ -511,32 +615,39 @@ object FullBackupSerializer {
             )
         }
 
-        return when (parsed) {
-            is ParsedBackup.SettingsOnlyV1 -> {
-                try {
-                    settings.restoreFrom(parsed.settings)
-                    BackupImportResult.Success(
-                        schemaVersion = 1,
-                        mode = mode,
-                        songsImported = 0,
-                        playlistsImported = 0,
-                        historyImported = 0,
-                        artistsImported = 0,
-                        collectionsImported = 0,
-                        restoredLanguage = parsed.settings.appLanguage,
-                    )
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Throwable) {
-                    BackupImportResult.Failure(
-                        kind = BackupImportErrorKind.SETTINGS_ERROR,
-                        detail = e.message ?: "Failed to restore settings",
-                    )
-                }
-            }
+        return importParsedWithGateways(db, settings, parsed, mode)
+    }
 
-            is ParsedBackup.FullV2 -> importV2Atomically(db, settings, parsed.data, mode, parsed.skippedEntries)
+    internal suspend fun importParsedWithGateways(
+        db: BackupDatabaseGateway,
+        settings: BackupSettingsGateway,
+        parsed: ParsedBackup,
+        mode: BackupImportMode = BackupImportMode.MERGE,
+    ): BackupImportResult = when (parsed) {
+        is ParsedBackup.SettingsOnlyV1 -> {
+            try {
+                settings.restoreFrom(parsed.settings)
+                BackupImportResult.Success(
+                    schemaVersion = 1,
+                    mode = mode,
+                    songsImported = 0,
+                    playlistsImported = 0,
+                    historyImported = 0,
+                    artistsImported = 0,
+                    collectionsImported = 0,
+                    restoredLanguage = parsed.settings.appLanguage,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Throwable) {
+                BackupImportResult.Failure(
+                    kind = BackupImportErrorKind.SETTINGS_ERROR,
+                    detail = e.message ?: "Failed to restore settings",
+                )
+            }
         }
+
+        is ParsedBackup.FullV2 -> importV2Atomically(db, settings, parsed.data, mode, parsed.skippedEntries)
     }
 
     private suspend fun importV2Atomically(
@@ -549,8 +660,35 @@ object FullBackupSerializer {
         val previousSettings = runCatching { settings.readCurrent() }.getOrNull()
         var settingsApplied = false
 
+        // Restore DataStore settings BEFORE acquiring the SQLite write lock so DataStore disk I/O
+        // never blocks Room transactions; if SQLite fails or cancels, settings are rolled back
+        // with exact-overwrite semantics (including memberSinceMs).
+        val restoredMemberSince = earliestPositiveTimestamp(
+            data.settings.memberSinceMs,
+            data.playHistory.minOfOrNull { it.playedAtMs },
+            data.songs.mapNotNull { it.likedAtMs.takeIf { ts -> ts > 0L } }.minOrNull(),
+            data.subscribedArtists.mapNotNull { it.subscribedAtMs.takeIf { ts -> ts > 0L } }.minOrNull(),
+            data.savedCollections.mapNotNull { it.savedAtMs.takeIf { ts -> ts > 0L } }.minOrNull(),
+            data.exportedAtMs,
+        )
+        try {
+            settings.restoreFrom(
+                restored = data.settings.copy(memberSinceMs = restoredMemberSince),
+                exactMemberSinceOverwrite = false,
+            )
+            settingsApplied = true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (se: Throwable) {
+            return BackupImportResult.Failure(
+                kind = BackupImportErrorKind.SETTINGS_ERROR,
+                detail = se.message ?: "Failed to restore settings",
+            )
+        }
+
         return try {
             var historyImported = 0
+            var orphanSkipped = 0
             db.runInTransaction {
                 if (mode == BackupImportMode.REPLACE) {
                     db.clearAllForReplace()
@@ -594,6 +732,10 @@ object FullBackupSerializer {
                     db.upsertSong(merged)
                 }
 
+                // Build the authoritative set of songs present in Room so orphan playlist/history
+                // references pointing to missing songs are never inserted.
+                val validSongIds = db.getAllSongs().mapTo(HashSet()) { it.videoId }
+
                 data.playlists.forEach { pl ->
                     val existing = existingPlaylistsById[pl.playlistId]
                     val incomingUpdatedAt = pl.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
@@ -615,22 +757,30 @@ object FullBackupSerializer {
 
                     if (mode == BackupImportMode.REPLACE || existing == null) {
                         db.clearSongsInPlaylist(pl.playlistId)
-                        pl.trackVideoIds.forEachIndexed { idx, videoId ->
-                            db.addSongToPlaylist(
-                                PlaylistSongCrossRef(
-                                    playlistId = pl.playlistId,
-                                    videoId = videoId,
-                                    position = idx,
-                                    setVideoId = pl.trackSetVideoIds[videoId],
-                                ),
-                            )
+                        var pos = 0
+                        val seenInPlaylist = HashSet<String>(pl.trackVideoIds.size)
+                        pl.trackVideoIds.forEach { videoId ->
+                            if (videoId !in validSongIds) {
+                                orphanSkipped++
+                            } else if (seenInPlaylist.add(videoId)) {
+                                db.addSongToPlaylist(
+                                    PlaylistSongCrossRef(
+                                        playlistId = pl.playlistId,
+                                        videoId = videoId,
+                                        position = pos++,
+                                        setVideoId = pl.trackSetVideoIds[videoId],
+                                    ),
+                                )
+                            }
                         }
                     } else {
                         val existingRefs = existingRefsByPlaylist[pl.playlistId].orEmpty().sortedBy { it.position }
                         val seenVideoIds = existingRefs.mapTo(HashSet(existingRefs.size)) { it.videoId }
                         var nextPosition = (existingRefs.maxOfOrNull { it.position } ?: -1) + 1
                         pl.trackVideoIds.forEach { videoId ->
-                            if (seenVideoIds.add(videoId)) {
+                            if (videoId !in validSongIds) {
+                                orphanSkipped++
+                            } else if (seenVideoIds.add(videoId)) {
                                 db.addSongToPlaylist(
                                     PlaylistSongCrossRef(
                                         playlistId = pl.playlistId,
@@ -648,6 +798,10 @@ object FullBackupSerializer {
                     .map { "${it.videoId}|${it.playedAtMs}" }
                     .toHashSet()
                 data.playHistory.forEach { h ->
+                    if (h.videoId !in validSongIds) {
+                        orphanSkipped++
+                        return@forEach
+                    }
                     val key = "${h.videoId}|${h.playedAtMs}"
                     if (existingKeys.add(key)) {
                         db.insertHistory(
@@ -684,25 +838,6 @@ object FullBackupSerializer {
                         ),
                     )
                 }
-
-                // Restore settings INSIDE the Room transaction so a settings failure rolls back
-                // all SQLite changes automatically (preventing DB-yes / settings-no partial restores).
-                val restoredMemberSince = earliestPositiveTimestamp(
-                    data.settings.memberSinceMs,
-                    data.playHistory.minOfOrNull { it.playedAtMs },
-                    data.songs.mapNotNull { it.likedAtMs.takeIf { ts -> ts > 0L } }.minOrNull(),
-                    data.subscribedArtists.mapNotNull { it.subscribedAtMs.takeIf { ts -> ts > 0L } }.minOrNull(),
-                    data.savedCollections.mapNotNull { it.savedAtMs.takeIf { ts -> ts > 0L } }.minOrNull(),
-                    data.exportedAtMs,
-                )
-                try {
-                    settings.restoreFrom(data.settings.copy(memberSinceMs = restoredMemberSince))
-                    settingsApplied = true
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (se: Throwable) {
-                    throw BackupSettingsRestoreException(se)
-                }
             }
 
             BackupImportResult.Success(
@@ -714,22 +849,25 @@ object FullBackupSerializer {
                 artistsImported = data.subscribedArtists.size,
                 collectionsImported = data.savedCollections.size,
                 restoredLanguage = data.settings.appLanguage,
-                skippedEntries = skippedEntries,
+                skippedEntries = skippedEntries + orphanSkipped,
             )
         } catch (ce: CancellationException) {
             if (settingsApplied && previousSettings != null) {
-                runCatching { settings.restoreFrom(previousSettings) }
+                withContext(NonCancellable) {
+                    runCatching {
+                        settings.restoreFrom(previousSettings, exactMemberSinceOverwrite = true)
+                    }
+                }
             }
             throw ce
-        } catch (se: BackupSettingsRestoreException) {
-            BackupImportResult.Failure(
-                kind = BackupImportErrorKind.SETTINGS_ERROR,
-                detail = se.cause?.message ?: se.message ?: "Failed to restore settings",
-            )
         } catch (e: Throwable) {
-            // If DB transaction commit failed after settings were written, roll back settings too.
+            // If DB transaction commit failed after settings were written, roll back settings exactly.
             if (settingsApplied && previousSettings != null) {
-                runCatching { settings.restoreFrom(previousSettings) }
+                withContext(NonCancellable) {
+                    runCatching {
+                        settings.restoreFrom(previousSettings, exactMemberSinceOverwrite = true)
+                    }
+                }
             }
             BackupImportResult.Failure(
                 kind = BackupImportErrorKind.DATABASE_ERROR,

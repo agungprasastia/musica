@@ -1,12 +1,15 @@
 package com.music.musica.core.auth
 
+import com.music.musica.core.model.AccountProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.security.ProviderException
+import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
 
 class KeystoreAuthStoreUnitTest {
@@ -25,18 +28,28 @@ class KeystoreAuthStoreUnitTest {
     private class FakeCrypto(
         var failEncryptWith: Throwable? = null,
         var failDecryptWith: Throwable? = null,
+        var keyInvalidated: Boolean = false,
     ) : AuthCryptoEngine {
         var decryptCalls = 0
+        var resetKeyCalls = 0
         override fun encrypt(plainText: String): String {
+            if (keyInvalidated) throw UnrecoverableKeyException("Key permanently invalidated")
             failEncryptWith?.let { throw it }
             return "ENC:" + plainText.reversed()
         }
 
         override fun decrypt(encoded: String): String {
             decryptCalls++
+            if (keyInvalidated) throw UnrecoverableKeyException("Key permanently invalidated")
             failDecryptWith?.let { throw it }
             require(encoded.startsWith("ENC:")) { "Invalid blob" }
             return encoded.removePrefix("ENC:").reversed()
+        }
+
+        override fun resetInvalidatedKey(): Boolean {
+            resetKeyCalls++
+            keyInvalidated = false
+            return true
         }
     }
 
@@ -129,5 +142,118 @@ class KeystoreAuthStoreUnitTest {
         assertEquals("fresh_visitor_999", migrated.getVisitorData())
         assertNull(kv.data[KeystoreAuthStore.KEY_LEGACY_VISITOR_DATA])
         assertFalse(kv.data[KeystoreAuthStore.KEY_VISITOR_DATA_ENC]!!.contains("fresh_visitor_999"))
+    }
+
+    @Test
+    fun keyInvalidationOnDecryptAndEncrypt_deletesDeadAliasAndRecoversSignIn() {
+        val kv = InMemoryStore()
+        kv.putString(KeystoreAuthStore.KEY_SESSION, "ENC:old-session-blob")
+        val crypto = FakeCrypto(keyInvalidated = true)
+
+        val launch = KeystoreAuthStore(kv, crypto)
+        assertNull(launch.session.value)
+        assertEquals(AuthStoreNotice.SESSION_UNREADABLE, launch.notice.value)
+        assertNull(kv.data[KeystoreAuthStore.KEY_SESSION])
+        assertEquals("Invalidated key must be deleted on decrypt failure", 1, crypto.resetKeyCalls)
+
+        // Simulate key invalidated right before a new saveSession -> must delete alias and retry once
+        crypto.keyInvalidated = true
+        val fresh = GoogleSession(cookie = "SAPISID=recovered_1; SID=s1")
+        assertTrue("saveSession must recover from permanent key invalidation via reset + retry", launch.saveSession(fresh))
+        assertEquals(2, crypto.resetKeyCalls)
+        assertEquals(fresh, launch.session.value)
+        assertEquals(fresh, KeystoreAuthStore(kv, crypto).session.value)
+    }
+
+    @Test
+    fun visitorData_prefersRotatedValuePreservesOnProfileUpdateAndClearsOnAccountSwitch() {
+        val kv = InMemoryStore()
+        val crypto = FakeCrypto()
+        val store = KeystoreAuthStore(kv, crypto)
+
+        assertTrue(store.saveSession(GoogleSession(cookie = "SAPISID=acct_a", visitorData = "initial_a")))
+        assertEquals("initial_a", store.getVisitorData())
+
+        // Rotating visitorData must take precedence over session.visitorData
+        store.saveVisitorData("rotated_a")
+        assertEquals("rotated_a", store.getVisitorData())
+
+        // Updating profile on the same account must NOT revert rotated visitorData
+        store.updateProfile(AccountProfile(name = "Alice", handle = "@alice"), expectedCookie = "SAPISID=acct_a")
+        assertEquals("rotated_a", store.getVisitorData())
+        assertEquals("Alice", store.session.value?.profile?.name)
+
+        // Switching to Account B without visitorData must clear Account A's cached and persisted visitorData
+        assertTrue(store.saveSession(GoogleSession(cookie = "SAPISID=acct_b", visitorData = null)))
+        assertNull("Account A visitorData must not leak to Account B", store.getVisitorData())
+        assertNull(kv.data[KeystoreAuthStore.KEY_VISITOR_DATA_ENC])
+    }
+
+    @Test
+    fun updateProfile_withExpectedCookieGuardRejectsStaleAccountProfile() {
+        val kv = InMemoryStore()
+        val crypto = FakeCrypto()
+        val store = KeystoreAuthStore(kv, crypto)
+
+        store.saveSession(GoogleSession(cookie = "SAPISID=acct_a"))
+        // User switches to Account B before Account A's slow profile fetch returns
+        store.saveSession(GoogleSession(cookie = "SAPISID=acct_b"))
+
+        store.updateProfile(
+            profile = AccountProfile(name = "Account A Stale"),
+            expectedCookie = "SAPISID=acct_a",
+        )
+        assertNull("Stale profile from Account A must NOT overwrite Account B", store.session.value?.profile)
+
+        store.updateProfile(
+            profile = AccountProfile(name = "Account B Fresh"),
+            expectedCookie = "SAPISID=acct_b",
+        )
+        assertEquals("Account B Fresh", store.session.value?.profile?.name)
+    }
+
+    @Test
+    fun transientVisitorDataDecryptFailure_keepsPersistedBlobIntact() {
+        val kv = InMemoryStore()
+        val crypto = FakeCrypto()
+        val writer = KeystoreAuthStore(kv, crypto)
+        writer.saveVisitorData("keep_visitor_123")
+        val persisted = kv.data[KeystoreAuthStore.KEY_VISITOR_DATA_ENC]
+        assertNotNull(persisted)
+
+        crypto.failDecryptWith = ProviderException("Keystore temporarily busy")
+        val transientLaunch = KeystoreAuthStore(kv, crypto)
+        assertNull(transientLaunch.getVisitorData())
+        assertEquals("Transient decrypt error must NOT delete encrypted visitorData", persisted, kv.data[KeystoreAuthStore.KEY_VISITOR_DATA_ENC])
+
+        crypto.failDecryptWith = null
+        val recovered = KeystoreAuthStore(kv, crypto)
+        assertEquals("keep_visitor_123", recovered.getVisitorData())
+    }
+
+    @Test
+    fun accountTransitionJournalAndAuthIdentityKey_workCrashSafely() {
+        val kv = InMemoryStore()
+        val crypto = FakeCrypto()
+        val store = KeystoreAuthStore(kv, crypto)
+
+        assertFalse(store.hasPendingAccountClear())
+        assertEquals("guest", store.authIdentityKey())
+
+        store.beginAccountTransition("account_switch")
+        assertTrue(store.hasPendingAccountClear())
+        // Simulate process death & restart before completeAccountTransition()
+        val afterCrash = KeystoreAuthStore(kv, crypto)
+        assertTrue("Pending transition marker must survive restart", afterCrash.hasPendingAccountClear())
+        afterCrash.completeAccountTransition()
+        assertFalse(afterCrash.hasPendingAccountClear())
+
+        afterCrash.saveSession(GoogleSession(cookie = "SAPISID=acct_1"))
+        val id1 = afterCrash.authIdentityKey()
+        assertTrue(id1.startsWith("signed:"))
+        assertEquals(7 + 16, id1.length)
+        afterCrash.saveSession(GoogleSession(cookie = "SAPISID=acct_2"))
+        val id2 = afterCrash.authIdentityKey()
+        assertNotEquals(id1, id2)
     }
 }

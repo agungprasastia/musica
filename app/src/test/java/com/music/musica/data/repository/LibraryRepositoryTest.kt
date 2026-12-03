@@ -1,0 +1,619 @@
+package com.music.musica.data.repository
+
+import com.music.musica.core.database.PlayHistoryEntity
+import com.music.musica.core.database.PlayHistoryWithSong
+import com.music.musica.core.database.PlaylistEntity
+import com.music.musica.core.database.PlaylistSongCrossRef
+import com.music.musica.core.database.PlaylistWithCount
+import com.music.musica.core.database.SavedCollectionEntity
+import com.music.musica.core.database.SearchHistoryEntity
+import com.music.musica.core.database.SongEntity
+import com.music.musica.core.database.SubscribedArtistEntity
+import com.music.musica.core.model.ArtistRef
+import com.music.musica.core.model.BrowseType
+import com.music.musica.core.model.DetailPage
+import com.music.musica.core.model.HomeShelf
+import com.music.musica.core.model.LikeStatus
+import com.music.musica.core.model.ReplayPeriod
+import com.music.musica.core.model.ShelfItem
+import com.music.musica.core.model.Song
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Calendar
+
+class LibraryRepositoryTest {
+
+    private fun sampleSong(id: String, title: String = "Song $id") = Song(
+        videoId = id,
+        title = title,
+        artists = listOf(ArtistRef("Artist $id", "UC_$id")),
+        durationMs = 180_000L,
+    )
+
+    @Test
+    fun syncFromYouTubeMusic_partialPaginationReachedEndFalse_doesNotDeleteExistingAlbumsArtistsOrPlaylists() = runTest {
+        val store = FakeLibraryStoreGateway().apply {
+            savedCollections["MPREb_old_album"] = SavedCollectionEntity("MPREb_old_album", BrowseType.ALBUM.name, "Old Album")
+            subscribedArtists["UC_old_artist"] = SubscribedArtistEntity("UC_old_artist", "Old Artist")
+            playlists["PL_old_remote"] = PlaylistEntity("PL_old_remote", "Old Remote", isRemoteYtm = true)
+            playlists["local_keep"] = PlaylistEntity("local_keep", "Local Mix", isRemoteYtm = false)
+            songs["v_old_liked"] = SongEntity.fromSong(sampleSong("v_old_liked"), isLiked = true, likedAtMs = 1_000L)
+        }
+        val remote = FakeLibraryRemoteGateway().apply {
+            // Liked songs fails on page 2 -> reachedEnd = false
+            likedSongsHandler = { cont ->
+                if (cont == null) Result.success(listOf(sampleSong("v_new_liked")) to "page2_token")
+                else Result.failure(RuntimeException("Network dropped on page 2"))
+            }
+            // Albums, artists, playlists all return page 1 with reachedEnd = false
+            savedAlbumsResult = Result.success(
+                listOf(ShelfItem.Album("MPREb_new", "New Album", null, null)) to false,
+            )
+            subscribedArtistsResult = Result.success(
+                listOf(ShelfItem.Artist("UC_new", "New Artist", null, null)) to false,
+            )
+            remotePlaylistsResult = Result.success(
+                LibraryBrowseResult(
+                    shelves = listOf(
+                        HomeShelf(
+                            title = "Playlists",
+                            items = listOf(ShelfItem.Playlist("VLPL_new", "New Remote", null, null)),
+                        ),
+                    ),
+                    reachedEnd = false,
+                ),
+            )
+        }
+
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+        repo.syncFromYouTubeMusic()
+
+        // New items were inserted, AND existing page 2+ items were NOT wiped because reachedEnd == false
+        assertTrue("v_new_liked" in store.songs && store.songs["v_new_liked"]!!.isLiked)
+        assertTrue("Partial liked sync must preserve existing liked song", store.songs["v_old_liked"]!!.isLiked)
+
+        assertTrue("MPREb_new" in store.savedCollections)
+        assertTrue("Partial albums sync must NOT delete existing album", "MPREb_old_album" in store.savedCollections)
+
+        assertTrue("UC_new" in store.subscribedArtists)
+        assertTrue("Partial artists sync must NOT delete existing artist", "UC_old_artist" in store.subscribedArtists)
+
+        assertTrue("PL_new" in store.playlists)
+        assertTrue("Partial playlists sync must NOT delete existing remote playlist", "PL_old_remote" in store.playlists)
+        assertTrue("Local playlist must never be deleted", "local_keep" in store.playlists)
+    }
+
+    @Test
+    fun syncFromYouTubeMusic_reachedEndTrue_prunesStaleRemoteRowsWhileKeepingLocalPlaylists() = runTest {
+        val store = FakeLibraryStoreGateway().apply {
+            savedCollections["MPREb_stale"] = SavedCollectionEntity("MPREb_stale", BrowseType.ALBUM.name, "Stale Album")
+            subscribedArtists["UC_stale"] = SubscribedArtistEntity("UC_stale", "Stale Artist")
+            playlists["PL_stale_remote"] = PlaylistEntity("PL_stale_remote", "Stale Remote", isRemoteYtm = true)
+            playlists["local_keep"] = PlaylistEntity("local_keep", "Local Mix", isRemoteYtm = false)
+            songs["v_stale_liked"] = SongEntity.fromSong(sampleSong("v_stale_liked"), isLiked = true, likedAtMs = 1_000L)
+        }
+        val remote = FakeLibraryRemoteGateway().apply {
+            likedSongsHandler = { Result.success(listOf(sampleSong("v_fresh")) to null) }
+            savedAlbumsResult = Result.success(
+                listOf(ShelfItem.Album("MPREb_fresh", "Fresh Album", null, null)) to true,
+            )
+            subscribedArtistsResult = Result.success(
+                listOf(ShelfItem.Artist("UC_fresh", "Fresh Artist", null, null)) to true,
+            )
+            remotePlaylistsResult = Result.success(
+                LibraryBrowseResult(
+                    shelves = listOf(
+                        HomeShelf(
+                            title = "Playlists",
+                            items = listOf(ShelfItem.Playlist("VLPL_fresh", "Fresh Remote", null, null)),
+                        ),
+                    ),
+                    reachedEnd = true,
+                ),
+            )
+        }
+
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+        repo.syncFromYouTubeMusic()
+
+        assertFalse("Unliked song must be cleared when reachedEnd=true", store.songs["v_stale_liked"]!!.isLiked)
+        assertTrue(store.songs["v_fresh"]!!.isLiked)
+        assertEquals(setOf("MPREb_fresh"), store.savedCollections.keys)
+        assertEquals(setOf("UC_fresh"), store.subscribedArtists.keys)
+        assertEquals(setOf("PL_fresh", "local_keep"), store.playlists.keys)
+    }
+
+    @Test
+    fun syncFromYouTubeMusic_generationGuardAbortsStaleWriteAfterAccountClear() = runTest {
+        val store = FakeLibraryStoreGateway()
+        val syncStarted = CompletableDeferred<Unit>()
+        val releaseNetwork = CompletableDeferred<Unit>()
+        val remote = FakeLibraryRemoteGateway().apply {
+            likedSongsHandler = {
+                syncStarted.complete(Unit)
+                releaseNetwork.await()
+                Result.success(listOf(sampleSong("acct_a_song")) to null)
+            }
+            savedAlbumsResult = Result.success(
+                listOf(ShelfItem.Album("MPREb_acct_a", "Account A Album", null, null)) to true,
+            )
+        }
+
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+        val staleSyncJob = async { repo.syncFromYouTubeMusic() }
+        syncStarted.await()
+
+        // User switches account / clears Account A while Account A's sync is suspended on network
+        repo.clearSignedInAccountData()
+        releaseNetwork.complete(Unit)
+        staleSyncJob.await()
+
+        assertTrue("Stale sync from Account A must NOT re-insert songs after account clear", store.songs.isEmpty())
+        assertTrue("Stale sync from Account A must NOT re-insert albums after account clear", store.savedCollections.isEmpty())
+    }
+
+    @Test
+    fun syncFromYouTubeMusic_preservesOptimisticLikeAndSubscriptionTogglesMadeInFlight() = runTest {
+        val store = FakeLibraryStoreGateway().apply {
+            songs["v_tap"] = SongEntity.fromSong(sampleSong("v_tap"), isLiked = false, likedAtMs = 0L)
+        }
+        val syncEntered = CompletableDeferred<Unit>()
+        val releaseSync = CompletableDeferred<Unit>()
+        val remote = FakeLibraryRemoteGateway().apply {
+            likedSongsHandler = {
+                syncEntered.complete(Unit)
+                releaseSync.await()
+                // Stale remote snapshot does NOT include v_tap yet (reachedEnd = true)
+                Result.success(emptyList<Song>() to null)
+            }
+            savedAlbumsResult = Result.success(emptyList<ShelfItem.Album>() to true)
+            subscribedArtistsResult = Result.success(emptyList<ShelfItem.Artist>() to true)
+            remotePlaylistsResult = Result.success(LibraryBrowseResult(emptyList(), reachedEnd = true))
+        }
+
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+        val syncJob = async { repo.syncFromYouTubeMusic() }
+        syncEntered.await()
+
+        // User taps Like on v_tap and subscribes to UC_tap while sync is in flight
+        assertTrue(repo.toggleLike(sampleSong("v_tap")))
+        assertTrue(repo.toggleArtistSubscribed("UC_tap", "Tapped Artist", null))
+
+        releaseSync.complete(Unit)
+        syncJob.await()
+
+        assertTrue("In-flight optimistic like must NOT be wiped by older sync snapshot", store.songs["v_tap"]!!.isLiked)
+        assertTrue("In-flight optimistic subscription must NOT be wiped by older sync snapshot", "UC_tap" in store.subscribedArtists)
+    }
+
+    @Test
+    fun syncFromYouTubeMusic_rethrowsCancellationException() = runTest {
+        val store = FakeLibraryStoreGateway()
+        val remote = FakeLibraryRemoteGateway().apply {
+            likedSongsHandler = { throw CancellationException("Cancelled sync") }
+        }
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+
+        var cancelled = false
+        try {
+            repo.syncFromYouTubeMusic()
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue("syncFromYouTubeMusic must rethrow CancellationException", cancelled)
+    }
+
+    @Test
+    fun toggleLikeAndDeletePlaylist_rollBackAtomicallyOnRemoteFailure() = runTest {
+        val store = FakeLibraryStoreGateway().apply {
+            songs["s1"] = SongEntity.fromSong(sampleSong("s1"), isLiked = false, likedAtMs = 0L).copy(isDisliked = true)
+            playlists["PL_remote"] = PlaylistEntity("PL_remote", "Remote PL", isRemoteYtm = true)
+            crossRefs += PlaylistSongCrossRef("PL_remote", "s1", position = 0)
+        }
+        val remote = FakeLibraryRemoteGateway().apply {
+            setLikeResult = false
+            deletePlaylistResult = false
+        }
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+
+        assertFalse(repo.toggleLike(sampleSong("s1")))
+        assertFalse(store.songs["s1"]!!.isLiked)
+        assertTrue("Previous dislike flag must be restored on rollback", store.songs["s1"]!!.isDisliked)
+
+        assertFalse(repo.deletePlaylist("PL_remote"))
+        assertNotNull("Remote playlist must be restored on failed remote delete", store.playlists["PL_remote"])
+        assertEquals(1, store.crossRefs.count { it.playlistId == "PL_remote" })
+    }
+
+    @Test
+    fun createLocalOnlyPlaylist_alwaysCreatesLocalPlaylistEvenWhenSignedIn() = runTest {
+        val store = FakeLibraryStoreGateway()
+        val remote = FakeLibraryRemoteGateway().apply {
+            createdPlaylistId = "PL_SHOULD_NOT_BE_USED"
+        }
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+
+        val local = repo.createLocalOnlyPlaylist("Restored Mix")
+        assertTrue(local.playlistId.startsWith("local_"))
+        assertFalse(local.isRemoteYtm)
+        assertEquals(0, remote.createPlaylistCalls)
+    }
+
+    @Test
+    fun observeReplay_usesPeriodFilteredHistoryQueryForThisMonth() = runTest {
+        val fixedNow = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 15, 12, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val inMonthMs = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 5, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val prevMonthMs = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 10, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val s1 = sampleSong("track_1", "December Track")
+        val store = FakeLibraryStoreGateway().apply {
+            songs["track_1"] = SongEntity.fromSong(s1)
+            history += PlayHistoryEntity(id = 1, videoId = "track_1", playedAtMs = inMonthMs, listenedDurationMs = 120_000L)
+            history += PlayHistoryEntity(id = 2, videoId = "track_1", playedAtMs = prevMonthMs, listenedDurationMs = 120_000L)
+            emitHistory()
+        }
+        val repo = LibraryRepository(
+            store = store,
+            remote = FakeLibraryRemoteGateway(),
+            isSignedIn = { false },
+            clockMs = { fixedNow },
+        )
+
+        val monthSummary = repo.observeReplay(ReplayPeriod.THIS_MONTH).first()
+        assertTrue("THIS_MONTH replay must query observeHistorySince(sinceMs > 0)", store.lastHistorySinceMs > 0L)
+        assertEquals(1, monthSummary.totalTracksPlayed)
+
+        val allTimeSummary = repo.observeReplay(ReplayPeriod.ALL_TIME).first()
+        assertEquals(2, allTimeSummary.totalTracksPlayed)
+    }
+
+    @Test
+    fun syncFromYouTubeMusic_preservesConcurrentPlaylistCreateRenameAndDelete() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val store = FakeLibraryStoreGateway().apply {
+            playlists["PL_RENAME"] = PlaylistEntity(
+                playlistId = "PL_RENAME",
+                title = "Old Name",
+                isRemoteYtm = true,
+                updatedAtMs = 1_000L,
+            )
+            playlists["PL_DELETE"] = PlaylistEntity(
+                playlistId = "PL_DELETE",
+                title = "To Delete",
+                isRemoteYtm = true,
+                updatedAtMs = 1_000L,
+            )
+        }
+        val remote = FakeLibraryRemoteGateway().apply {
+            createdPlaylistId = "PL_NEW"
+            likedSongsHandler = {
+                gate.await()
+                Result.success(emptyList<Song>() to null)
+            }
+            // Stale remote snapshot taken BEFORE user created PL_NEW, renamed PL_RENAME, and deleted PL_DELETE
+            remotePlaylistsResult = Result.success(
+                LibraryBrowseResult(
+                    shelves = listOf(
+                        HomeShelf(
+                            title = "Playlists",
+                            items = listOf(
+                                ShelfItem.Playlist("VLPL_RENAME", "Old Name", null, null, null),
+                                ShelfItem.Playlist("VLPL_DELETE", "To Delete", null, null, null),
+                            ),
+                        ),
+                    ),
+                    reachedEnd = true,
+                ),
+            )
+        }
+        val repo = LibraryRepository(
+            store = store,
+            remote = remote,
+            isSignedIn = { true },
+            clockMs = { 5_000L },
+        )
+
+        val syncJob = launch { repo.syncFromYouTubeMusic() }
+        yield()
+
+        // Perform playlist mutations while syncFromYouTubeMusic() is in flight
+        val created = repo.createPlaylistWithStatus("Brand New")
+        assertEquals("PL_NEW", created.playlist.playlistId)
+        assertTrue(repo.renamePlaylist("PL_RENAME", "Fresh Name"))
+        assertTrue(repo.deletePlaylist("PL_DELETE"))
+
+        gate.complete(Unit)
+        syncJob.join()
+
+        assertEquals("Newly created remote playlist must not be deleted by stale sync", "Brand New", store.playlists["PL_NEW"]?.title)
+        assertEquals("Renamed playlist must not revert to old name", "Fresh Name", store.playlists["PL_RENAME"]?.title)
+        assertNull("Deleted playlist must not be resurrected by stale sync", store.playlists["PL_DELETE"])
+    }
+
+    @Test
+    fun addSongToPlaylist_rollbackAfterConcurrentPlaylistDeletionDoesNotResurrectOrThrowFk() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val store = FakeLibraryStoreGateway().apply {
+            playlists["PL_1"] = PlaylistEntity(
+                playlistId = "PL_1",
+                title = "Original",
+                isRemoteYtm = true,
+                updatedAtMs = 1_000L,
+            )
+        }
+        val remote = FakeLibraryRemoteGateway().apply {
+            addSongHandler = { _, _ ->
+                gate.await()
+                false to null
+            }
+        }
+        val repo = LibraryRepository(
+            store = store,
+            remote = remote,
+            isSignedIn = { true },
+            clockMs = { 2_000L },
+        )
+
+        val addJob = async {
+            repo.addSongToPlaylist("PL_1", sampleSong("v_track", "Track"))
+        }
+        yield()
+
+        // Delete playlist while addSongToPlaylist network call is in flight
+        assertTrue(repo.deletePlaylist("PL_1"))
+        gate.complete(Unit)
+
+        assertFalse(addJob.await())
+        assertNull("Failed addSong rollback must NOT resurrect concurrently deleted playlist", store.playlists["PL_1"])
+        assertTrue("No orphan cross-ref may be inserted into deleted playlist", store.crossRefs.isEmpty())
+    }
+
+    @Test
+    fun createPlaylistWithStatus_accountSwitchMidFlightDoesNotInsertAccountAPlaylistIntoAccountB() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val store = FakeLibraryStoreGateway()
+        val remote = FakeLibraryRemoteGateway().apply {
+            createPlaylistHandler = { _, _ ->
+                gate.await()
+                "PL_ACCOUNT_A"
+            }
+        }
+        val repo = LibraryRepository(
+            store = store,
+            remote = remote,
+            isSignedIn = { true },
+            clockMs = { 3_000L },
+        )
+
+        val createJob = async { repo.createPlaylistWithStatus("Account A List") }
+        yield()
+
+        // Sign out / switch account while remote createPlaylist is in flight
+        repo.clearSignedInAccountData()
+        gate.complete(Unit)
+        createJob.await()
+
+        assertNull(
+            "In-flight remote createPlaylist from Account A must not be written after account switch",
+            store.playlists["PL_ACCOUNT_A"],
+        )
+    }
+}
+
+private class FakeLibraryStoreGateway : LibraryStoreGateway {
+    val songs = linkedMapOf<String, SongEntity>()
+    val playlists = linkedMapOf<String, PlaylistEntity>()
+    val crossRefs = mutableListOf<PlaylistSongCrossRef>()
+    val subscribedArtists = linkedMapOf<String, SubscribedArtistEntity>()
+    val savedCollections = linkedMapOf<String, SavedCollectionEntity>()
+    val history = mutableListOf<PlayHistoryEntity>()
+    val searchHistory = linkedMapOf<String, SearchHistoryEntity>()
+    var lastHistorySinceMs: Long = -1L
+
+    private val historyFlow = MutableStateFlow<List<PlayHistoryWithSong>>(emptyList())
+
+    fun emitHistory() {
+        historyFlow.value = history
+            .sortedByDescending { it.playedAtMs }
+            .map { PlayHistoryWithSong(it, songs[it.videoId]) }
+    }
+
+    override suspend fun <T> withTransaction(block: suspend () -> T): T = block()
+
+    override fun observeLikedSongs(): Flow<List<SongEntity>> = MutableStateFlow(songs.values.filter { it.isLiked })
+    override fun observeLikedIds(): Flow<List<String>> = MutableStateFlow(songs.values.filter { it.isLiked }.map { it.videoId })
+    override fun observeDislikedIds(): Flow<List<String>> = MutableStateFlow(songs.values.filter { it.isDisliked }.map { it.videoId })
+    override fun observePlaylistsWithCounts(): Flow<List<PlaylistWithCount>> = MutableStateFlow(emptyList())
+    override fun observeRecentHistory(limit: Int): Flow<List<PlayHistoryWithSong>> = historyFlow.map { it.take(limit) }
+    override fun observeAllHistory(): Flow<List<PlayHistoryWithSong>> = historyFlow
+    override fun observeHistorySince(sinceMs: Long): Flow<List<PlayHistoryWithSong>> {
+        lastHistorySinceMs = sinceMs
+        return historyFlow.map { rows -> rows.filter { it.history.playedAtMs >= sinceMs } }
+    }
+    override fun observeRecentSearchEntities(): Flow<List<SearchHistoryEntity>> = MutableStateFlow(searchHistory.values.toList())
+    override fun observeSubscribedArtistIds(): Flow<List<String>> = MutableStateFlow(subscribedArtists.keys.toList())
+    override fun observeSubscribedArtists(): Flow<List<SubscribedArtistEntity>> = MutableStateFlow(subscribedArtists.values.toList())
+    override fun observeSavedCollectionIds(): Flow<List<String>> = MutableStateFlow(savedCollections.keys.toList())
+    override fun observeSavedCollections(): Flow<List<SavedCollectionEntity>> = MutableStateFlow(savedCollections.values.toList())
+
+    override suspend fun insertSongIgnore(song: SongEntity): Long {
+        if (songs.containsKey(song.videoId)) return -1L
+        songs[song.videoId] = song
+        return 1L
+    }
+
+    override suspend fun updateSongMetadata(
+        videoId: String,
+        title: String,
+        artistsJson: String,
+        albumName: String?,
+        albumBrowseId: String?,
+        durationMs: Long,
+        thumbnailUrl: String?,
+        isExplicit: Boolean,
+    ) {
+        val cur = songs[videoId] ?: return
+        songs[videoId] = cur.copy(
+            title = title,
+            artistsJson = artistsJson,
+            albumName = albumName ?: cur.albumName,
+            albumBrowseId = albumBrowseId ?: cur.albumBrowseId,
+            durationMs = if (durationMs > 0L) durationMs else cur.durationMs,
+            thumbnailUrl = thumbnailUrl ?: cur.thumbnailUrl,
+            isExplicit = isExplicit,
+        )
+    }
+
+    override suspend fun getSongById(videoId: String): SongEntity? = songs[videoId]
+    override suspend fun getAllSongs(): List<SongEntity> = songs.values.toList()
+    override suspend fun setSongLiked(videoId: String, liked: Boolean, likedAtMs: Long) {
+        val cur = songs[videoId] ?: return
+        songs[videoId] = cur.copy(
+            isLiked = liked,
+            likedAtMs = likedAtMs,
+            isDisliked = if (liked) false else cur.isDisliked,
+        )
+    }
+    override suspend fun setSongDisliked(videoId: String, disliked: Boolean) {
+        val cur = songs[videoId] ?: return
+        songs[videoId] = cur.copy(
+            isDisliked = disliked,
+            isLiked = if (disliked) false else cur.isLiked,
+            likedAtMs = if (disliked) 0L else cur.likedAtMs,
+        )
+    }
+    override suspend fun clearAllSongPreferenceFlags() {
+        songs.replaceAll { _, v -> v.copy(isLiked = false, likedAtMs = 0L, isDisliked = false) }
+    }
+
+    override suspend fun getPlaylist(playlistId: String): PlaylistEntity? = playlists[playlistId]
+    override suspend fun getAllPlaylists(): List<PlaylistEntity> = playlists.values.toList()
+    override suspend fun upsertPlaylist(playlist: PlaylistEntity) { playlists[playlist.playlistId] = playlist }
+    override suspend fun deletePlaylist(playlistId: String) {
+        playlists.remove(playlistId)
+        crossRefs.removeAll { it.playlistId == playlistId }
+    }
+    override suspend fun deleteRemoteYtmPlaylists() {
+        val remoteIds = playlists.values.filter { it.isRemoteYtm }.map { it.playlistId }
+        remoteIds.forEach { deletePlaylist(it) }
+    }
+    override suspend fun setPlaylistPinned(playlistId: String, pinned: Boolean, pinnedAtMs: Long) {
+        playlists[playlistId]?.let { playlists[playlistId] = it.copy(isPinned = pinned, pinnedAtMs = pinnedAtMs) }
+    }
+    override suspend fun renamePlaylist(playlistId: String, title: String, description: String, updatedAtMs: Long) {
+        playlists[playlistId]?.let {
+            playlists[playlistId] = it.copy(title = title, description = description, updatedAtMs = updatedAtMs)
+        }
+    }
+    override suspend fun addSongToPlaylist(ref: PlaylistSongCrossRef) {
+        crossRefs.removeAll { it.playlistId == ref.playlistId && it.videoId == ref.videoId }
+        crossRefs.add(ref)
+    }
+    override suspend fun removeSongFromPlaylist(playlistId: String, videoId: String) {
+        crossRefs.removeAll { it.playlistId == playlistId && it.videoId == videoId }
+    }
+    override suspend fun nextPlaylistPosition(playlistId: String): Int =
+        (crossRefs.filter { it.playlistId == playlistId }.maxOfOrNull { it.position } ?: -1) + 1
+    override suspend fun getSongsInPlaylist(playlistId: String): List<SongEntity> =
+        crossRefs.filter { it.playlistId == playlistId }.sortedBy { it.position }.mapNotNull { songs[it.videoId] }
+    override suspend fun getCrossRefsForPlaylist(playlistId: String): List<PlaylistSongCrossRef> =
+        crossRefs.filter { it.playlistId == playlistId }.sortedBy { it.position }
+    override suspend fun getCrossRef(playlistId: String, videoId: String): PlaylistSongCrossRef? =
+        crossRefs.firstOrNull { it.playlistId == playlistId && it.videoId == videoId }
+
+    override suspend fun getSubscribedArtist(browseId: String): SubscribedArtistEntity? = subscribedArtists[browseId]
+    override suspend fun getAllSubscribedArtists(): List<SubscribedArtistEntity> = subscribedArtists.values.toList()
+    override suspend fun upsertSubscribedArtist(artist: SubscribedArtistEntity) { subscribedArtists[artist.browseId] = artist }
+    override suspend fun deleteSubscribedArtist(browseId: String) { subscribedArtists.remove(browseId) }
+    override suspend fun clearSubscribedArtists() { subscribedArtists.clear() }
+
+    override suspend fun getSavedCollection(browseId: String): SavedCollectionEntity? = savedCollections[browseId]
+    override suspend fun getAllSavedCollections(): List<SavedCollectionEntity> = savedCollections.values.toList()
+    override suspend fun upsertSavedCollection(collection: SavedCollectionEntity) { savedCollections[collection.browseId] = collection }
+    override suspend fun deleteSavedCollection(browseId: String) { savedCollections.remove(browseId) }
+    override suspend fun clearSavedCollections() { savedCollections.clear() }
+
+    override suspend fun insertHistory(entry: PlayHistoryEntity): Long {
+        val id = (history.maxOfOrNull { it.id } ?: 0L) + 1L
+        history += entry.copy(id = id)
+        emitHistory()
+        return id
+    }
+    override suspend fun updateHistoryDuration(id: Long, listenedDurationMs: Long) {
+        val idx = history.indexOfFirst { it.id == id }
+        if (idx >= 0) history[idx] = history[idx].copy(listenedDurationMs = listenedDurationMs)
+    }
+    override suspend fun updateHistorySession(id: Long, playedAtMs: Long, listenedDurationMs: Long) {
+        val idx = history.indexOfFirst { it.id == id }
+        if (idx >= 0) history[idx] = history[idx].copy(playedAtMs = playedAtMs, listenedDurationMs = listenedDurationMs)
+    }
+    override suspend fun getLatestHistoryEntry(): PlayHistoryEntity? = history.maxByOrNull { it.playedAtMs }
+    override suspend fun clearHistory() { history.clear(); emitHistory() }
+
+    override suspend fun upsertSearchHistory(entry: SearchHistoryEntity) { searchHistory[entry.id] = entry }
+    override suspend fun pruneSearchHistory(maxEntries: Int) {
+        val keep = searchHistory.values.sortedByDescending { it.searchedAtMs }.take(maxEntries).map { it.id }.toSet()
+        searchHistory.keys.retainAll(keep)
+    }
+    override suspend fun deleteSearchHistoryById(id: String) { searchHistory.remove(id) }
+    override suspend fun clearSearchHistory() { searchHistory.clear() }
+}
+
+private class FakeLibraryRemoteGateway : LibraryRemoteGateway {
+    var setSubscribedResult: Boolean = true
+    var ratePlaylistResult: Boolean = true
+    var setLikeResult: Boolean = true
+    var renamePlaylistResult: Boolean = true
+    var removeSongResult: Boolean = true
+    var deletePlaylistResult: Boolean = true
+    var createdPlaylistId: String? = "PL_CREATED"
+    var createPlaylistHandler: (suspend (String, String) -> String?)? = null
+    var createPlaylistCalls: Int = 0
+    var likedSongsHandler: suspend (String?) -> Result<Pair<List<Song>, String?>> = { Result.success(emptyList<Song>() to null) }
+    var savedAlbumsResult: Result<Pair<List<ShelfItem.Album>, Boolean>> = Result.success(emptyList<ShelfItem.Album>() to true)
+    var subscribedArtistsResult: Result<Pair<List<ShelfItem.Artist>, Boolean>> = Result.success(emptyList<ShelfItem.Artist>() to true)
+    var remotePlaylistsResult: Result<LibraryBrowseResult> = Result.success(LibraryBrowseResult(emptyList(), reachedEnd = true))
+
+    override suspend fun setSubscribed(browseId: String, subscribe: Boolean): Boolean = setSubscribedResult
+    override suspend fun loadDetail(browseId: String): Result<DetailPage> = Result.failure(UnsupportedOperationException())
+    override suspend fun ratePlaylist(playlistId: String, like: Boolean): Boolean = ratePlaylistResult
+    override suspend fun setLike(videoId: String, status: LikeStatus): Boolean = setLikeResult
+    override fun invalidateDetail(browseId: String) = Unit
+    override suspend fun renameRemotePlaylist(playlistId: String, title: String, description: String): Boolean = renamePlaylistResult
+    override suspend fun removeSongFromRemotePlaylist(playlistId: String, videoId: String, setVideoId: String?): Boolean = removeSongResult
+    override suspend fun loadLikedSongs(continuation: String?): Result<Pair<List<Song>, String?>> = likedSongsHandler(continuation)
+    override suspend fun loadRemoteSavedAlbumsResult(): Result<Pair<List<ShelfItem.Album>, Boolean>> = savedAlbumsResult
+    override suspend fun loadRemoteSubscribedArtistsResult(): Result<Pair<List<ShelfItem.Artist>, Boolean>> = subscribedArtistsResult
+    override suspend fun loadRemoteLibraryResult(browseId: String): Result<LibraryBrowseResult> = remotePlaylistsResult
+    override suspend fun createRemotePlaylist(title: String, description: String): String? {
+        createPlaylistCalls++
+        return createPlaylistHandler?.invoke(title, description) ?: createdPlaylistId
+    }
+    override suspend fun deleteRemotePlaylist(playlistId: String): Boolean = deletePlaylistResult
+    var addSongHandler: suspend (String, String) -> Pair<Boolean, String?> = { _, _ -> true to "SET_1" }
+    override suspend fun addSongToRemotePlaylistWithSetVideoId(playlistId: String, videoId: String): Pair<Boolean, String?> =
+        addSongHandler(playlistId, videoId)
+}

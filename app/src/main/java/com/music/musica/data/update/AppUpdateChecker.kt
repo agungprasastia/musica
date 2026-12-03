@@ -2,6 +2,8 @@ package com.music.musica.data.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -15,6 +17,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -24,11 +29,16 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 data class UpdateInfo(
     val version: String,
@@ -77,12 +87,28 @@ enum class InstallLaunchResult {
 
 /**
  * Checks GitHub Releases for newer Musica APKs, streams downloads to app cache with
- * SHA-256 verification, and hands verified packages to Android's system package installer.
+ * strict host + redirect validation and SHA-256 verification, and verifies package identity,
+ * signing certificate digest, and non-downgrade version code before launching Android's installer.
  */
-class AppUpdateChecker(
-    private val okHttp: OkHttpClient = HttpClients.okHttp,
+class AppUpdateChecker internal constructor(
+    okHttp: OkHttpClient = HttpClients.okHttp,
     private val latestReleaseUrl: String = DEFAULT_LATEST_RELEASE_URL,
+    private val allowLoopbackHttpForTesting: Boolean = false,
 ) {
+    constructor(
+        okHttp: OkHttpClient = HttpClients.okHttp,
+        latestReleaseUrl: String = DEFAULT_LATEST_RELEASE_URL,
+    ) : this(
+        okHttp = okHttp,
+        latestReleaseUrl = latestReleaseUrl,
+        allowLoopbackHttpForTesting = false,
+    )
+
+    // Disable automatic redirects so every redirect hop is explicitly checked against the GitHub host allowlist.
+    private val updateClient: OkHttpClient = okHttp.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     private val _availableUpdate = MutableStateFlow<UpdateInfo?>(null)
     val availableUpdate: StateFlow<UpdateInfo?> = _availableUpdate.asStateFlow()
@@ -90,8 +116,64 @@ class AppUpdateChecker(
     private val _downloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
     val downloadState: StateFlow<UpdateDownloadState> = _downloadState.asStateFlow()
 
+    private val callLock = Any()
+    private val downloadMutex = Mutex()
+    private val downloadAttemptSeq = AtomicLong(0L)
     @Volatile
-    private var downloadCancelled: Boolean = false
+    private var activeAttemptId: Long = 0L
+    @Volatile
+    private var cancelledAttemptId: Long = -1L
+    private var activeCall: Call? = null
+    private var activeCallAttemptId: Long = 0L
+
+    private fun executeWithValidatedRedirects(
+        initialRequest: Request,
+        attemptId: Long? = null,
+    ): Response {
+        var currentRequest = initialRequest
+        var hops = 0
+        while (true) {
+            if (!isValidDownloadUrl(currentRequest.url.toString(), allowLoopbackHttpForTesting)) {
+                throw SecurityException("Blocked untrusted update URL host: ${currentRequest.url.host}")
+            }
+            val call = updateClient.newCall(currentRequest)
+            if (attemptId != null) {
+                synchronized(callLock) {
+                    if (attemptId <= cancelledAttemptId) {
+                        throw IOException("Update download cancelled")
+                    }
+                    activeCall = call
+                    activeCallAttemptId = attemptId
+                }
+            }
+            val response = call.execute()
+            if (response.code in REDIRECT_STATUS_CODES) {
+                val location = response.header("Location")
+                response.close()
+                if (location.isNullOrBlank()) {
+                    throw IOException("Update redirect response ${response.code} missing Location header")
+                }
+                if (++hops > MAX_REDIRECT_HOPS) {
+                    throw IOException("Too many update redirects (>$MAX_REDIRECT_HOPS)")
+                }
+                val nextUrl = currentRequest.url.resolve(location)
+                    ?: throw SecurityException("Invalid update redirect target: $location")
+                if (!isValidDownloadUrl(nextUrl.toString(), allowLoopbackHttpForTesting)) {
+                    throw SecurityException("Blocked redirect to untrusted host: ${nextUrl.host}")
+                }
+                currentRequest = Request.Builder()
+                    .url(nextUrl)
+                    .header("User-Agent", currentRequest.header("User-Agent") ?: "Musica/${BuildConfig.VERSION_NAME}")
+                    .apply {
+                        currentRequest.header("Accept")?.let { header("Accept", it) }
+                    }
+                    .get()
+                    .build()
+                continue
+            }
+            return response
+        }
+    }
 
     suspend fun checkForUpdate(
         context: Context,
@@ -103,7 +185,7 @@ class AppUpdateChecker(
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "Musica/$currentVersion")
                 .build()
-            okHttp.newCall(request).execute().use { response ->
+            executeWithValidatedRedirects(request).use { response ->
                 if (response.code == 404) {
                     _availableUpdate.value = null
                     return@withContext UpdateCheckResult.UpToDate
@@ -122,7 +204,10 @@ class AppUpdateChecker(
                 if (info != null) {
                     val prev = _availableUpdate.value
                     _availableUpdate.value = info
-                    if (prev?.version != info.version && _downloadState.value !is UpdateDownloadState.Downloading) {
+                    if (prev?.version != info.version &&
+                        _downloadState.value !is UpdateDownloadState.Downloading &&
+                        _downloadState.value !is UpdateDownloadState.Verifying
+                    ) {
                         _downloadState.value = UpdateDownloadState.Idle
                     }
                     UpdateCheckResult.Available(info)
@@ -160,164 +245,239 @@ class AppUpdateChecker(
         resolveMessage: (UpdateFailureReason) -> String,
         formatError: (Throwable) -> String = { it.message ?: "Download error" },
     ): File? = withContext(Dispatchers.IO) {
-        val url = info.apkUrl?.takeIf { it.isNotBlank() } ?: run {
-            _downloadState.value = UpdateDownloadState.Failed(
-                resolveMessage(UpdateFailureReason.MISSING_APK_URL),
-            )
-            return@withContext null
-        }
-
-        downloadCancelled = false
-        val updatesDir = File(cacheDir, CACHE_SUBDIR).apply { mkdirs() }
-        val safeVersion = info.version.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val partFile = File(updatesDir, "musica-v$safeVersion.apk.part")
-        val finalFile = File(updatesDir, "musica-v$safeVersion.apk")
-
-        try {
-            // Fail closed: require a valid 64-char SHA-256 checksum before downloading or installing.
-            val expectedSha256 = resolveExpectedSha256(info)
-                ?.trim()
-                ?.takeIf { HEX_64_REGEX.matches(it) }
-                ?.lowercase(Locale.ROOT)
-            if (expectedSha256 == null) {
-                partFile.delete()
-                finalFile.delete()
+        downloadMutex.withLock {
+            if (!isActive) return@withLock null
+            val url = info.apkUrl?.takeIf {
+                it.isNotBlank() && isValidDownloadUrl(it, allowLoopbackHttpForTesting)
+            } ?: run {
                 _downloadState.value = UpdateDownloadState.Failed(
-                    resolveMessage(UpdateFailureReason.CHECKSUM_UNAVAILABLE),
+                    resolveMessage(UpdateFailureReason.MISSING_APK_URL),
                 )
-                return@withContext null
+                return@withLock null
             }
 
-            _downloadState.value = UpdateDownloadState.Downloading(0f, 0L, info.apkSize ?: -1L)
+            val attemptId = synchronized(callLock) {
+                val next = downloadAttemptSeq.incrementAndGet()
+                activeAttemptId = next
+                next
+            }
+            fun isCancelled(): Boolean = !isActive || attemptId <= cancelledAttemptId
 
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Musica/${BuildConfig.VERSION_NAME}")
-                .build()
+            val updatesDir = File(cacheDir, CACHE_SUBDIR).apply { mkdirs() }
+            val safeVersion = info.version.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val partFile = File(updatesDir, "musica-v$safeVersion.apk.part")
+            val finalFile = File(updatesDir, "musica-v$safeVersion.apk")
 
-            okHttp.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    _downloadState.value = UpdateDownloadState.Failed(
-                        formatError(IllegalStateException("HTTP ${response.code}")),
-                    )
-                    return@withContext null
-                }
-                val body = response.body
-                val totalBytes = body.contentLength().takeIf { it > 0L } ?: (info.apkSize ?: -1L)
-                val digest = MessageDigest.getInstance("SHA-256")
-                var downloaded = 0L
-                var lastReportedMs = 0L
-
-                partFile.outputStream().buffered().use { out ->
-                    body.byteStream().use { input ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            if (downloadCancelled) {
-                                partFile.delete()
-                                _downloadState.value = UpdateDownloadState.Idle
-                                return@withContext null
-                            }
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            out.write(buffer, 0, read)
-                            digest.update(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastReportedMs >= 80L || (totalBytes > 0L && downloaded >= totalBytes)) {
-                                lastReportedMs = now
-                                val fraction = if (totalBytes > 0L) {
-                                    (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                                } else {
-                                    0f
-                                }
-                                _downloadState.value = UpdateDownloadState.Downloading(
-                                    fraction = fraction,
-                                    downloadedBytes = downloaded,
-                                    totalBytes = totalBytes,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (downloadCancelled) {
-                    partFile.delete()
-                    _downloadState.value = UpdateDownloadState.Idle
-                    return@withContext null
-                }
-
+            try {
+                // Fail closed: require a valid 64-char SHA-256 checksum before downloading or installing.
                 _downloadState.value = UpdateDownloadState.Verifying
-                val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                val expectedSha256 = resolveExpectedSha256(info, attemptId)
+                    ?.trim()
+                    ?.takeIf { HEX_64_REGEX.matches(it) }
+                    ?.lowercase(Locale.ROOT)
+                if (isCancelled()) {
+                    partFile.delete()
+                    finalFile.delete()
+                    _downloadState.value = UpdateDownloadState.Idle
+                    return@withLock null
+                }
+                if (expectedSha256 == null) {
                     partFile.delete()
                     finalFile.delete()
                     _downloadState.value = UpdateDownloadState.Failed(
-                        resolveMessage(UpdateFailureReason.CHECKSUM_MISMATCH),
+                        resolveMessage(UpdateFailureReason.CHECKSUM_UNAVAILABLE),
                     )
-                    return@withContext null
+                    return@withLock null
                 }
 
-                if (finalFile.exists()) finalFile.delete()
-                if (!partFile.renameTo(finalFile)) {
-                    partFile.copyTo(finalFile, overwrite = true)
-                    partFile.delete()
+                _downloadState.value = UpdateDownloadState.Downloading(0f, 0L, info.apkSize ?: -1L)
+
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Musica/${BuildConfig.VERSION_NAME}")
+                    .build()
+
+                executeWithValidatedRedirects(request, attemptId = attemptId).use { response ->
+                    if (!response.isSuccessful) {
+                        _downloadState.value = UpdateDownloadState.Failed(
+                            formatError(IllegalStateException("HTTP ${response.code}")),
+                        )
+                        return@withLock null
+                    }
+                    val body = response.body
+                    val totalBytes = body.contentLength().takeIf { it > 0L } ?: (info.apkSize ?: -1L)
+                    if (totalBytes > MAX_APK_BYTES) {
+                        _downloadState.value = UpdateDownloadState.Failed(
+                            formatError(IllegalStateException("APK exceeds maximum allowed size")),
+                        )
+                        return@withLock null
+                    }
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var downloaded = 0L
+                    var lastReportedMs = 0L
+
+                    partFile.outputStream().buffered().use { out ->
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                if (isCancelled()) {
+                                    partFile.delete()
+                                    _downloadState.value = UpdateDownloadState.Idle
+                                    return@withLock null
+                                }
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                downloaded += read
+                                if (downloaded > MAX_APK_BYTES) {
+                                    throw IllegalStateException("APK exceeds maximum allowed size")
+                                }
+                                out.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportedMs >= 80L || (totalBytes > 0L && downloaded >= totalBytes)) {
+                                    lastReportedMs = now
+                                    val fraction = if (totalBytes > 0L) {
+                                        (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                    _downloadState.value = UpdateDownloadState.Downloading(
+                                        fraction = fraction,
+                                        downloadedBytes = downloaded,
+                                        totalBytes = totalBytes,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (isCancelled()) {
+                        partFile.delete()
+                        _downloadState.value = UpdateDownloadState.Idle
+                        return@withLock null
+                    }
+
+                    _downloadState.value = UpdateDownloadState.Verifying
+                    val expectedSize = info.apkSize?.takeIf { it > 0L }
+                    if (expectedSize != null && downloaded != expectedSize) {
+                        partFile.delete()
+                        finalFile.delete()
+                        _downloadState.value = UpdateDownloadState.Failed(
+                            resolveMessage(UpdateFailureReason.CHECKSUM_MISMATCH),
+                        )
+                        return@withLock null
+                    }
+
+                    val actualSha256 = digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+                    if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                        partFile.delete()
+                        finalFile.delete()
+                        _downloadState.value = UpdateDownloadState.Failed(
+                            resolveMessage(UpdateFailureReason.CHECKSUM_MISMATCH),
+                        )
+                        return@withLock null
+                    }
+
+                    if (isCancelled()) {
+                        partFile.delete()
+                        _downloadState.value = UpdateDownloadState.Idle
+                        return@withLock null
+                    }
+
+                    if (finalFile.exists()) finalFile.delete()
+                    if (!partFile.renameTo(finalFile)) {
+                        partFile.copyTo(finalFile, overwrite = true)
+                        partFile.delete()
+                    }
+                    _downloadState.value = UpdateDownloadState.Ready(finalFile, actualSha256)
+                    finalFile
                 }
-                _downloadState.value = UpdateDownloadState.Ready(finalFile, actualSha256)
-                finalFile
-            }
-        } catch (ce: CancellationException) {
-            partFile.delete()
-            _downloadState.value = UpdateDownloadState.Idle
-            throw ce
-        } catch (e: Throwable) {
-            partFile.delete()
-            if (downloadCancelled) {
+            } catch (ce: CancellationException) {
+                partFile.delete()
                 _downloadState.value = UpdateDownloadState.Idle
-            } else {
-                _downloadState.value = UpdateDownloadState.Failed(formatError(e))
+                throw ce
+            } catch (e: Throwable) {
+                partFile.delete()
+                if (isCancelled()) {
+                    _downloadState.value = UpdateDownloadState.Idle
+                } else {
+                    _downloadState.value = UpdateDownloadState.Failed(formatError(e))
+                }
+                null
+            } finally {
+                synchronized(callLock) {
+                    if (activeCallAttemptId == attemptId) {
+                        activeCall = null
+                        activeCallAttemptId = 0L
+                    }
+                }
             }
-            null
         }
     }
 
-    private fun resolveExpectedSha256(info: UpdateInfo): String? {
+    private fun resolveExpectedSha256(info: UpdateInfo, attemptId: Long): String? {
         info.apkSha256
             ?.trim()
             ?.removePrefix("sha256:")
             ?.takeIf { HEX_64_REGEX.matches(it) }
             ?.lowercase(Locale.ROOT)
             ?.let { return it }
-        val checksumsUrl = info.checksumsUrl?.takeIf { it.isNotBlank() } ?: return null
+        val checksumsUrl = info.checksumsUrl?.takeIf {
+            it.isNotBlank() && isValidDownloadUrl(it, allowLoopbackHttpForTesting)
+        } ?: return null
         val assetName = info.apkName?.takeIf { it.isNotBlank() } ?: return null
         return runCatching {
             val req = Request.Builder()
                 .url(checksumsUrl)
                 .header("User-Agent", "Musica/${BuildConfig.VERSION_NAME}")
                 .build()
-            okHttp.newCall(req).execute().use { res ->
+            executeWithValidatedRedirects(req, attemptId = attemptId).use { res ->
                 if (!res.isSuccessful) return@use null
-                parseChecksumForAsset(res.body.string(), assetName)
+                val raw = readBoundedBodyText(res.body.byteStream(), MAX_CHECKSUMS_BYTES) ?: return@use null
+                parseChecksumForAsset(raw, assetName)
             }
         }.getOrNull()
     }
 
     fun cancelDownload() {
-        downloadCancelled = true
+        val toCancel = synchronized(callLock) {
+            cancelledAttemptId = maxOf(cancelledAttemptId, activeAttemptId)
+            activeCall
+        }
+        runCatching { toCancel?.cancel() }
     }
 
     fun resetDownloadState() {
-        downloadCancelled = false
         _downloadState.value = UpdateDownloadState.Idle
     }
 
-    fun installApk(
+    /**
+     * Verifies APK integrity and package identity on [Dispatchers.IO] before launching Android's
+     * system package installer on the main thread (never hashing 30–100 MB APKs on Main).
+     */
+    suspend fun installApkAsync(
         context: Context,
         file: File,
         expectedSha256: String? = (downloadState.value as? UpdateDownloadState.Ready)
             ?.takeIf { it.file == file }
             ?.sha256,
     ): InstallLaunchResult {
-        if (!verifyApkForInstall(file, expectedSha256)) return InstallLaunchResult.FAILED
+        val verified = withContext(Dispatchers.IO) {
+            verifyApkAndPackageForInstall(context, file, expectedSha256)
+        }
+        if (!verified) {
+            withContext(Dispatchers.IO) { runCatching { file.delete() } }
+            _downloadState.value = UpdateDownloadState.Failed(
+                context.getString(R.string.update_install_failed),
+            )
+            return InstallLaunchResult.FAILED
+        }
+        return withContext(Dispatchers.Main.immediate) {
+            launchInstallerIntent(context, file)
+        }
+    }
+
+    private fun launchInstallerIntent(context: Context, file: File): InstallLaunchResult {
         if (!context.packageManager.canRequestPackageInstalls()) {
             return runCatching {
                 val settingsIntent = Intent(
@@ -354,7 +514,65 @@ class AppUpdateChecker(
         const val DEFAULT_LATEST_RELEASE_URL =
             "https://api.github.com/repos/agungprasastia/musica/releases/latest"
         private const val CACHE_SUBDIR = "updates"
+        private const val MAX_CHECKSUMS_BYTES = 256 * 1024
+        private const val MAX_APK_BYTES = 250L * 1024L * 1024L
+        private const val MAX_REDIRECT_HOPS = 5
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
+        private val ALLOWED_DOWNLOAD_HOSTS = setOf(
+            "github.com",
+            "api.github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+        )
         private val HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+        fun isTrustedReleasePageUrl(url: String?): Boolean {
+            val parsed = url?.trim()?.toHttpUrlOrNull() ?: return false
+            if (!parsed.isHttps) return false
+            val host = parsed.host.lowercase(Locale.ROOT)
+            return host == "github.com" || host.endsWith(".github.com")
+        }
+
+        internal fun isValidDownloadUrl(
+            url: String,
+            allowLoopbackHttp: Boolean = false,
+        ): Boolean {
+            val parsed = url.trim().toHttpUrlOrNull() ?: return false
+            val host = parsed.host.lowercase(Locale.ROOT)
+            if (parsed.isHttps) {
+                return host in ALLOWED_DOWNLOAD_HOSTS
+            }
+            return allowLoopbackHttp && (host == "127.0.0.1" || host == "localhost")
+        }
+
+        private fun readBoundedBodyText(stream: java.io.InputStream, maxBytes: Int): String? {
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8 * 1024)
+            var total = 0
+            stream.use { input ->
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) return null
+                    out.write(buf, 0, read)
+                }
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
+
+        private fun extractAssetAbi(assetName: String): String? {
+            // Match longest/most-specific ABI first so "x86_64" never collides with 32-bit "x86".
+            val orderedAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+            for (abi in orderedAbis) {
+                val pattern = Regex(
+                    """(?:^|[-_.])(${Regex.escape(abi)})(?:\.apk$|[-.](?!64)|$)""",
+                    RegexOption.IGNORE_CASE,
+                )
+                if (pattern.containsMatchIn(assetName)) return abi
+            }
+            return null
+        }
 
         internal data class ReleaseApkAsset(
             val name: String,
@@ -376,6 +594,7 @@ class AppUpdateChecker(
             val rawTag = root["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val releaseUrl = root["html_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             if (rawTag.isBlank() || releaseUrl.isBlank()) return null
+            if (!isTrustedReleasePageUrl(releaseUrl)) return null
 
             val latestVersion = rawTag.removePrefix("v").removePrefix("V")
             if (!isNewerVersion(latestVersion, currentVersion)) return null
@@ -384,9 +603,12 @@ class AppUpdateChecker(
             val apkAsset = assets?.let { selectReleaseApkAsset(it, supportedAbis) }
             val checksumsUrl = assets?.firstNotNullOfOrNull { el ->
                 val obj = runCatching { el.jsonObject }.getOrNull() ?: return@firstNotNullOfOrNull null
+                val state = obj["state"]?.jsonPrimitive?.contentOrNull
+                if (state != null && !state.equals("uploaded", ignoreCase = true)) return@firstNotNullOfOrNull null
                 val name = obj["name"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT) ?: return@firstNotNullOfOrNull null
                 if (name == "checksums.txt" || name == "sha256sums.txt") {
                     obj["browser_download_url"]?.jsonPrimitive?.contentOrNull
+                        ?.takeIf { isValidDownloadUrl(it) }
                 } else {
                     null
                 }
@@ -412,9 +634,13 @@ class AppUpdateChecker(
         ): ReleaseApkAsset? {
             val parsed = assets.mapNotNull { element ->
                 val obj = runCatching { element.jsonObject }.getOrNull() ?: return@mapNotNull null
+                val state = obj["state"]?.jsonPrimitive?.contentOrNull
+                if (state != null && !state.equals("uploaded", ignoreCase = true)) return@mapNotNull null
                 val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                 if (!name.endsWith(".apk", ignoreCase = true)) return@mapNotNull null
-                val url = obj["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val url = obj["browser_download_url"]?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { isValidDownloadUrl(it) }
+                    ?: return@mapNotNull null
                 val rawDigest = obj["digest"]?.jsonPrimitive?.contentOrNull?.trim()
                 val sha256 = rawDigest
                     ?.removePrefix("sha256:")
@@ -426,17 +652,126 @@ class AppUpdateChecker(
             if (parsed.isEmpty()) return null
 
             val scoped = parsed.filter { it.name.startsWith(preferredPrefix, ignoreCase = true) }
-                .ifEmpty { parsed }
+            if (scoped.isEmpty()) return null
 
-            val knownAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
             for (abi in supportedAbis) {
-                val abiMatch = scoped.firstOrNull { it.name.contains(abi, ignoreCase = true) }
+                val abiMatch = scoped.firstOrNull {
+                    extractAssetAbi(it.name).equals(abi, ignoreCase = true)
+                }
                 if (abiMatch != null) return abiMatch
             }
-            val universal = scoped.firstOrNull { asset ->
-                knownAbis.none { abi -> asset.name.contains(abi, ignoreCase = true) }
+            // Fall back ONLY to a universal APK (never an incompatible ABI split).
+            return scoped.firstOrNull { asset ->
+                extractAssetAbi(asset.name) == null
             }
-            return universal ?: scoped.first()
+        }
+
+        internal data class ApkPackageMetadata(
+            val packageName: String,
+            val longVersionCode: Long,
+            val signingCertSha256Digests: Set<String>,
+        )
+
+        internal fun verifyPackageMetadataForInstall(
+            archive: ApkPackageMetadata,
+            installed: ApkPackageMetadata,
+        ): Boolean {
+            if (archive.packageName != installed.packageName) return false
+            if (archive.longVersionCode < installed.longVersionCode) return false
+            if (installed.signingCertSha256Digests.isEmpty() || archive.signingCertSha256Digests.isEmpty()) {
+                return false
+            }
+            return archive.signingCertSha256Digests == installed.signingCertSha256Digests
+        }
+
+        internal fun verifyApkAndPackageForInstall(
+            context: Context,
+            file: File,
+            expectedSha256: String?,
+        ): Boolean {
+            if (!verifyApkForInstall(file, expectedSha256)) return false
+            val archiveMeta = readArchivePackageMetadata(context.packageManager, file) ?: return false
+            val installedMeta = readInstalledPackageMetadata(context.packageManager, context.packageName) ?: return false
+            return verifyPackageMetadataForInstall(archive = archiveMeta, installed = installedMeta)
+        }
+
+        private fun readArchivePackageMetadata(
+            pm: PackageManager,
+            file: File,
+        ): ApkPackageMetadata? {
+            val info = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageArchiveInfo(
+                        file.absolutePath,
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                    )
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNATURES)
+                }
+            }.getOrNull() ?: return null
+            return extractPackageMetadata(info)
+        }
+
+        private fun readInstalledPackageMetadata(
+            pm: PackageManager,
+            packageName: String,
+        ): ApkPackageMetadata? {
+            val info = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(
+                        packageName,
+                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                    )
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+                }
+            }.getOrNull() ?: return null
+            return extractPackageMetadata(info)
+        }
+
+        private fun extractPackageMetadata(info: PackageInfo): ApkPackageMetadata? {
+            val pkg = info.packageName.takeIf { it.isNotBlank() } ?: return null
+            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signingInfo = info.signingInfo ?: return null
+                if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.apkContentsSigners?.takeIf { it.isNotEmpty() }
+                        ?: signingInfo.signingCertificateHistory
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                info.signatures
+            } ?: return null
+            val digests = signatures.mapNotNullTo(LinkedHashSet()) { sig ->
+                runCatching {
+                    val bytes = sig.toByteArray()
+                    if (bytes.isEmpty()) return@runCatching null
+                    MessageDigest.getInstance("SHA-256")
+                        .digest(bytes)
+                        .joinToString("") { "%02x".format(Locale.ROOT, it) }
+                }.getOrNull()
+            }
+            if (digests.isEmpty()) return null
+            return ApkPackageMetadata(
+                packageName = pkg,
+                longVersionCode = versionCode,
+                signingCertSha256Digests = digests,
+            )
         }
 
         internal fun verifyApkForInstall(file: File, expectedSha256: String?): Boolean {
@@ -462,7 +797,7 @@ class AppUpdateChecker(
                         digest.update(buffer, 0, read)
                     }
                 }
-                digest.digest().joinToString("") { "%02x".format(it) }
+                digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
             }.getOrNull()
         }
 

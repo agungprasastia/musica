@@ -155,21 +155,6 @@ object MusicaIcons {
         }
     }
 
-    val ChevronBack: ImageVector by lazy {
-        icon("MusicaChevronBack") {
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.3f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(14.8f, 5.4f)
-                lineTo(8.2f, 12.0f)
-                lineTo(14.8f, 18.6f)
-            }
-        }
-    }
-
     val ChevronRight: ImageVector by lazy {
         icon("MusicaChevronRight") {
             path(

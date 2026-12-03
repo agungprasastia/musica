@@ -8,8 +8,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -103,6 +106,9 @@ class SleepTimerManager(
     private val _state = MutableStateFlow(SleepTimerState())
     val state: StateFlow<SleepTimerState> = _state.asStateFlow()
 
+    private val _finishedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val finishedEvents: SharedFlow<Unit> = _finishedEvents.asSharedFlow()
+
     private var timerJob: Job? = null
 
     init {
@@ -180,7 +186,7 @@ class SleepTimerManager(
         if (effectiveLeft <= 0L) {
             store.clear()
             publish(SleepTimerState())
-            onTimerFinished()
+            notifyTimerFinished()
             return
         }
         scheduleUntil(endElapsed = nowElapsed + effectiveLeft, initialRemainingMs = effectiveLeft)
@@ -195,13 +201,18 @@ class SleepTimerManager(
                 if (left <= 0L) {
                     store?.clear()
                     publish(SleepTimerState())
-                    onTimerFinished()
+                    notifyTimerFinished()
                     break
                 }
                 publish(SleepTimerState(remainingMs = left, stopAfterCurrentTrack = false))
                 delay(1_000L.coerceAtMost(left))
             }
         }
+    }
+
+    private fun notifyTimerFinished() {
+        _finishedEvents.tryEmit(Unit)
+        onTimerFinished()
     }
 
     private fun publish(newState: SleepTimerState) {

@@ -29,6 +29,7 @@ import com.music.musica.core.network.NetworkType
 import com.music.musica.core.settings.UserSettings
 import com.music.musica.data.backup.BackupImportMode
 import com.music.musica.data.backup.BackupImportResult
+import com.music.musica.data.backup.ParsedBackup
 import com.music.musica.data.download.DownloadedTrackItem
 import com.music.musica.data.innertube.InnertubeParsers
 import com.music.musica.data.lyrics.LyricLine
@@ -63,6 +64,7 @@ interface BrowseFeedPort {
     suspend fun loadMixesFeed(isSignedIn: Boolean, isEnglishLocale: Boolean): Result<MixesFeed>
     suspend fun loadTopPicksCache(): StoredTopPicks?
     suspend fun saveTopPicksCache(stored: StoredTopPicks)
+    suspend fun clearTopPicksCache() {}
     fun seedArtistPortraits(photos: Map<String, String>)
     fun snapshotArtistPortraits(): Map<String, String>
     suspend fun buildTopPicks(
@@ -77,6 +79,7 @@ interface BrowseFeedPort {
 
 interface SearchPort {
     suspend fun search(query: String, filter: SearchFilter, continuation: String? = null): Result<SearchPage>
+    suspend fun searchTypeahead(query: String): Result<SearchPage> = search(query, SearchFilter.ALL)
     suspend fun suggestionBundle(query: String): InnertubeParsers.SearchSuggestionBundle
     suspend fun recordSearchEntity(item: ShelfItem)
     suspend fun recordSearchEntity(entity: SearchHistoryEntity)
@@ -116,6 +119,7 @@ interface LibraryPort {
     suspend fun createPlaylist(title: String): UserPlaylist
     suspend fun createPlaylistWithStatus(title: String): PlaylistCreateResult =
         PlaylistCreateResult(playlist = createPlaylist(title), fellBackToLocal = false)
+    suspend fun createLocalOnlyPlaylist(title: String): UserPlaylist = createPlaylist(title)
     suspend fun renamePlaylist(playlistId: String, newTitle: String): Boolean
     suspend fun deletePlaylist(playlistId: String): Boolean
     suspend fun togglePlaylistPin(playlistId: String)
@@ -129,7 +133,7 @@ interface LibraryPort {
     ): Boolean
     suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean
     suspend fun syncFromYouTubeMusic()
-    suspend fun clearRemoteYtmPlaylists()
+    suspend fun clearSignedInAccountData()
     suspend fun clearHistory()
     suspend fun clearActiveHistorySessions()
     fun observeReplay(period: ReplayPeriod): Flow<ReplaySummary>
@@ -161,6 +165,7 @@ interface PlayerPort {
     fun removeQueueItem(index: Int)
     fun clearUpcomingQueue()
     fun clearUserQueue() = clearUpcomingQueue()
+    fun clearPlaybackQueue() = clearUpcomingQueue()
     fun selectQueueIndex(index: Int)
     fun togglePlayPause()
     fun skipNext()
@@ -186,6 +191,7 @@ interface LyricsPort {
         preferWordSynced: Boolean,
         forceSource: LyricsSourceId?,
         onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
+        forceRefresh: Boolean = false,
     ): LyricsResult?
     suspend fun fetchLyricsDetailed(
         query: LyricsQuery,
@@ -194,6 +200,7 @@ interface LyricsPort {
         preferWordSynced: Boolean,
         forceSource: LyricsSourceId?,
         onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
+        forceRefresh: Boolean = false,
     ): LyricsFetchOutcome = LyricsFetchOutcome(
         result = fetchLyrics(
             query = query,
@@ -202,6 +209,7 @@ interface LyricsPort {
             preferWordSynced = preferWordSynced,
             forceSource = forceSource,
             onProviderStatus = onProviderStatus,
+            forceRefresh = forceRefresh,
         ),
     )
     suspend fun fetchSingleProvider(query: LyricsQuery, source: LyricsSourceId): LyricsResult?
@@ -226,17 +234,35 @@ interface SettingsAndUpdatesPort {
     val updateDownloadState: StateFlow<UpdateDownloadState>
     val appInstalledAtMs: Long
     val isSignedIn: Boolean
+    val currentCookie: String? get() = authSession.value?.cookie?.takeIf { it.isNotBlank() }
 
+    suspend fun awaitStartupReady() = Unit
+    fun beginAccountTransition(reason: String = "switch") = Unit
+    fun completeAccountTransition() = Unit
+    fun adoptPersistedBrandChannelScopeIfPresent() = Unit
+    fun adoptSessionScope(
+        cookie: String,
+        dataSyncId: String?,
+        pageId: String?,
+        authUser: String? = "0",
+        visitorData: String? = null,
+        clientVersion: String? = null,
+        loggedIn: Boolean = true,
+    ) = Unit
     fun saveSession(session: GoogleSession): Boolean
     fun clearSession()
     fun consumeAuthNotice()
-    fun updateProfile(profile: AccountProfile)
+    fun updateProfile(profile: AccountProfile, expectedCookie: String? = null)
     suspend fun fetchAccountProfile(): AccountProfile?
     fun clearNetworkSessionCaches()
     fun clearStreamAndBrowseCaches()
+    fun notifyStreamSessionChanged() = Unit
     fun clearBrowseCache()
     fun clearStreamCache()
+    fun resetPoTokenForSessionChange() = Unit
+    fun clearLastPlayedSnapshot() = Unit
     fun clearWebViewCookies()
+    fun consumeDatabaseRecoveryNotice(): Boolean = false
 
     suspend fun setOnboardingCompleted(completed: Boolean)
     suspend fun setHomeSignInBannerDismissed(dismissed: Boolean)
@@ -284,12 +310,13 @@ interface SettingsAndUpdatesPort {
     fun clearImageCache()
     suspend fun exportFullBackupJson(currentSettings: UserSettings): String
     suspend fun importBackupJson(raw: String, mode: BackupImportMode): BackupImportResult
+    suspend fun importParsedBackup(parsed: ParsedBackup, mode: BackupImportMode): BackupImportResult
 
     suspend fun clearStaleUpdateCache()
     suspend fun checkForUpdate(): UpdateCheckResult
     suspend fun downloadUpdateApk(info: UpdateInfo)
     fun cancelUpdateDownload()
-    fun installUpdateApk(file: File, expectedSha256: String): InstallLaunchResult
+    suspend fun installUpdateApkAsync(file: File, expectedSha256: String): InstallLaunchResult
 }
 
 interface MainViewModelDeps {

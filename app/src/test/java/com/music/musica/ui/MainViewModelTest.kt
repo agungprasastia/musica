@@ -29,6 +29,8 @@ import com.music.musica.core.network.NetworkType
 import com.music.musica.core.settings.UserSettings
 import com.music.musica.data.backup.BackupImportMode
 import com.music.musica.data.backup.BackupImportResult
+import com.music.musica.data.backup.MusicaBackupV2
+import com.music.musica.data.backup.ParsedBackup
 import com.music.musica.data.download.DownloadedTrackItem
 import com.music.musica.data.innertube.InnertubeParsers
 import com.music.musica.data.lyrics.LyricLine
@@ -49,6 +51,7 @@ import com.music.musica.playback.EqualizerPreset
 import com.music.musica.playback.PlaybackProgress
 import com.music.musica.playback.PlayerUiState
 import com.music.musica.ui.navigation.AppRoute
+import com.music.musica.ui.onboarding.YtMusicCapturedSession
 import com.music.musica.ui.viewmodel.BrowseFeedPort
 import com.music.musica.ui.viewmodel.LibraryPort
 import com.music.musica.ui.viewmodel.LyricsPort
@@ -56,6 +59,7 @@ import com.music.musica.ui.viewmodel.MainViewModelDeps
 import com.music.musica.ui.viewmodel.PlayerPort
 import com.music.musica.ui.viewmodel.SearchPort
 import com.music.musica.ui.viewmodel.SettingsAndUpdatesPort
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -532,16 +536,446 @@ class MainViewModelTest {
 
         assertEquals(listOf(recoveredShelf), (vm.homeState.value as UiState.Success).data)
     }
+
+    @Test
+    fun equalizerLiveOverlay_updatesSettingsImmediatelyBeforePersistenceDebounceCompletes() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps()
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        // Dragging EQ Tone Pad must update vm.settings immediately via live overlay BEFORE the 200ms DataStore write
+        vm.setEqualizerTone(x = 6, y = -4)
+        runCurrent()
+        assertEquals(6, vm.settings.value.equalizerToneX)
+        assertEquals(-4, vm.settings.value.equalizerToneY)
+        assertEquals("DataStore must still be waiting on 200ms debounce", 0, deps.settingsPort.eqToneWriteCount)
+
+        // Dragging manual bands and balance must also reflect immediately before debounce completes
+        val customBands = listOf(4f, 2f, 0f, -1f, 1f, 3f, 5f)
+        vm.setEqualizerBands(customBands)
+        vm.setEqualizerBalance(0.35f)
+        runCurrent()
+        assertEquals(customBands, vm.settings.value.equalizerBands)
+        assertEquals(0.35f, vm.settings.value.equalizerBalance, 0.001f)
+        assertEquals(0, deps.settingsPort.eqBalanceWriteCount)
+
+        // After debounce completes, DataStore persists the same values cleanly
+        advanceUntilIdle()
+        assertEquals(6 to -4, deps.settingsPort.lastEqTone)
+        assertEquals(customBands, deps.settingsPort.lastEqBands)
+        assertEquals(0.35f, deps.settingsPort.lastEqBalance, 0.001f)
+    }
+
+    @Test
+    fun accountSwitch_serializesJournalClearBeforeSaveAdoptAndSync_andClearsSearchAndQueue() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps()
+        val events = deps.eventLog
+        deps.settingsPort.authSessionFlow.value = GoogleSession(cookie = "SAPISID=account_a")
+        deps.settingsPort.profileToReturn = AccountProfile(name = "Brand Channel B", handle = "@brandb")
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        // Seed stale search & explore state from Account A
+        vm.submitSearch("account a query")
+        vm.ensureExploreLoaded()
+        advanceUntilIdle()
+        assertEquals("account a query", vm.searchQuery.value)
+        assertNotNull(vm.searchResults.value)
+        events.clear()
+
+        vm.onGoogleSessionCaptured(
+            YtMusicCapturedSession(
+                cookie = "SAPISID=account_b",
+                visitorData = "VIS_B",
+                dataSyncId = "12345||",
+                delegatedSessionId = "brand_page_99",
+                authUser = "1",
+                clientVersion = "1.20260401.01.00",
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals("", vm.searchQuery.value)
+        assertNull(vm.searchResults.value)
+        assertEquals(1, deps.search.clearSearchHistoryCount)
+        assertEquals(1, deps.browse.clearTopPicksCacheCount)
+        assertEquals(1, deps.player.clearPlaybackQueueCount)
+        assertEquals(1, deps.settingsPort.resetPoTokenCount)
+        assertEquals(1, deps.settingsPort.clearLastPlayedCount)
+        assertEquals("brand_page_99", deps.settingsPort.lastAdoptedPageId)
+        assertEquals("12345||", deps.settingsPort.lastAdoptedDataSyncId)
+        assertEquals("VIS_B", deps.settingsPort.lastAdoptedVisitorData)
+        assertEquals("SAPISID=account_b", deps.settingsPort.lastProfileExpectedCookie)
+
+        // Ordering invariants (#10): journal -> clearSignedInAccountData -> saveSession -> adoptSessionScope -> complete -> sync
+        val idxBegin = events.indexOf("beginAccountTransition:switch")
+        val idxClearDb = events.indexOf("clearSignedInAccountData")
+        val idxClearQueue = events.indexOf("clearPlaybackQueue")
+        val idxSave = events.indexOf("saveSession:SAPISID=account_b")
+        val idxAdopt = events.indexOf("adoptSessionScope:brand_page_99")
+        val idxComplete = events.indexOf("completeAccountTransition")
+        val idxSync = events.indexOf("syncFromYouTubeMusic")
+
+        assertTrue("Expected beginAccountTransition before DB clear: $events", idxBegin in 0 until idxClearDb)
+        assertTrue("Expected clearPlaybackQueue before saveSession: $events", idxClearQueue in 0 until idxSave)
+        assertTrue("Expected clearSignedInAccountData before saveSession: $events", idxClearDb in 0 until idxSave)
+        assertTrue("Expected saveSession before adoptSessionScope: $events", idxSave < idxAdopt)
+        assertTrue("Expected adoptSessionScope before completeAccountTransition: $events", idxAdopt < idxComplete)
+        assertTrue("Expected completeAccountTransition before syncFromYouTubeMusic: $events", idxComplete < idxSync)
+    }
+
+    @Test
+    fun lyricsController_discardsStaleRapidSkip_waitsForDuration_andPassesForceRefreshOnRetry() = runTest(testDispatcher) {
+        val songA = sampleSong("skip_a", "Song A")
+        val songB = sampleSong("skip_b", "Song B")
+        val gateA = CompletableDeferred<LyricsResult?>()
+        val lyricsA = LyricsResult(
+            source = LyricsSourceId.LRCLIB,
+            lines = listOf(LyricLine(0L, 2_000L, "Stale A")),
+            isSynced = true,
+            isWordSynced = false,
+        )
+        val lyricsB = LyricsResult(
+            source = LyricsSourceId.LRCLIB,
+            lines = listOf(LyricLine(0L, 2_000L, "Fresh B")),
+            isSynced = true,
+            isWordSynced = false,
+        )
+        val deps = FakeMainViewModelDeps().apply {
+            lyricsPort.deferredByVideoId["skip_a"] = gateA
+            lyricsPort.resultByVideoId["skip_b"] = lyricsB
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        // Start Track A (suspended), then rapidly skip to Track B before A completes
+        deps.player.stateFlow.value = PlayerUiState(currentSong = songA, isPlaying = true)
+        runCurrent()
+        deps.player.stateFlow.value = PlayerUiState(currentSong = songB, isPlaying = true)
+        advanceUntilIdle()
+
+        assertEquals("Fresh B", (vm.lyricsState.value as UiState.Success).data?.lines?.first()?.text)
+
+        // Now complete Track A's stale deferred — it must NOT clobber Track B's lyrics
+        gateA.complete(lyricsA)
+        advanceUntilIdle()
+        assertEquals("Fresh B", (vm.lyricsState.value as UiState.Success).data?.lines?.first()?.text)
+
+        // Explicit retryLyrics must pass forceRefresh = true
+        vm.retryLyrics()
+        advanceUntilIdle()
+        assertEquals(true, deps.lyricsPort.lastForceRefresh)
+
+        // Track with durationMs == 0L waits until playbackProgress reports real duration
+        val zeroDurSong = sampleSong("zero_dur", "Unknown Duration").copy(durationMs = 0L)
+        deps.lyricsPort.resultByVideoId["zero_dur"] = lyricsB
+        deps.player.progressFlow.value = PlaybackProgress(positionMs = 0L, durationMs = 0L)
+        deps.player.stateFlow.value = PlayerUiState(currentSong = zeroDurSong, isPlaying = true)
+        advanceTimeBy(200L)
+        runCurrent()
+        assertTrue(
+            "Lyrics fetch should wait briefly while durationMs == 0L",
+            deps.lyricsPort.recordedQueries.none { it.videoId == "zero_dur" },
+        )
+
+        deps.player.progressFlow.value = PlaybackProgress(positionMs = 100L, durationMs = 215_000L)
+        advanceUntilIdle()
+        val zeroQuery = deps.lyricsPort.recordedQueries.last { it.videoId == "zero_dur" }
+        assertEquals(215_000L, zeroQuery.durationMs)
+    }
+
+    @Test
+    fun lyricsController_manualProviderTap_keepsBackgroundRaceAlive() = runTest(testDispatcher) {
+        val song = sampleSong("race_1", "Race Track")
+        val raceGate = CompletableDeferred<LyricsResult?>()
+        val manualResult = LyricsResult(
+            source = LyricsSourceId.GENIUS,
+            lines = listOf(LyricLine(0L, 1_000L, "Manual Genius")),
+            isSynced = false,
+            isWordSynced = false,
+        )
+        val bgResult = LyricsResult(
+            source = LyricsSourceId.LRCLIB,
+            lines = listOf(LyricLine(0L, 1_000L, "Background LRCLIB")),
+            isSynced = true,
+            isWordSynced = false,
+        )
+        val deps = FakeMainViewModelDeps().apply {
+            lyricsPort.deferredByVideoId["race_1"] = raceGate
+            lyricsPort.singleProviderBySource[LyricsSourceId.GENIUS] = manualResult
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        deps.player.stateFlow.value = PlayerUiState(currentSong = song, isPlaying = true)
+        runCurrent()
+
+        // Tapping a manual provider while background race is active applies manual result WITHOUT cancelling race
+        vm.selectOrFetchLyricsProvider(song, LyricsSourceId.GENIUS)
+        advanceUntilIdle()
+        assertEquals(LyricsSourceId.GENIUS, (vm.lyricsState.value as UiState.Success).data?.source)
+        assertFalse("Background race job must remain alive after manual provider tap", deps.lyricsPort.lastFetchCancelled)
+
+        // When background race later finishes, it populates provider status without overwriting manual choice
+        raceGate.complete(bgResult)
+        advanceUntilIdle()
+        assertEquals(LyricsProviderStatus.FOUND, vm.lyricsProviderStatuses.value[LyricsSourceId.LRCLIB])
+        assertEquals(LyricsSourceId.GENIUS, (vm.lyricsState.value as UiState.Success).data?.source)
+    }
+
+    @Test
+    fun streamingQualityChange_evictsDiskAndMemoryStreamCaches_andWifiOnlyAppliesRequirement() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps()
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.setWifiQuality(AudioQuality.HIGH)
+        advanceUntilIdle()
+        assertEquals(1, deps.settingsPort.clearStreamDiskCacheCount)
+        assertEquals(1, deps.settingsPort.clearStreamCacheCount)
+
+        vm.setCellularQuality(AudioQuality.LOW)
+        advanceUntilIdle()
+        assertEquals(2, deps.settingsPort.clearStreamDiskCacheCount)
+        assertEquals(2, deps.settingsPort.clearStreamCacheCount)
+
+        vm.setWifiOnlyDownloads(true)
+        advanceUntilIdle()
+        assertEquals(listOf(true), deps.settingsPort.appliedWifiOnlyValues)
+    }
+
+    @Test
+    fun replaceBackupImport_reloadsFeedsClearsStaleDetails_andSurfacesSkippedEntries() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            library.detailPages["MPRE_old"] = Result.success(
+                DetailPage(
+                    browseId = "MPRE_old",
+                    type = BrowseType.ALBUM,
+                    title = "Old Album",
+                ),
+            )
+            settingsPort.parsedImportResult = BackupImportResult.Success(
+                schemaVersion = 2,
+                mode = BackupImportMode.REPLACE,
+                songsImported = 10,
+                playlistsImported = 2,
+                historyImported = 25,
+                artistsImported = 3,
+                collectionsImported = 1,
+                restoredLanguage = AppLanguage.SYSTEM,
+                skippedEntries = 4,
+            )
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.openDetail("MPRE_old")
+        advanceUntilIdle()
+        assertTrue(vm.navigator.currentRoute() is AppRoute.Detail)
+        val homeLoadsBefore = deps.browse.homeLoadCount
+
+        val parsed = ParsedBackup.FullV2(data = MusicaBackupV2(), skippedEntries = 4)
+        val result = vm.importParsedBackup(parsed, BackupImportMode.REPLACE)
+        advanceUntilIdle()
+
+        assertTrue(result is BackupImportResult.Success)
+        assertEquals(4, (result as BackupImportResult.Success).skippedEntries)
+        assertTrue("Stale detail pages must be cleared on REPLACE restore", vm.navigator.isEmpty)
+        assertTrue("Home must reload after REPLACE restore", deps.browse.homeLoadCount > homeLoadsBefore)
+        assertTrue("TopPicks cache must clear after REPLACE restore", deps.browse.clearTopPicksCacheCount >= 1)
+    }
+
+    @Test
+    fun databaseRecoveryNotice_isSurfacedOnceAndConsumed_andRestoreDeletedPlaylistStaysLocal() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.pendingDatabaseRecoveryNotice = true
+            settingsPort.authSessionFlow.value = GoogleSession(cookie = "SAPISID=signed_in")
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        assertTrue("Expected DB recovery notice on startup", vm.databaseRecoveredNotice.value)
+        vm.consumeDatabaseRecoveredNotice()
+        assertFalse(vm.databaseRecoveredNotice.value)
+
+        // L-16: restoring a deleted local playlist must use createLocalOnlyPlaylist, never remote createPlaylist
+        val snapshot = DeletedLocalPlaylistSnapshot(title = "Local Mix", tracks = listOf(sampleSong("t1")))
+        vm.restoreDeletedPlaylist(snapshot)
+        advanceUntilIdle()
+        assertEquals(1, deps.library.createLocalOnlyPlaylistCount)
+        assertEquals(0, deps.library.createRemoteOrStatusPlaylistCount)
+    }
+
+    @Test
+    fun saveSessionFailure_completesJournalAndRecoversFeedsOnSignInAndAccountSwitch() = runTest(testDispatcher) {
+        // Case 1: Guest -> Sign-in saveSession failure must NOT strand Home/Explore/Mixes on Loading
+        val guestDeps = FakeMainViewModelDeps().apply {
+            settingsPort.saveSessionShouldSucceed = false
+        }
+        val (guestVm, _) = createVm(guestDeps)
+        advanceUntilIdle()
+        val guestHomeLoadsBefore = guestDeps.browse.homeLoadCount
+
+        guestVm.onGoogleSessionCaptured(YtMusicCapturedSession(cookie = "SAPISID=new_user"))
+        advanceUntilIdle()
+
+        assertTrue("completeAccountTransition must run on guest sign-in failure", "completeAccountTransition" in guestDeps.eventLog)
+        assertTrue("Home must reload instead of stranding on Loading", guestDeps.browse.homeLoadCount > guestHomeLoadsBefore)
+        assertTrue(guestVm.homeState.value is UiState.Success)
+
+        // Case 2: Account A -> Account B switch saveSession failure must clear journal & recover Account A
+        val switchDeps = FakeMainViewModelDeps().apply {
+            settingsPort.authSessionFlow.value = GoogleSession(cookie = "SAPISID=account_a")
+            settingsPort.saveSessionShouldSucceed = false
+        }
+        val (switchVm, _) = createVm(switchDeps)
+        advanceUntilIdle()
+        val switchHomeLoadsBefore = switchDeps.browse.homeLoadCount
+
+        switchVm.onGoogleSessionCaptured(YtMusicCapturedSession(cookie = "SAPISID=account_b"))
+        advanceUntilIdle()
+
+        assertTrue(
+            "completeAccountTransition must run on failed switch so next launch doesn't wipe Account A",
+            "completeAccountTransition" in switchDeps.eventLog,
+        )
+        assertTrue("Must re-adopt preserved Account A scope", "adoptPersistedBrandChannelScope" in switchDeps.eventLog)
+        assertTrue("Must re-sync preserved Account A library", switchDeps.library.syncCount >= 1)
+        assertTrue("Home must reload on failed account switch", switchDeps.browse.homeLoadCount > switchHomeLoadsBefore)
+        assertTrue(switchVm.homeState.value is UiState.Success)
+    }
+
+    @Test
+    fun accountSwitch_notifiesStreamSessionChangedStrictlyAfterSaveSessionAndAdoptScope() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.authSessionFlow.value = GoogleSession(cookie = "SAPISID=old_acct")
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+        deps.eventLog.clear()
+
+        vm.onGoogleSessionCaptured(
+            YtMusicCapturedSession(
+                cookie = "SAPISID=new_acct",
+                delegatedSessionId = "brand_99",
+            ),
+        )
+        advanceUntilIdle()
+
+        val saveIdx = deps.eventLog.indexOf("saveSession:SAPISID=new_acct")
+        val adoptIdx = deps.eventLog.indexOf("adoptSessionScope:brand_99")
+        val notifyIdx = deps.eventLog.indexOf("notifyStreamSessionChanged")
+        assertTrue("saveSession must run before adoptSessionScope", saveIdx >= 0 && adoptIdx > saveIdx)
+        assertTrue("notifyStreamSessionChanged must run strictly after adoptSessionScope", notifyIdx > adoptIdx)
+    }
+
+    @Test
+    fun lyricsController_ignoresPreviousTrackDurationWhenCurrentTrackDurationIsZero() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps()
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        // Previous track A left durationMs = 240_000L in playbackProgress
+        deps.player.progressFlow.value = PlaybackProgress(videoId = "track_a", positionMs = 239_000L, durationMs = 240_000L)
+        val trackB = sampleSong("track_b").copy(durationMs = 0L)
+        deps.lyricsPort.resultByVideoId["track_b"] = LyricsResult(
+            source = LyricsSourceId.LRCLIB,
+            lines = listOf(LyricLine(0L, 1_000L, "Track B lyric")),
+            isSynced = true,
+            isWordSynced = false,
+        )
+
+        deps.player.stateFlow.value = PlayerUiState(currentSong = trackB)
+        advanceTimeBy(200L)
+        // Track B's own duration arrives before timeout
+        deps.player.progressFlow.value = PlaybackProgress(videoId = "track_b", positionMs = 200L, durationMs = 155_000L)
+        advanceUntilIdle()
+
+        val query = deps.lyricsPort.recordedQueries.lastOrNull { it.videoId == "track_b" }
+        assertNotNull("Expected lyrics fetch for track_b", query)
+        assertEquals("Must wait for track_b duration instead of using stale track_a 240s", 155_000L, query!!.durationMs)
+    }
+
+    @Test
+    fun liveEqOverlay_togglePreservesPendingEditsAndCustomPresetIsNoOp() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.settingsFlow.value = UserSettings(
+                equalizerEnabled = true,
+                equalizerMode = EqualizerMode.MANUAL,
+                equalizerBands = listOf(4f, 3f, 2f, 1f, 0f, 0f, -1f, -2f, 1f, 2f),
+            )
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        // Tweak balance, then A/B toggle EQ off within 50ms -> pending balance write MUST NOT be cancelled!
+        vm.setEqualizerBalance(0.45f)
+        advanceTimeBy(50L)
+        vm.setEqualizerEnabled(false)
+        advanceUntilIdle()
+
+        assertEquals("A/B toggling EQ must not drop pending balance write", 1, deps.settingsPort.eqBalanceWriteCount)
+        assertEquals(0.45f, deps.settingsPort.lastEqBalance, 0.001f)
+
+        // Tweak Tone Pad, then switch Dynamic -> Manual within 50ms -> pending tone write MUST NOT be dropped!
+        vm.setEqualizerTone(2, -1)
+        advanceTimeBy(50L)
+        vm.setEqualizerMode(EqualizerMode.MANUAL)
+        advanceUntilIdle()
+
+        assertEquals("Switching EQ mode must not drop pending tone write", 1, deps.settingsPort.eqToneWriteCount)
+        assertEquals(2 to -1, deps.settingsPort.lastEqTone)
+
+        // Selecting EqualizerPreset.CUSTOM must NOT overwrite live sliders with flat zeros
+        val beforeBands = vm.settings.value.equalizerBands
+        vm.setEqualizerPreset(EqualizerPreset.CUSTOM)
+        advanceUntilIdle()
+        assertEquals("CUSTOM preset must not flatten UI sliders to zeros", beforeBands, vm.settings.value.equalizerBands)
+        assertNull("CUSTOM preset must not dispatch redundant persist", deps.settingsPort.lastEqPreset)
+    }
+
+    @Test
+    fun sameAccountBrandChannelRelogin_saveSessionFailureRestoresScopeAndRemoteLibrary() = runTest {
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.authSessionFlow.value = GoogleSession(
+                cookie = "SAPISID=same_cookie; SID=1",
+                delegatedSessionId = "brand_original",
+            )
+            settingsPort.saveSessionShouldSucceed = false
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+        deps.eventLog.clear()
+
+        vm.onGoogleSessionCaptured(
+            YtMusicCapturedSession(
+                cookie = "SAPISID=same_cookie; SID=1",
+                delegatedSessionId = "brand_new",
+            ),
+        )
+        advanceUntilIdle()
+
+        assertTrue("Failed same-account re-login must complete journal", "completeAccountTransition" in deps.eventLog)
+        assertTrue(
+            "Failed same-account re-login must restore original Brand Channel scope",
+            "adoptPersistedBrandChannelScope" in deps.eventLog,
+        )
+        assertTrue(
+            "Failed same-account re-login must re-sync signed-in library",
+            "syncFromYouTubeMusic" in deps.eventLog,
+        )
+    }
 }
 
 private class FakeMainViewModelDeps : MainViewModelDeps {
+    val eventLog = mutableListOf<String>()
     override val browse = FakeBrowseFeedPort()
     override val search = FakeSearchPort()
-    override val library = FakeLibraryPort()
-    override val player = FakePlayerPort()
+    override val library = FakeLibraryPort(eventLog)
+    override val player = FakePlayerPort(eventLog)
     val lyricsPort = FakeLyricsPort()
     override val lyrics: LyricsPort get() = lyricsPort
-    val settingsPort = FakeSettingsAndUpdatesPort()
+    val settingsPort = FakeSettingsAndUpdatesPort(eventLog)
     override val settingsAndUpdates: SettingsAndUpdatesPort get() = settingsPort
 
     override fun formatError(error: Throwable): String = error.message ?: "error"
@@ -554,14 +988,19 @@ private class FakeBrowseFeedPort : BrowseFeedPort {
     val homePages = mutableMapOf<String?, Result<BrowsePage>>()
     var exploreResult: Result<ExploreFeed> = Result.success(ExploreFeed())
     var mixesResult: Result<MixesFeed> = Result.success(MixesFeed())
+    var homeLoadCount = 0
+    var clearTopPicksCacheCount = 0
 
-    override suspend fun loadHome(continuation: String?): Result<BrowsePage> =
-        homePages[continuation] ?: Result.success(BrowsePage(emptyList()))
+    override suspend fun loadHome(continuation: String?): Result<BrowsePage> {
+        homeLoadCount++
+        return homePages[continuation] ?: Result.success(BrowsePage(emptyList()))
+    }
     override suspend fun loadExploreFeed(): Result<ExploreFeed> = exploreResult
     override suspend fun fetchCategoryCover(browseId: String, params: String?): String? = null
     override suspend fun loadMixesFeed(isSignedIn: Boolean, isEnglishLocale: Boolean): Result<MixesFeed> = mixesResult
     override suspend fun loadTopPicksCache(): StoredTopPicks? = null
     override suspend fun saveTopPicksCache(stored: StoredTopPicks) = Unit
+    override suspend fun clearTopPicksCache() { clearTopPicksCacheCount++ }
     override fun seedArtistPortraits(photos: Map<String, String>) = Unit
     override fun snapshotArtistPortraits(): Map<String, String> = emptyMap()
     override suspend fun buildTopPicks(
@@ -579,6 +1018,7 @@ private class FakeSearchPort : SearchPort {
     var suggestionResult = InnertubeParsers.SearchSuggestionBundle(emptyList(), emptyList())
     val pages = mutableMapOf<Triple<String, SearchFilter, String?>, Result<SearchPage>>()
     val continuationQueue = mutableMapOf<String, ArrayDeque<Result<SearchPage>>>()
+    var clearSearchHistoryCount = 0
 
     override suspend fun search(query: String, filter: SearchFilter, continuation: String?): Result<SearchPage> {
         if (continuation != null) {
@@ -590,10 +1030,12 @@ private class FakeSearchPort : SearchPort {
     override suspend fun recordSearchEntity(item: ShelfItem) = Unit
     override suspend fun recordSearchEntity(entity: SearchHistoryEntity) = Unit
     override suspend fun deleteRecentSearch(id: String) = Unit
-    override suspend fun clearSearchHistory() = Unit
+    override suspend fun clearSearchHistory() { clearSearchHistoryCount++ }
 }
 
-private class FakeLibraryPort : LibraryPort {
+private class FakeLibraryPort(
+    private val eventLog: MutableList<String>,
+) : LibraryPort {
     val likedSongsFlow = MutableStateFlow<List<Song>>(emptyList())
     val likedIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     val dislikedIdsFlow = MutableStateFlow<Set<String>>(emptySet())
@@ -613,6 +1055,8 @@ private class FakeLibraryPort : LibraryPort {
     val localPlaylistDetails = mutableMapOf<String, DetailPage>()
     var syncCount = 0
     var clearRemotePlaylistsCount = 0
+    var createLocalOnlyPlaylistCount = 0
+    var createRemoteOrStatusPlaylistCount = 0
     var failMutations = false
     var fellBackToLocalOnCreate = false
 
@@ -649,11 +1093,17 @@ private class FakeLibraryPort : LibraryPort {
     override suspend fun upNext(videoId: String, playlistId: String?): List<Song> = emptyList()
     override suspend fun createPlaylist(title: String): UserPlaylist =
         UserPlaylist(playlistId = "pl_new", title = title, songCount = 0)
-    override suspend fun createPlaylistWithStatus(title: String): com.music.musica.data.repository.PlaylistCreateResult =
-        com.music.musica.data.repository.PlaylistCreateResult(
+    override suspend fun createPlaylistWithStatus(title: String): com.music.musica.data.repository.PlaylistCreateResult {
+        createRemoteOrStatusPlaylistCount++
+        return com.music.musica.data.repository.PlaylistCreateResult(
             playlist = createPlaylist(title),
             fellBackToLocal = fellBackToLocalOnCreate,
         )
+    }
+    override suspend fun createLocalOnlyPlaylist(title: String): UserPlaylist {
+        createLocalOnlyPlaylistCount++
+        return UserPlaylist(playlistId = "local_restored", title = title, songCount = 0, isRemoteYtm = false)
+    }
     override suspend fun renamePlaylist(playlistId: String, newTitle: String): Boolean = !failMutations
     override suspend fun deletePlaylist(playlistId: String): Boolean {
         if (failMutations) return false
@@ -670,8 +1120,14 @@ private class FakeLibraryPort : LibraryPort {
         thumbnailUrl: String?,
     ): Boolean = !failMutations
     override suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean = !failMutations
-    override suspend fun syncFromYouTubeMusic() { syncCount++ }
-    override suspend fun clearRemoteYtmPlaylists() { clearRemotePlaylistsCount++ }
+    override suspend fun syncFromYouTubeMusic() {
+        syncCount++
+        eventLog += "syncFromYouTubeMusic"
+    }
+    override suspend fun clearSignedInAccountData() {
+        clearRemotePlaylistsCount++
+        eventLog += "clearSignedInAccountData"
+    }
     override suspend fun clearHistory() = Unit
     override suspend fun clearActiveHistorySessions() = Unit
     override fun observeReplay(period: ReplayPeriod): Flow<ReplaySummary> = flowOf(ReplaySummary())
@@ -687,7 +1143,9 @@ private class FakeLibraryPort : LibraryPort {
     override fun removeDownload(videoId: String) = Unit
 }
 
-private class FakePlayerPort : PlayerPort {
+private class FakePlayerPort(
+    private val eventLog: MutableList<String>,
+) : PlayerPort {
     val stateFlow = MutableStateFlow(PlayerUiState())
     val progressFlow = MutableStateFlow(PlaybackProgress())
     override val state: StateFlow<PlayerUiState> = stateFlow
@@ -695,6 +1153,7 @@ private class FakePlayerPort : PlayerPort {
 
     var connectCount = 0
     var lastPlaybackSpeed = 1f
+    var clearPlaybackQueueCount = 0
 
     override fun connect() { connectCount++ }
     override fun playQueue(
@@ -712,6 +1171,10 @@ private class FakePlayerPort : PlayerPort {
     override fun moveQueueItem(from: Int, to: Int) = Unit
     override fun removeQueueItem(index: Int) = Unit
     override fun clearUpcomingQueue() = Unit
+    override fun clearPlaybackQueue() {
+        clearPlaybackQueueCount++
+        eventLog += "clearPlaybackQueue"
+    }
     override fun selectQueueIndex(index: Int) = Unit
     override fun togglePlayPause() = Unit
     override fun skipNext() = Unit
@@ -730,8 +1193,13 @@ private class FakePlayerPort : PlayerPort {
 
 private class FakeLyricsPort : LyricsPort {
     val resultByVideoId = mutableMapOf<String, LyricsResult>()
+    val deferredByVideoId = mutableMapOf<String, CompletableDeferred<LyricsResult?>>()
+    val singleProviderBySource = mutableMapOf<LyricsSourceId, LyricsResult>()
     val transportErrorVideoIds = mutableSetOf<String>()
     val savedOffsets = mutableMapOf<String, Long>()
+    val recordedQueries = mutableListOf<LyricsQuery>()
+    var lastForceRefresh: Boolean? = null
+    var lastFetchCancelled: Boolean = false
 
     override suspend fun fetchLyrics(
         query: LyricsQuery,
@@ -740,8 +1208,21 @@ private class FakeLyricsPort : LyricsPort {
         preferWordSynced: Boolean,
         forceSource: LyricsSourceId?,
         onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
+        forceRefresh: Boolean,
     ): LyricsResult? {
-        val result = resultByVideoId[query.videoId]
+        recordedQueries += query
+        lastForceRefresh = forceRefresh
+        val deferred = deferredByVideoId[query.videoId]
+        val result = if (deferred != null) {
+            try {
+                deferred.await()
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                lastFetchCancelled = true
+                throw ce
+            }
+        } else {
+            resultByVideoId[query.videoId]
+        }
         if (result != null) {
             onProviderStatus(result.source, LyricsProviderStatus.FOUND, result)
         }
@@ -755,20 +1236,31 @@ private class FakeLyricsPort : LyricsPort {
         preferWordSynced: Boolean,
         forceSource: LyricsSourceId?,
         onProviderStatus: (LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit,
+        forceRefresh: Boolean,
     ): com.music.musica.data.lyrics.LyricsFetchOutcome {
         if (query.videoId in transportErrorVideoIds) {
+            recordedQueries += query
+            lastForceRefresh = forceRefresh
             return com.music.musica.data.lyrics.LyricsFetchOutcome(
                 result = null,
                 allFailedDueToTransport = true,
                 lastError = java.io.IOException("All lyrics providers unreachable"),
             )
         }
-        val res = fetchLyrics(query, enabledSources, priorityOrder, preferWordSynced, forceSource, onProviderStatus)
+        val res = fetchLyrics(
+            query = query,
+            enabledSources = enabledSources,
+            priorityOrder = priorityOrder,
+            preferWordSynced = preferWordSynced,
+            forceSource = forceSource,
+            onProviderStatus = onProviderStatus,
+            forceRefresh = forceRefresh,
+        )
         return com.music.musica.data.lyrics.LyricsFetchOutcome(result = res)
     }
 
     override suspend fun fetchSingleProvider(query: LyricsQuery, source: LyricsSourceId): LyricsResult? =
-        resultByVideoId[query.videoId]
+        singleProviderBySource[source] ?: resultByVideoId[query.videoId]
     override suspend fun persistSelection(videoId: String, result: LyricsResult) = Unit
     override suspend fun saveOffset(videoId: String, offsetMs: Long) { savedOffsets[videoId] = offsetMs }
     override suspend fun romanize(trackId: String, lines: List<LyricLine>): LyricsTranslationOutcome =
@@ -781,7 +1273,9 @@ private class FakeLyricsPort : LyricsPort {
     ): LyricsTranslationOutcome = LyricsTranslationOutcome.AlreadyInTargetLanguage(targetDisplayName)
 }
 
-private class FakeSettingsAndUpdatesPort : SettingsAndUpdatesPort {
+private class FakeSettingsAndUpdatesPort(
+    private val eventLog: MutableList<String>,
+) : SettingsAndUpdatesPort {
     val settingsFlow = MutableStateFlow(UserSettings(onboardingCompleted = true))
     val loadedSettingsFlow = MutableStateFlow<UserSettings?>(settingsFlow.value)
     val authSessionFlow = MutableStateFlow<GoogleSession?>(null)
@@ -790,7 +1284,30 @@ private class FakeSettingsAndUpdatesPort : SettingsAndUpdatesPort {
     val availableUpdateFlow = MutableStateFlow<UpdateInfo?>(null)
     val updateDownloadStateFlow = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
 
+    var saveSessionShouldSucceed = true
     var clearWebViewCookiesCount = 0
+    var clearStreamCacheCount = 0
+    var clearStreamDiskCacheCount = 0
+    var resetPoTokenCount = 0
+    var clearLastPlayedCount = 0
+    var pendingDatabaseRecoveryNotice = false
+    var profileToReturn: AccountProfile? = null
+    var lastProfileExpectedCookie: String? = null
+    var lastAdoptedPageId: String? = null
+    var lastAdoptedDataSyncId: String? = null
+    var lastAdoptedVisitorData: String? = null
+    val appliedWifiOnlyValues = mutableListOf<Boolean>()
+    var parsedImportResult: BackupImportResult = BackupImportResult.Success(
+        schemaVersion = 2,
+        mode = BackupImportMode.MERGE,
+        songsImported = 0,
+        playlistsImported = 0,
+        historyImported = 0,
+        artistsImported = 0,
+        collectionsImported = 0,
+        restoredLanguage = AppLanguage.SYSTEM,
+    )
+
     var eqBandsWriteCount = 0
     var eqToneWriteCount = 0
     var eqBalanceWriteCount = 0
@@ -809,19 +1326,62 @@ private class FakeSettingsAndUpdatesPort : SettingsAndUpdatesPort {
     override val appInstalledAtMs: Long = 1_700_000_000_000L
     override val isSignedIn: Boolean get() = authSessionFlow.value?.isSignedIn == true
 
+    override fun beginAccountTransition(reason: String) {
+        eventLog += "beginAccountTransition:$reason"
+    }
+    override fun completeAccountTransition() {
+        eventLog += "completeAccountTransition"
+    }
+    override fun adoptPersistedBrandChannelScopeIfPresent() {
+        eventLog += "adoptPersistedBrandChannelScope"
+    }
+    override fun adoptSessionScope(
+        cookie: String,
+        dataSyncId: String?,
+        pageId: String?,
+        authUser: String?,
+        visitorData: String?,
+        clientVersion: String?,
+        loggedIn: Boolean,
+    ) {
+        lastAdoptedPageId = pageId
+        lastAdoptedDataSyncId = dataSyncId
+        lastAdoptedVisitorData = visitorData
+        eventLog += "adoptSessionScope:${pageId.orEmpty()}"
+    }
     override fun saveSession(session: GoogleSession): Boolean {
+        if (!saveSessionShouldSucceed) {
+            eventLog += "saveSessionFailed:${session.cookie}"
+            return false
+        }
         authSessionFlow.value = session
+        eventLog += "saveSession:${session.cookie}"
         return true
     }
-    override fun clearSession() { authSessionFlow.value = null }
+    override fun clearSession() {
+        authSessionFlow.value = null
+        eventLog += "clearSession"
+    }
     override fun consumeAuthNotice() { authNoticeFlow.value = null }
-    override fun updateProfile(profile: AccountProfile) = Unit
-    override suspend fun fetchAccountProfile(): AccountProfile? = null
+    override fun updateProfile(profile: AccountProfile, expectedCookie: String?) {
+        lastProfileExpectedCookie = expectedCookie
+    }
+    override suspend fun fetchAccountProfile(): AccountProfile? = profileToReturn
     override fun clearNetworkSessionCaches() = Unit
     override fun clearStreamAndBrowseCaches() = Unit
+    override fun notifyStreamSessionChanged() {
+        eventLog += "notifyStreamSessionChanged"
+    }
     override fun clearBrowseCache() = Unit
-    override fun clearStreamCache() = Unit
+    override fun clearStreamCache() { clearStreamCacheCount++ }
+    override fun resetPoTokenForSessionChange() { resetPoTokenCount++ }
+    override fun clearLastPlayedSnapshot() { clearLastPlayedCount++ }
     override fun clearWebViewCookies() { clearWebViewCookiesCount++ }
+    override fun consumeDatabaseRecoveryNotice(): Boolean {
+        val had = pendingDatabaseRecoveryNotice
+        pendingDatabaseRecoveryNotice = false
+        return had
+    }
 
     override suspend fun setOnboardingCompleted(completed: Boolean) {
         settingsFlow.value = settingsFlow.value.copy(onboardingCompleted = completed)
@@ -853,7 +1413,9 @@ private class FakeSettingsAndUpdatesPort : SettingsAndUpdatesPort {
     override suspend fun setCellularQuality(quality: AudioQuality) = Unit
     override suspend fun setDownloadQuality(quality: AudioQuality) = Unit
     override suspend fun setWifiOnlyDownloads(enabled: Boolean) = Unit
-    override fun applyWifiOnlyRequirement(enabled: Boolean) = Unit
+    override fun applyWifiOnlyRequirement(enabled: Boolean) {
+        appliedWifiOnlyValues += enabled
+    }
     override suspend fun setPreferWordSyncedLyrics(prefer: Boolean) = Unit
     override suspend fun setTranslationLanguage(languageCode: String) = Unit
     override suspend fun setShowLyricsCardLogo(show: Boolean) = Unit
@@ -885,25 +1447,16 @@ private class FakeSettingsAndUpdatesPort : SettingsAndUpdatesPort {
     override fun streamCacheSizeBytes(): Long = fakeStreamCacheBytes
     override fun downloadCacheSizeBytes(): Long = fakeDownloadCacheBytes
     override fun updateStreamCacheLimitMb(mb: Int) = Unit
-    override fun clearStreamDiskCache() = Unit
+    override fun clearStreamDiskCache() { clearStreamDiskCacheCount++ }
     override fun clearImageCache() = Unit
     override suspend fun exportFullBackupJson(currentSettings: UserSettings): String = "{}"
-    override suspend fun importBackupJson(raw: String, mode: BackupImportMode): BackupImportResult =
-        BackupImportResult.Success(
-            schemaVersion = 2,
-            mode = mode,
-            songsImported = 0,
-            playlistsImported = 0,
-            historyImported = 0,
-            artistsImported = 0,
-            collectionsImported = 0,
-            restoredLanguage = AppLanguage.SYSTEM,
-        )
+    override suspend fun importBackupJson(raw: String, mode: BackupImportMode): BackupImportResult = parsedImportResult
+    override suspend fun importParsedBackup(parsed: ParsedBackup, mode: BackupImportMode): BackupImportResult = parsedImportResult
 
     override suspend fun clearStaleUpdateCache() = Unit
     override suspend fun checkForUpdate(): UpdateCheckResult = UpdateCheckResult.UpToDate
     override suspend fun downloadUpdateApk(info: UpdateInfo) = Unit
     override fun cancelUpdateDownload() = Unit
-    override fun installUpdateApk(file: File, expectedSha256: String): InstallLaunchResult =
+    override suspend fun installUpdateApkAsync(file: File, expectedSha256: String): InstallLaunchResult =
         InstallLaunchResult.LAUNCHED_INSTALLER
 }

@@ -44,6 +44,7 @@ internal interface DownloadStorePort {
     suspend fun getCompletedIds(): List<String>
     suspend fun getIncompleteIds(): List<String>
     suspend fun getFailedDownloads(): List<Pair<Song, DownloadEntity>>
+    suspend fun getAllTrackedIds(): List<String> = getCompletedIds() + getIncompleteIds()
 }
 
 internal interface DownloadCachePort {
@@ -55,6 +56,7 @@ internal interface DownloadCachePort {
     fun syncCompletedIds(ids: Collection<String>)
     fun invalidateStream(videoId: String)
     fun availableStorageBytes(): Long = Long.MAX_VALUE
+    fun reclaimOrphanKeys(retainedIds: Set<String>): Int = 0
 }
 
 internal interface DownloadDispatcherPort {
@@ -81,6 +83,7 @@ internal class DownloadStateEngine(
     private val collectionMeta = ConcurrentHashMap<String, Pair<String?, String?>>()
     private val epochSeq = AtomicLong(0L)
     private val activeDownloadEpoch = ConcurrentHashMap<String, Long>()
+    private val corruptRemovalPending = ConcurrentHashMap.newKeySet<String>()
 
     fun recordCollectionMeta(videoId: String, collectionId: String?, collectionTitle: String?) {
         if (!collectionId.isNullOrBlank()) {
@@ -96,6 +99,7 @@ internal class DownloadStateEngine(
         collectionTitle: String?,
         forceRequeue: Boolean,
     ) {
+        corruptRemovalPending.remove(song.videoId)
         val enqueueEpoch = epochSeq.incrementAndGet()
         activeDownloadEpoch[song.videoId] = enqueueEpoch
         recordCollectionMeta(song.videoId, collectionId, collectionTitle)
@@ -123,6 +127,10 @@ internal class DownloadStateEngine(
                                 ),
                             )
                         }
+                        if (alreadyCompleted) {
+                            activeDownloadEpoch.remove(song.videoId, enqueueEpoch)
+                            collectionMeta.remove(song.videoId)
+                        }
                         return@launch
                     }
                 }
@@ -135,7 +143,9 @@ internal class DownloadStateEngine(
 
                 val availableBytes = cache.availableStorageBytes()
                 if (availableBytes in 0L until minFreeStorageBytes) {
-                    activeDownloadEpoch.remove(song.videoId)
+                    if (activeDownloadEpoch[song.videoId] != enqueueEpoch) return@launch
+                    activeDownloadEpoch.remove(song.videoId, enqueueEpoch)
+                    collectionMeta.remove(song.videoId)
                     onWarn("Skipping download ${song.videoId}: insufficient storage (${availableBytes / (1024 * 1024)} MB free)")
                     store.upsert(
                         DownloadEntity(
@@ -153,6 +163,7 @@ internal class DownloadStateEngine(
                     return@launch
                 }
 
+                if (activeDownloadEpoch[song.videoId] != enqueueEpoch) return@launch
                 store.upsert(
                     DownloadEntity(
                         videoId = song.videoId,
@@ -172,6 +183,7 @@ internal class DownloadStateEngine(
                     dispatcher.sendAddDownload(song.videoId)
                 }
             }.onFailure { err ->
+                activeDownloadEpoch.remove(song.videoId, enqueueEpoch)
                 onWarn("Failed to queue download ${song.videoId}: ${err.message}")
             }
         }
@@ -196,7 +208,12 @@ internal class DownloadStateEngine(
 
     fun markCorrupt(videoId: String, reason: String = DownloadFailureReason.CORRUPT_FILE) {
         activeDownloadEpoch.remove(videoId)
+        corruptRemovalPending.add(videoId)
         cache.removeDownload(videoId)
+        // Keep Media3 exoplayer_internal.db in sync so the corrupt track does not remain STATE_COMPLETED.
+        dispatchScope.launch {
+            dispatcher.sendRemoveDownload(videoId)
+        }
         ioScope.launch {
             runCatching {
                 val existing = store.get(videoId) ?: return@launch
@@ -229,6 +246,7 @@ internal class DownloadStateEngine(
     }
 
     fun remove(videoId: String) {
+        corruptRemovalPending.remove(videoId)
         activeDownloadEpoch.remove(videoId)
         collectionMeta.remove(videoId)
         dispatchScope.launch {
@@ -243,6 +261,8 @@ internal class DownloadStateEngine(
     }
 
     fun onDownloadRemoved(videoId: String) {
+        // Consume the Media3 removal callback triggered by markCorrupt without deleting the FAILED row.
+        if (corruptRemovalPending.remove(videoId)) return
         if (activeDownloadEpoch.containsKey(videoId)) return
         collectionMeta.remove(videoId)
         cache.removeDownload(videoId)
@@ -263,7 +283,7 @@ internal class DownloadStateEngine(
         ioScope.launch {
             runCatching {
                 val incomplete = store.getIncompleteIds()
-                val orphaned = incomplete.filter { it !in activeIds }
+                val orphaned = incomplete.filter { it !in activeIds && !activeDownloadEpoch.containsKey(it) }
                 if (orphaned.isNotEmpty()) {
                     orphaned.forEach { id ->
                         cache.removeDownload(id)
@@ -286,11 +306,19 @@ internal class DownloadStateEngine(
                         validCompleted += id
                     } else {
                         onWarn("Pruning stale completed download row $id with missing cached bytes")
+                        activeDownloadEpoch.remove(id)
+                        collectionMeta.remove(id)
                         cache.removeDownload(id)
                         store.delete(id)
                     }
                 }
                 cache.syncCompletedIds(validCompleted)
+                val trackedIds = HashSet<String>(activeIds.size + validCompleted.size + activeDownloadEpoch.size).apply {
+                    addAll(activeIds)
+                    addAll(activeDownloadEpoch.keys)
+                    addAll(store.getAllTrackedIds())
+                }
+                cache.reclaimOrphanKeys(trackedIds)
             }.onFailure { err ->
                 onWarn("Failed to reconcile orphaned downloads: ${err.message}")
             }
@@ -327,6 +355,8 @@ internal class DownloadStateEngine(
             DownloadState.COMPLETED -> cache.markCompleted(videoId)
             DownloadState.FAILED -> cache.unmarkCompleted(videoId)
             DownloadState.NOT_DOWNLOADED -> {
+                activeDownloadEpoch.remove(videoId, observedEpoch)
+                collectionMeta.remove(videoId)
                 cache.removeDownload(videoId)
                 return
             }
@@ -366,7 +396,15 @@ internal class DownloadStateEngine(
                         failureReason = resolvedFailureReason,
                     ),
                 )
+                if (state == DownloadState.COMPLETED || state == DownloadState.FAILED) {
+                    activeDownloadEpoch.remove(videoId, observedEpoch)
+                    collectionMeta.remove(videoId)
+                }
             }.onFailure { err ->
+                if (state == DownloadState.COMPLETED || state == DownloadState.FAILED) {
+                    activeDownloadEpoch.remove(videoId, observedEpoch)
+                    collectionMeta.remove(videoId)
+                }
                 onWarn("Failed to mirror download state for $videoId: ${err.message}")
             }
         }

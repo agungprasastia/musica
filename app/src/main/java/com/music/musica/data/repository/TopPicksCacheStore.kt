@@ -4,6 +4,8 @@ import android.content.Context
 import com.music.musica.core.model.TopPick
 import com.music.musica.core.network.HttpClients
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -21,7 +23,7 @@ data class StoredTopPicks(
 )
 
 /**
- * Atomic on-disk cache for the current clock hour's Top Picks row so Home paints
+ * Atomic, mutex-serialized on-disk cache for the current clock hour's Top Picks row so Home paints
  * immediately on cold start before network requests complete.
  */
 class TopPicksCacheStore(
@@ -29,21 +31,41 @@ class TopPicksCacheStore(
 ) {
     constructor(context: Context) : this(File(context.filesDir, CACHE_FILE_NAME))
 
-    suspend fun load(): StoredTopPicks? = withContext(Dispatchers.IO) {
-        runCatching {
-            if (!cacheFile.exists()) return@runCatching null
-            decode(cacheFile.readText())
-        }.getOrNull()
+    private val ioMutex = Mutex()
+
+    suspend fun load(): StoredTopPicks? = ioMutex.withLock {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (!cacheFile.exists()) return@runCatching null
+                decode(cacheFile.readText())
+            }.getOrNull()
+        }
     }
 
-    suspend fun save(stored: StoredTopPicks) = withContext(Dispatchers.IO) {
-        runCatching {
-            cacheFile.parentFile?.mkdirs()
-            val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
-            tmp.writeText(encode(stored))
-            if (!tmp.renameTo(cacheFile)) {
-                tmp.copyTo(cacheFile, overwrite = true)
-                tmp.delete()
+    suspend fun save(stored: StoredTopPicks) {
+        ioMutex.withLock {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    cacheFile.parentFile?.mkdirs()
+                    val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
+                    tmp.writeText(encode(stored))
+                    if (!tmp.renameTo(cacheFile)) {
+                        tmp.copyTo(cacheFile, overwrite = true)
+                        tmp.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun clear() {
+        ioMutex.withLock {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    if (cacheFile.exists()) cacheFile.delete()
+                    val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
+                    if (tmp.exists()) tmp.delete()
+                }
             }
         }
     }

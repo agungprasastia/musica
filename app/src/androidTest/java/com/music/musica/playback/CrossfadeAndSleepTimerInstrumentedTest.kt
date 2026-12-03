@@ -71,7 +71,8 @@ class CrossfadeAndSleepTimerInstrumentedTest {
     fun crossfadeStateMachine_interruptionsMidFadeCancelAndPreventDuplicateSwap() {
         val sm = CrossfadeStateMachine()
         // Simulate mid-fade interruption (pause / focus-loss / seek / skip)
-        sm.begin(targetIndex = 2)
+        sm.beginArming(targetIndex = 2)
+        assertTrue(sm.markReadyAndBeginFade(expectedTargetIndex = 2))
         sm.advance(0.45f)
         assertEquals(CrossfadePhase.FADING, sm.status.phase)
 
@@ -82,7 +83,8 @@ class CrossfadeAndSleepTimerInstrumentedTest {
         assertFalse(sm.tryClaimSwap(2))
 
         // Next fade cycle completes with strict single-owner swap claim
-        sm.begin(targetIndex = 3)
+        sm.beginArming(targetIndex = 3)
+        assertTrue(sm.markReadyAndBeginFade(expectedTargetIndex = 3))
         assertTrue(sm.advance(1.0f))
         assertTrue(sm.tryClaimSwap(3))
         assertFalse(sm.tryClaimSwap(3))

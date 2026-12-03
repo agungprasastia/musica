@@ -44,12 +44,11 @@ class AutoplayController(
         lastSeedVideoId = null
     }
 
-    /** Resets both the memoized seed and session-level suggestion history. */
+    /** Clears the memoized seed only if it still matches [videoId]. */
     @Synchronized
-    fun reset(clearSessionHistory: Boolean = false) {
-        lastSeedVideoId = null
-        if (clearSessionHistory) {
-            sessionHistory.clear()
+    fun clearSeedIf(videoId: String) {
+        if (lastSeedVideoId == videoId) {
+            lastSeedVideoId = null
         }
     }
 

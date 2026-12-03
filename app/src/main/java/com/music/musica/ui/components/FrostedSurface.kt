@@ -501,10 +501,12 @@ fun LiquidGlassSheet(
                     .heightIn(min = 34.dp)
                     .pointerInput(reduceAnimation) {
                         val velocityTracker = VelocityTracker()
+                        var trackedY = 0f
                         try {
                             detectVerticalDragGestures(
                                 onDragStart = {
                                     velocityTracker.resetTracking()
+                                    trackedY = 0f
                                     dragOffsetPx = settleDrag.value
                                     isDragging = true
                                 },
@@ -544,7 +546,8 @@ fun LiquidGlassSheet(
                                     }
                                 },
                                 onVerticalDrag = { change, dragAmount ->
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    trackedY += dragAmount
+                                    velocityTracker.addPosition(change.uptimeMillis, Offset(0f, trackedY))
                                     dragOffsetPx = (dragOffsetPx + dragAmount).coerceAtLeast(0f)
                                 },
                             )
@@ -578,6 +581,7 @@ fun LiquidGlassDialog(
     onDismiss: () -> Unit,
     title: String,
     modifier: Modifier = Modifier,
+    dismissible: Boolean = true,
     actions: @Composable RowScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -586,6 +590,7 @@ fun LiquidGlassDialog(
     val progress = remember { Animatable(if (reduceAnimation) 1f else 0f) }
     var dismissing by remember { mutableStateOf(false) }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentDismissible by rememberUpdatedState(dismissible)
 
     LaunchedEffect(Unit) {
         if (reduceAnimation) {
@@ -600,7 +605,7 @@ fun LiquidGlassDialog(
 
     val requestDismiss: () -> Unit = remember(reduceAnimation, scope) {
         {
-            if (!dismissing) {
+            if (currentDismissible && !dismissing) {
                 dismissing = true
                 if (reduceAnimation) {
                     currentOnDismiss()
@@ -617,7 +622,7 @@ fun LiquidGlassDialog(
         }
     }
 
-    BackHandler(enabled = !dismissing) { requestDismiss() }
+    BackHandler(enabled = dismissible && !dismissing) { requestDismiss() }
 
     val shape = remember { ContinuousCornerShape(28.dp) }
     val fg = glassContentColor()

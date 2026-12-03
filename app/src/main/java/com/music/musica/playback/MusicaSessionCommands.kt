@@ -4,7 +4,6 @@ import android.os.Bundle
 import androidx.media3.session.SessionCommand
 import com.music.musica.core.model.Song
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Media3 [SessionCommand] definitions and in-process queue payload handoff for
@@ -25,6 +24,7 @@ internal object MusicaSessionCommands {
     const val CMD_REMOVE_ITEM = "com.music.musica.cmd.REMOVE_ITEM"
     const val CMD_CLEAR_UPCOMING = "com.music.musica.cmd.CLEAR_UPCOMING"
     const val CMD_CLEAR_USER_QUEUE = "com.music.musica.cmd.CLEAR_USER_QUEUE"
+    const val CMD_CLEAR_PLAYBACK_QUEUE = "com.music.musica.cmd.CLEAR_PLAYBACK_QUEUE"
     const val CMD_TOGGLE_PLAY_PAUSE = "com.music.musica.cmd.TOGGLE_PLAY_PAUSE"
     const val CMD_SKIP_NEXT = "com.music.musica.cmd.SKIP_NEXT"
     const val CMD_SKIP_PREVIOUS = "com.music.musica.cmd.SKIP_PREVIOUS"
@@ -35,9 +35,7 @@ internal object MusicaSessionCommands {
     const val CMD_CYCLE_REPEAT = "com.music.musica.cmd.CYCLE_REPEAT"
     const val CMD_SET_SPEED = "com.music.musica.cmd.SET_SPEED"
     const val CMD_SET_SKIP_SILENCE = "com.music.musica.cmd.SET_SKIP_SILENCE"
-    const val CMD_PAUSE_SLEEP_TIMER = "com.music.musica.cmd.PAUSE_SLEEP_TIMER"
     const val CMD_CLEAR_ERROR = "com.music.musica.cmd.CLEAR_ERROR"
-    const val CMD_UPDATE_SLEEP_UI = "com.music.musica.cmd.UPDATE_SLEEP_UI"
     const val CMD_SET_PREFERRED_AUDIO_DEVICE = "com.music.musica.cmd.SET_PREFERRED_AUDIO_DEVICE"
 
     const val ARG_HANDOFF_ID = "handoff_id"
@@ -47,9 +45,6 @@ internal object MusicaSessionCommands {
     const val ARG_POSITION_MS = "position_ms"
     const val ARG_SPEED = "speed"
     const val ARG_ENABLED = "enabled"
-    const val ARG_REMAINING_MS = "remaining_ms"
-    const val ARG_HAS_REMAINING = "has_remaining"
-    const val ARG_AFTER_TRACK = "after_track"
     const val ARG_DEVICE_ID = "device_id"
 
     val ALL_COMMAND_ACTIONS: List<String> = listOf(
@@ -63,6 +58,7 @@ internal object MusicaSessionCommands {
         CMD_REMOVE_ITEM,
         CMD_CLEAR_UPCOMING,
         CMD_CLEAR_USER_QUEUE,
+        CMD_CLEAR_PLAYBACK_QUEUE,
         CMD_TOGGLE_PLAY_PAUSE,
         CMD_SKIP_NEXT,
         CMD_SKIP_PREVIOUS,
@@ -73,11 +69,18 @@ internal object MusicaSessionCommands {
         CMD_CYCLE_REPEAT,
         CMD_SET_SPEED,
         CMD_SET_SKIP_SILENCE,
-        CMD_PAUSE_SLEEP_TIMER,
         CMD_CLEAR_ERROR,
-        CMD_UPDATE_SLEEP_UI,
         CMD_SET_PREFERRED_AUDIO_DEVICE,
     )
+
+    val NOTIFICATION_COMMAND_ACTIONS: Set<String> = setOf(
+        CMD_TOGGLE_FAVORITE,
+        CMD_TOGGLE_SHUFFLE,
+    )
+
+    val NOTIFICATION_COMMANDS: List<SessionCommand> by lazy {
+        NOTIFICATION_COMMAND_ACTIONS.map { SessionCommand(it, Bundle.EMPTY) }
+    }
 
     val ALL_COMMANDS: List<SessionCommand> by lazy {
         ALL_COMMAND_ACTIONS.map { SessionCommand(it, Bundle.EMPTY) }
@@ -91,8 +94,15 @@ internal object MusicaSessionCommands {
         val sourceBrowseId: String? = null,
     )
 
-    private val queuePayloads = ConcurrentHashMap<String, QueuePayload>()
-    private val songPayloads = ConcurrentHashMap<String, Song>()
+    private val payloadLock = Any()
+    private val queuePayloads = object : LinkedHashMap<String, QueuePayload>(16, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, QueuePayload>?): Boolean =
+            size > 16
+    }
+    private val songPayloads = object : LinkedHashMap<String, Song>(32, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Song>?): Boolean =
+            size > 32
+    }
 
     fun putQueuePayload(
         songs: List<Song>,
@@ -102,23 +112,37 @@ internal object MusicaSessionCommands {
         sourceBrowseId: String? = null,
     ): String {
         val id = UUID.randomUUID().toString()
-        queuePayloads[id] = QueuePayload(songs, startIndex, shuffled, sourceLabel, sourceBrowseId)
-        if (queuePayloads.size > 16) {
-            queuePayloads.keys.firstOrNull { it != id }?.let { queuePayloads.remove(it) }
+        synchronized(payloadLock) {
+            queuePayloads[id] = QueuePayload(songs, startIndex, shuffled, sourceLabel, sourceBrowseId)
         }
         return id
     }
 
-    fun takeQueuePayload(id: String?): QueuePayload? = id?.let { queuePayloads.remove(it) }
+    fun takeQueuePayload(id: String?): QueuePayload? {
+        if (id == null) return null
+        return synchronized(payloadLock) { queuePayloads.remove(id) }
+    }
+
+    fun discardQueuePayload(id: String?) {
+        if (id == null) return
+        synchronized(payloadLock) { queuePayloads.remove(id) }
+    }
 
     fun putSongPayload(song: Song): String {
         val id = UUID.randomUUID().toString()
-        songPayloads[id] = song
-        if (songPayloads.size > 32) {
-            songPayloads.keys.firstOrNull { it != id }?.let { songPayloads.remove(it) }
+        synchronized(payloadLock) {
+            songPayloads[id] = song
         }
         return id
     }
 
-    fun takeSongPayload(id: String?): Song? = id?.let { songPayloads.remove(it) }
+    fun takeSongPayload(id: String?): Song? {
+        if (id == null) return null
+        return synchronized(payloadLock) { songPayloads.remove(id) }
+    }
+
+    fun discardSongPayload(id: String?) {
+        if (id == null) return
+        synchronized(payloadLock) { songPayloads.remove(id) }
+    }
 }

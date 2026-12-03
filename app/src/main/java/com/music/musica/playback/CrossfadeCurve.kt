@@ -3,7 +3,6 @@ package com.music.musica.playback
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 data class CrossfadeGains(
     val outgoingGain: Float,
@@ -15,16 +14,16 @@ data class CrossfadeGains(
 }
 
 /**
- * Equal-power crossfade curve with smooth blend headroom trim (`1 / sqrt(out + in)`)
- * so two overlapping 0 dBFS masters stay within ~1.19x combined peak instead of clipping
- * at ~1.41x in the system mixer.
+ * Equal-power crossfade curve with smooth blend headroom trim (`1 / (out + in)`)
+ * so two overlapping 0 dBFS masters stay strictly at or below 1.00x combined peak
+ * instead of clipping in the system mixer.
  */
 object CrossfadeCurve {
     const val MIN_HEADROOM_TRIM = 0.5f
 
     fun blendHeadroomTrim(outgoingGain: Float, incomingGain: Float): Float {
         val sum = (outgoingGain.coerceAtLeast(0f) + incomingGain.coerceAtLeast(0f)).coerceAtLeast(1f)
-        return (1f / sqrt(sum)).coerceIn(MIN_HEADROOM_TRIM, 1f)
+        return (1f / sum).coerceIn(MIN_HEADROOM_TRIM, 1f)
     }
 
     fun equalPowerGains(progress: Float): CrossfadeGains {

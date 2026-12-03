@@ -8,10 +8,10 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
@@ -62,6 +62,26 @@ class LyricsRepository(
         },
     )
 
+    private data class CachePolicyKey(
+        val enabledSources: Set<LyricsSourceId>,
+        val orderedActiveIds: List<LyricsSourceId>,
+        val preferWordSynced: Boolean,
+    )
+
+    private val resolvedPolicyCache: MutableMap<String, CachePolicyKey> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, CachePolicyKey>(POLICY_CACHE_SIZE, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachePolicyKey>?): Boolean =
+                size > POLICY_CACHE_SIZE
+        },
+    )
+
+    private val manualSelections: MutableMap<String, LyricsSourceId> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, LyricsSourceId>(POLICY_CACHE_SIZE, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricsSourceId>?): Boolean =
+                size > POLICY_CACHE_SIZE
+        },
+    )
+
     private data class ProviderOutcome(
         val result: LyricsResult?,
         val hadTransportFailure: Boolean,
@@ -88,6 +108,7 @@ class LyricsRepository(
         preferWordSynced: Boolean = true,
         forceSource: LyricsSourceId? = null,
         onProviderStatus: ((LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit)? = null,
+        forceRefresh: Boolean = false,
     ): LyricsResult? = fetchLyricsDetailed(
         query = query,
         enabledSources = enabledSources,
@@ -95,6 +116,7 @@ class LyricsRepository(
         preferWordSynced = preferWordSynced,
         forceSource = forceSource,
         onProviderStatus = onProviderStatus,
+        forceRefresh = forceRefresh,
     ).result
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -105,14 +127,62 @@ class LyricsRepository(
         preferWordSynced: Boolean = true,
         forceSource: LyricsSourceId? = null,
         onProviderStatus: ((LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit)? = null,
+        forceRefresh: Boolean = false,
     ): LyricsFetchOutcome {
-        if (forceSource == null) {
-            cacheRead(query.videoId)?.let { cached ->
-                if (cached.source in enabledSources && cached.lines.isNotEmpty()) {
-                    onProviderStatus?.invoke(cached.source, LyricsProviderStatus.FOUND, cached)
-                    return LyricsFetchOutcome(result = cached)
-                }
+        val orderedIds = if (forceSource != null) {
+            listOf(forceSource)
+        } else {
+            LyricsSourceId.mergeOrder(priorityOrder).filter { it in enabledSources }
+        }
+        val registeredOrderedIds = orderedIds.filter { it in byId }
+        val policy = CachePolicyKey(
+            enabledSources = enabledSources,
+            orderedActiveIds = registeredOrderedIds,
+            preferWordSynced = preferWordSynced,
+        )
+
+        if (forceRefresh) {
+            manualSelections.remove(query.videoId)
+            resolvedPolicyCache.remove(query.videoId)
+        }
+
+        val existingCached: LyricsResult? = if (forceSource == null) {
+            cacheRead(query.videoId)
+        } else {
+            null
+        }
+        val preservedOffsetMs = existingCached?.offsetMs ?: 0L
+        val cachedFallback: LyricsResult? = if (!forceRefresh) {
+            existingCached?.takeIf { it.source in enabledSources && it.lines.isNotEmpty() }
+        } else {
+            null
+        }
+
+        val nowMs = clockMs()
+        val candidateOrderIds: List<LyricsSourceId> = if (cachedFallback != null) {
+            val isManualHit = manualSelections[query.videoId] == cachedFallback.source
+            val isPolicyVerified = resolvedPolicyCache[query.videoId] == policy
+            if (isManualHit || isPolicyVerified) {
+                onProviderStatus?.invoke(cachedFallback.source, LyricsProviderStatus.FOUND, cachedFallback)
+                return LyricsFetchOutcome(result = cachedFallback)
             }
+            val cachedIdx = registeredOrderedIds.indexOf(cachedFallback.source)
+            val betterIds = registeredOrderedIds.filterIndexed { idx, id ->
+                if (id == cachedFallback.source) return@filterIndexed false
+                val higherPriority = cachedIdx < 0 || idx < cachedIdx
+                val canUpgradeToWordSynced = preferWordSynced &&
+                    !cachedFallback.isWordSynced &&
+                    id in WORD_SYNCED_CAPABLE_SOURCES
+                higherPriority || canUpgradeToWordSynced
+            }
+            if (betterIds.isEmpty()) {
+                resolvedPolicyCache[query.videoId] = policy
+                onProviderStatus?.invoke(cachedFallback.source, LyricsProviderStatus.FOUND, cachedFallback)
+                return LyricsFetchOutcome(result = cachedFallback)
+            }
+            betterIds
+        } else {
+            orderedIds
         }
 
         val cleanedQuery = query.copy(
@@ -121,14 +191,8 @@ class LyricsRepository(
             isrc = query.isrc ?: isrcCache[query.videoId],
         )
 
-        val orderedIds = if (forceSource != null) {
-            listOf(forceSource)
-        } else {
-            LyricsSourceId.mergeOrder(priorityOrder).filter { it in enabledSources }
-        }
-        val nowMs = clockMs()
         var skippedByCircuit = 0
-        val activeProviders = orderedIds.mapNotNull { id ->
+        val activeProviders = candidateOrderIds.mapNotNull { id ->
             val provider = byId[id] ?: return@mapNotNull null
             if (forceSource == null && isCircuitOpen(id, nowMs)) {
                 skippedByCircuit++
@@ -138,19 +202,27 @@ class LyricsRepository(
             provider
         }
         if (activeProviders.isEmpty()) {
+            if (cachedFallback != null) {
+                onProviderStatus?.invoke(cachedFallback.source, LyricsProviderStatus.FOUND, cachedFallback)
+                return LyricsFetchOutcome(result = cachedFallback)
+            }
             return LyricsFetchOutcome(
                 result = null,
                 allFailedDueToTransport = skippedByCircuit > 0,
             )
         }
 
-        val sharedDocs = SharedDocuments(documentFetcher)
-
         // Pre-identify ISRC via BiniLyrics (capped at 2.5s) when enabled & ISRC unknown
         val biniProvider = activeProviders.firstOrNull { it is BiniLyricsProvider } as? BiniLyricsProvider
         val biniHit = if (cleanedQuery.isrc == null && biniProvider != null && forceSource == null) {
             withTimeoutOrNull(IDENTIFY_TIMEOUT_MS) {
-                runCatching { biniProvider.identify(cleanedQuery) }.getOrNull()
+                try {
+                    biniProvider.identify(cleanedQuery)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
             }
         } else {
             null
@@ -165,7 +237,12 @@ class LyricsRepository(
         var transportFailures = 0
         var lastTransportError: Throwable? = null
 
-        val chosen = coroutineScope {
+        val chosen = supervisorScope {
+            val sharedDocs = SharedDocuments(
+                fetcher = documentFetcher,
+                sharedScope = this,
+                ioDispatcher = ioDispatcher,
+            )
             var nonLazyWaveIndex = 0
             val jobs = activeProviders.mapIndexed { priorityIndex, provider ->
                 val isLazy = forceSource == null && provider.sourceId == LyricsSourceId.GENIUS
@@ -316,20 +393,62 @@ class LyricsRepository(
                         }
                     }
                 }
+                sharedDocs.cancelAll()
             }
         }
 
         if (chosen != null) {
-            runCatching { cacheWrite(query.videoId, chosen) }
-            return LyricsFetchOutcome(result = chosen, allFailedDueToTransport = false)
+            if (cachedFallback == null || isUpgradeOverCached(chosen, cachedFallback, registeredOrderedIds, preferWordSynced)) {
+                val effectiveChosen = if (chosen.offsetMs == 0L && preservedOffsetMs != 0L) {
+                    chosen.copy(offsetMs = preservedOffsetMs)
+                } else {
+                    chosen
+                }
+                val persisted = try {
+                    cacheWrite(query.videoId, effectiveChosen)
+                    true
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    false
+                }
+                if (persisted && forceSource == null) {
+                    resolvedPolicyCache[query.videoId] = policy
+                }
+                return LyricsFetchOutcome(result = effectiveChosen, allFailedDueToTransport = false)
+            }
         }
         val allTransportFailed = (attemptedProviders > 0 && transportFailures == attemptedProviders) ||
             (attemptedProviders == 0 && skippedByCircuit > 0)
+        if (cachedFallback != null) {
+            if (!allTransportFailed && forceSource == null) {
+                resolvedPolicyCache[query.videoId] = policy
+            }
+            onProviderStatus?.invoke(cachedFallback.source, LyricsProviderStatus.FOUND, cachedFallback)
+            return LyricsFetchOutcome(result = cachedFallback, allFailedDueToTransport = false)
+        }
         return LyricsFetchOutcome(
             result = null,
             allFailedDueToTransport = allTransportFailed,
             lastError = if (allTransportFailed) lastTransportError else null,
         )
+    }
+
+    private fun isUpgradeOverCached(
+        candidate: LyricsResult,
+        cached: LyricsResult,
+        orderedIds: List<LyricsSourceId>,
+        preferWordSynced: Boolean,
+    ): Boolean {
+        if (preferWordSynced) {
+            if (candidate.isWordSynced && !cached.isWordSynced) return true
+            if (!candidate.isWordSynced && cached.isWordSynced) return false
+        }
+        if (candidate.isSynced && !cached.isSynced) return true
+        if (!candidate.isSynced && cached.isSynced) return false
+        val candIdx = orderedIds.indexOf(candidate.source).let { if (it >= 0) it else Int.MAX_VALUE }
+        val cachedIdx = orderedIds.indexOf(cached.source).let { if (it >= 0) it else Int.MAX_VALUE }
+        return candIdx < cachedIdx
     }
 
     private suspend fun executeProvider(
@@ -395,6 +514,7 @@ class LyricsRepository(
     )
 
     suspend fun persistSelection(videoId: String, result: LyricsResult) {
+        manualSelections[videoId] = result.source
         runCatching { cacheWrite(videoId, result) }
     }
 
@@ -406,6 +526,16 @@ class LyricsRepository(
         private const val PROVIDER_TIMEOUT_MS = 10_000L
         private const val IDENTIFY_TIMEOUT_MS = 2_500L
         private const val ISRC_CACHE_SIZE = 100
+        private const val POLICY_CACHE_SIZE = 200
+        private val WORD_SYNCED_CAPABLE_SOURCES = setOf(
+            LyricsSourceId.LRC_RED,
+            LyricsSourceId.BINI_LYRICS,
+            LyricsSourceId.BETTER_LYRICS,
+            LyricsSourceId.BETTER_LYRICS_PORTATO,
+            LyricsSourceId.LYRICS_PLUS,
+            LyricsSourceId.UNISON,
+            LyricsSourceId.MUSIXMATCH,
+        )
         internal const val DEFAULT_PRIORITY_GRACE_WINDOW_MS = 800L
         internal const val DEFAULT_STAGGER_STEP_MS = 150L
         private const val STAGGER_WAVE_SIZE = 3

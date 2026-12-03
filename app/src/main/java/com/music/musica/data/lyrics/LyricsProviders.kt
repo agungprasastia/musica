@@ -3,11 +3,16 @@ package com.music.musica.data.lyrics
 import com.music.musica.core.model.LyricsSourceId
 import com.music.musica.core.network.HttpClients
 import com.music.musica.data.innertube.MusicaInnertubeClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -26,6 +31,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
+import org.jsoup.nodes.TextNode
 import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -54,8 +60,13 @@ import kotlin.math.abs
 class SharedDocuments(
     private val fetcher: suspend (String) -> String?,
     private val maxCachedDocs: Int = DEFAULT_MAX_CACHED_DOCS,
+    private val sharedScope: CoroutineScope? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private val inFlight = ConcurrentHashMap<String, Deferred<String?>>()
+    private val ownedScope: CoroutineScope? = sharedScope?.let { parent ->
+        CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
+    }
+    private val inFlight = ConcurrentHashMap<String, Deferred<Result<String?>>>()
     private val recentDocs: MutableMap<String, String> = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<String, String>(maxCachedDocs, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
@@ -65,14 +76,23 @@ class SharedDocuments(
 
     suspend fun get(scope: CoroutineScope, url: String): String? {
         recentDocs[url]?.let { return it }
-        // Start LAZY and register completion eviction outside ConcurrentHashMap's bucket lock
-        // so an immediate completion on Dispatchers.IO can never trigger Recursive update.
-        val candidate = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            val body = runCatching { fetcher(url) }.getOrNull()
-            if (body != null && maxCachedDocs > 0) {
-                recentDocs[url] = body
+        // Launch on an owned child SupervisorJob (when sharedScope is provided) so one provider
+        // timing out never cancels an in-flight document fetch awaited by a sibling provider,
+        // non-cancellation errors stay wrapped in Result, AND cancelAll() aborts remaining fetches
+        // immediately when a fast lyrics winner returns.
+        val ownerScope = ownedScope ?: scope
+        val candidate = ownerScope.async(ioDispatcher, start = CoroutineStart.LAZY) {
+            try {
+                val body = fetcher(url)
+                if (body != null && maxCachedDocs > 0) {
+                    recentDocs[url] = body
+                }
+                Result.success(body)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
-            body
         }
         val deferred = inFlight.putIfAbsent(url, candidate) ?: candidate
         if (deferred === candidate) {
@@ -82,12 +102,19 @@ class SharedDocuments(
             candidate.cancel()
         }
         return try {
-            deferred.await()
+            deferred.await().getOrThrow()
         } finally {
             if (deferred.isCompleted) {
                 inFlight.remove(url, deferred)
             }
         }
+    }
+
+    fun cancelAll() {
+        ownedScope?.cancel()
+        val snapshot = inFlight.values.toList()
+        inFlight.clear()
+        snapshot.forEach { it.cancel() }
     }
 
     internal fun inFlightSize(): Int = inFlight.size
@@ -178,9 +205,10 @@ class LrcRedProvider(
         suspend fun loadDoc(url: String): String? =
             if (shared != null) shared.get(this, url) else httpFetch(url)
 
-        val isrc = query.isrc?.uppercase(Locale.ROOT)?.takeIf { ISRC_REGEX.matches(it) }
-        if (isrc != null) {
-            val ttml = loadDoc("https://lrc.red/s/$isrc.ttml")
+        val isrc = query.isrc?.trim()?.uppercase(Locale.ROOT)?.takeIf { ISRC_REGEX.matches(it) }
+        val knownUrl = isrc?.let { "https://lrc.red/s/$it.ttml" }
+        if (knownUrl != null) {
+            val ttml = loadDoc(knownUrl)
             if (!ttml.isNullOrBlank()) {
                 val lines = SyncedLyricsParser.parseTtml(ttml)
                 if (lines.isNotEmpty()) return@coroutineScope buildResult(sourceId, lines)
@@ -191,22 +219,28 @@ class LrcRedProvider(
         if (searchTerm.isEmpty()) return@coroutineScope null
         val json = httpFetch("https://lrc.red/search.json?q=${LyricsHttp.enc(searchTerm)}")
             ?: return@coroutineScope null
-        val rows = runCatching { HttpClients.json.parseToJsonElement(json).jsonArray }.getOrNull()
+        val parsedRoot = runCatching { HttpClients.json.parseToJsonElement(json) }.getOrNull()
             ?: return@coroutineScope null
+        val rows: JsonArray = when (parsedRoot) {
+            is JsonObject -> parsedRoot["hits"] as? JsonArray ?: return@coroutineScope null
+            is JsonArray -> parsedRoot
+            else -> return@coroutineScope null
+        }
 
         val bestUrl = rows.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
             val title = obj.str("title") ?: obj.str("track_name") ?: return@mapNotNull null
             val artist = obj.str("artist") ?: obj.str("artist_name").orEmpty()
             val durMs = (obj.dbl("duration")?.times(1000.0))?.toLong() ?: 0L
-            val url = obj.str("url") ?: obj.str("lyricsUrl") ?: obj.str("isrc")?.let { "https://lrc.red/s/$it.ttml" }
+            val hitIsrc = obj.str("isrc")?.trim()?.uppercase(Locale.ROOT)?.takeIf { ISRC_REGEX.matches(it) }
+            val url = obj.str("url") ?: obj.str("lyricsUrl") ?: hitIsrc?.let { "https://lrc.red/s/$it.ttml" }
                 ?: return@mapNotNull null
             if (!SyncedLyricsParser.matchesCatalogCandidate(query.title, query.artist, query.durationMs, title, artist, durMs)) {
                 return@mapNotNull null
             }
             val delta = if (query.durationMs > 0L && durMs > 0L) abs(query.durationMs - durMs) else 0L
             delta to url
-        }.minByOrNull { it.first }?.second ?: return@coroutineScope null
+        }.minByOrNull { it.first }?.second?.takeIf { it != knownUrl } ?: return@coroutineScope null
 
         val doc = loadDoc(bestUrl) ?: return@coroutineScope null
         val lines = SyncedLyricsParser.parseTtml(doc)
@@ -339,13 +373,21 @@ class LyricsPlusProvider(
 
         val tasks = orderedMirrors.map { host ->
             async(Dispatchers.IO) {
-                val body = httpFetch("https://$host$path") ?: return@async null
-                val parsed = parseLyricsPlusJson(body) ?: return@async null
-                host to parsed
+                try {
+                    val body = httpFetch("https://$host$path") ?: return@async MirrorOutcome(null, null)
+                    val parsed = parseLyricsPlusJson(body) ?: return@async MirrorOutcome(null, null)
+                    MirrorOutcome(host to parsed, null)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    MirrorOutcome(null, err)
+                }
             }
         }
         val remaining = tasks.toMutableList()
         var winner: Pair<String, LyricsResult>? = null
+        var transportFailures = 0
+        var lastError: Throwable? = null
         try {
             while (remaining.isNotEmpty() && winner == null) {
                 val finished = select {
@@ -354,18 +396,30 @@ class LyricsPlusProvider(
                     }
                 }
                 remaining.remove(finished.first)
-                if (finished.second != null) {
-                    winner = finished.second
+                val outcome = finished.second
+                if (outcome.hit != null) {
+                    winner = outcome.hit
+                } else if (outcome.error != null) {
+                    transportFailures++
+                    lastError = outcome.error
                 }
             }
         } finally {
             tasks.forEach { it.cancel() }
+        }
+        if (winner == null && transportFailures == orderedMirrors.size && lastError != null) {
+            throw lastError
         }
         winner?.let { (host, result) ->
             lastGoodMirror.set(host)
             result
         }
     }
+
+    private data class MirrorOutcome(
+        val hit: Pair<String, LyricsResult>?,
+        val error: Throwable?,
+    )
 
     internal fun parseLyricsPlusJson(body: String): LyricsResult? {
         val root = runCatching { HttpClients.json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
@@ -374,8 +428,12 @@ class LyricsPlusProvider(
         val agentTypes = HashMap<String, String>()
         val metaAgents = (root["metadata"] as? JsonObject)?.get("agents") as? JsonObject
         metaAgents?.forEach { (id, elem) ->
-            val type = (elem as? JsonObject)?.str("type")?.lowercase(Locale.ROOT) ?: "person"
+            val agentObj = elem as? JsonObject ?: return@forEach
+            val type = agentObj.str("type")?.lowercase(Locale.ROOT) ?: "person"
             agentTypes[id] = type
+            agentObj.str("alias")?.takeIf { it.isNotBlank() }?.let { alias ->
+                agentTypes[alias] = type
+            }
         }
 
         val rawEntries = mutableListOf<Pair<String?, LyricLine>>()
@@ -472,9 +530,9 @@ class YouTubeCaptionsProvider(
 ) : LyricsProvider {
     override val sourceId: LyricsSourceId = LyricsSourceId.YOUTUBE_CAPTIONS
 
-    override suspend fun fetch(query: LyricsQuery): LyricsResult? = runCatching {
+    override suspend fun fetch(query: LyricsQuery): LyricsResult? {
         val cues = client.fetchYouTubeTranscript(query.videoId)
-        if (cues.isEmpty()) return@runCatching null
+        if (cues.isEmpty()) return null
         val lines = cues.mapIndexed { idx, cue ->
             val end = cue.endMs ?: cues.getOrNull(idx + 1)?.startMs ?: (cue.startMs + 4_000L)
             LyricLine(
@@ -484,8 +542,8 @@ class YouTubeCaptionsProvider(
                 sungUntilMs = cue.endMs?.takeIf { it > cue.startMs },
             )
         }
-        buildResult(sourceId, lines)
-    }.getOrNull()
+        return buildResult(sourceId, lines)
+    }
 }
 
 class YouTubeLyricsProvider(
@@ -493,8 +551,8 @@ class YouTubeLyricsProvider(
 ) : LyricsProvider {
     override val sourceId: LyricsSourceId = LyricsSourceId.YOUTUBE
 
-    override suspend fun fetch(query: LyricsQuery): LyricsResult? = runCatching {
-        val payload = client.fetchYouTubeLyrics(query.videoId) ?: return@runCatching null
+    override suspend fun fetch(query: LyricsQuery): LyricsResult? {
+        val payload = client.fetchYouTubeLyrics(query.videoId) ?: return null
         if (payload.timedLines.isNotEmpty()) {
             val sorted = payload.timedLines.sortedBy { it.startMs }
             val lines = sorted.mapIndexed { idx, cue ->
@@ -506,12 +564,12 @@ class YouTubeLyricsProvider(
                     sungUntilMs = cue.endMs?.takeIf { it > cue.startMs },
                 )
             }
-            return@runCatching buildResult(sourceId, lines)
+            return buildResult(sourceId, lines)
         }
-        val plain = payload.plainText ?: return@runCatching null
+        val plain = payload.plainText ?: return null
         val lines = SyncedLyricsParser.parsePlainText(plain)
-        if (lines.isEmpty()) null else buildResult(sourceId, lines)
-    }.getOrNull()
+        return if (lines.isEmpty()) null else buildResult(sourceId, lines)
+    }
 }
 
 // ---- 9. KuGou (3-Step Keyless Base64 LRC) -----------------------------------
@@ -528,7 +586,7 @@ class KuGouProvider(
         val songSearch = httpFetch(
             "https://mobileservice.kugou.com/api/v3/search/song?version=9108&plat=0&pagesize=8&showtype=0&keyword=${LyricsHttp.enc(keyword)}",
         )
-        val matchedHash = songSearch?.let { body ->
+        val matchedHashes = songSearch?.let { body ->
             val info = runCatching {
                 HttpClients.json.parseToJsonElement(body).jsonObject["data"]?.jsonObject?.get("info")?.jsonArray
             }.getOrNull()
@@ -539,23 +597,30 @@ class KuGouProvider(
                 val delta = if (query.durationMs > 0L && durMs > 0L) abs(query.durationMs - durMs) else 0L
                 if (query.durationMs > 0L && durMs > 0L && delta > 8_000L) return@mapNotNull null
                 delta to hash
-            }?.minByOrNull { it.first }?.second
-        }
+            }?.sortedBy { it.first }?.map { it.second }?.distinct()?.take(MAX_HASH_CANDIDATES)
+        }.orEmpty()
 
-        val lrcSearchUrl = if (matchedHash != null) {
-            "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash=${LyricsHttp.enc(matchedHash)}"
-        } else {
-            buildString {
+        var cand: JsonObject? = null
+        for (hash in matchedHashes) {
+            val lrcSearch = httpFetch(
+                "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash=${LyricsHttp.enc(hash)}",
+            ) ?: continue
+            val hit = firstValidCandidate(lrcSearch)
+            if (hit != null) {
+                cand = hit
+                break
+            }
+        }
+        if (cand == null) {
+            val keywordSearchUrl = buildString {
                 append("https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=").append(LyricsHttp.enc(keyword))
                 if (query.durationMs > 0L) append("&duration=").append(query.durationMs)
             }
+            cand = httpFetch(keywordSearchUrl)?.let(::firstValidCandidate)
         }
-        val lrcSearch = httpFetch(lrcSearchUrl) ?: return null
-        val cand = runCatching {
-            HttpClients.json.parseToJsonElement(lrcSearch).jsonObject["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-        }.getOrNull() ?: return null
-        val id = cand.str("id") ?: return null
-        val accessKey = cand.str("accesskey") ?: return null
+        val selected = cand ?: return null
+        val id = selected.str("id") ?: return null
+        val accessKey = selected.str("accesskey") ?: return null
 
         val dlBody = httpFetch(
             "https://lyrics.kugou.com/download?ver=1&client=pc&id=${LyricsHttp.enc(id)}&accesskey=${LyricsHttp.enc(accessKey)}&fmt=lrc&charset=utf8",
@@ -568,7 +633,19 @@ class KuGouProvider(
         }.getOrNull() ?: return null
 
         val lines = SyncedLyricsParser.stripHeaderCredits(SyncedLyricsParser.parseLrc(decoded))
-        return if (lines.isEmpty()) null else buildResult(sourceId, lines)
+        if (lines.isEmpty() || SyncedLyricsParser.isInstrumentalNotice(lines)) return null
+        return buildResult(sourceId, lines)
+    }
+
+    private fun firstValidCandidate(lrcSearchJson: String): JsonObject? = runCatching {
+        HttpClients.json.parseToJsonElement(lrcSearchJson).jsonObject["candidates"]?.jsonArray
+            ?.asSequence()
+            ?.mapNotNull { it as? JsonObject }
+            ?.firstOrNull { !it.str("id").isNullOrBlank() && !it.str("accesskey").isNullOrBlank() }
+    }.getOrNull()
+
+    companion object {
+        private const val MAX_HASH_CANDIDATES = 5
     }
 }
 
@@ -591,23 +668,70 @@ class LrclibProvider(
             obj?.let(::parseLrclibObject)?.let { return it }
         }
 
-        // Fuzzy search fallback picking closest duration with non-blank synced lyrics
+        // Fuzzy search fallback checking title/version/artist match and picking closest duration
         val searchUrl = "https://lrclib.net/api/search?track_name=${LyricsHttp.enc(query.title)}&artist_name=${LyricsHttp.enc(query.artist)}"
         val searchBody = httpFetch(searchUrl) ?: return null
         val arr = runCatching { HttpClients.json.parseToJsonElement(searchBody).jsonArray }.getOrNull() ?: return null
-        val candidates = arr.mapNotNull { it as? JsonObject }
         val targetSec = query.durationMs / 1000.0
-
-        val bestSynced = candidates
-            .filter { !it.str("syncedLyrics").isNullOrBlank() }
-            .minByOrNull { obj ->
+        val matchingCandidates = arr.mapNotNull { it as? JsonObject }
+            .filter { matchesLrclibCandidate(query, it) }
+            .filter { obj ->
                 val dur = obj.dbl("duration") ?: 0.0
-                if (targetSec > 0.0 && dur > 0.0) abs(targetSec - dur) else 0.0
+                targetSec <= 0.0 || dur <= 0.0 || abs(targetSec - dur) <= 15.0
             }
+
+        fun durationDistance(obj: JsonObject): Double {
+            val dur = obj.dbl("duration") ?: 0.0
+            return when {
+                targetSec <= 0.0 -> 0.0
+                dur > 0.0 -> abs(targetSec - dur)
+                else -> 10_000.0
+            }
+        }
+
+        val bestSynced = matchingCandidates
+            .filter { !it.str("syncedLyrics").isNullOrBlank() }
+            .minByOrNull(::durationDistance)
         bestSynced?.let(::parseLrclibObject)?.let { return it }
 
-        val bestPlain = candidates.firstOrNull { !it.str("plainLyrics").isNullOrBlank() }
+        val bestPlain = matchingCandidates
+            .filter { !it.str("plainLyrics").isNullOrBlank() }
+            .minByOrNull(::durationDistance)
         return bestPlain?.let(::parseLrclibObject)
+    }
+
+    private fun matchesLrclibCandidate(query: LyricsQuery, obj: JsonObject): Boolean {
+        val candTitle = obj.str("trackName") ?: obj.str("track_name")
+        if (!candTitle.isNullOrBlank()) {
+            val qCore = SyncedLyricsParser.normalizeCore(query.title.substringBefore(" - ").ifBlank { query.title })
+            val cCore = SyncedLyricsParser.normalizeCore(candTitle.substringBefore(" - ").ifBlank { candTitle })
+            if (qCore.isNotEmpty()) {
+                val titleOk = cCore == qCore ||
+                    (qCore.length >= 3 && cCore.length >= 3 && (cCore.contains(qCore) || qCore.contains(cCore)))
+                if (!titleOk) return false
+            }
+            if (SyncedLyricsParser.extractVersionWords(query.title) != SyncedLyricsParser.extractVersionWords(candTitle)) {
+                return false
+            }
+        }
+        val candArtist = obj.str("artistName") ?: obj.str("artist_name")
+        val qArtists = SyncedLyricsParser.splitArtistsNormalized(
+            SyncedLyricsParser.cleanArtistForLyrics(query.artist),
+        )
+        if (qArtists.isNotEmpty() && !candArtist.isNullOrBlank()) {
+            val cArtists = SyncedLyricsParser.splitArtistsNormalized(
+                SyncedLyricsParser.cleanArtistForLyrics(candArtist),
+            )
+            if (cArtists.isNotEmpty()) {
+                val shared = qArtists.any { qa ->
+                    cArtists.any { ca ->
+                        qa == ca || (qa.length >= 3 && ca.length >= 3 && (qa.contains(ca) || ca.contains(qa)))
+                    }
+                }
+                if (!shared) return false
+            }
+        }
+        return true
     }
 
     private fun parseLrclibObject(obj: JsonObject): LyricsResult? {
@@ -649,8 +773,19 @@ class MusixmatchProvider(
         if (searchResult.hasRichSync) {
             val rich = fetchRichSync(searchResult.commonTrackId, activeToken)
             if (rich != null) return rich
+            if (cachedToken.get() == null) {
+                val refreshed = ensureToken(forceRefresh = true) ?: return null
+                fetchRichSync(searchResult.commonTrackId, refreshed)?.let { return it }
+            }
         }
-        return fetchSubtitle(searchResult.commonTrackId, activeToken)
+        val subtitleToken = cachedToken.get() ?: ensureToken(forceRefresh = true) ?: return null
+        val sub = fetchSubtitle(searchResult.commonTrackId, subtitleToken)
+        if (sub != null) return sub
+        if (cachedToken.get() == null) {
+            val refreshed = ensureToken(forceRefresh = true) ?: return null
+            return fetchSubtitle(searchResult.commonTrackId, refreshed)
+        }
+        return null
     }
 
     private data class TrackHit(val commonTrackId: Long, val hasRichSync: Boolean)
@@ -699,10 +834,15 @@ class MusixmatchProvider(
             ),
         )
         val body = httpFetch(url, MXM_HEADERS) ?: return null
-        val richBody = runCatching {
-            HttpClients.json.parseToJsonElement(body).jsonObject["message"]?.jsonObject
-                ?.get("body")?.jsonObject?.get("richsync")?.jsonObject?.str("richsync_body")
-        }.getOrNull() ?: return null
+        val root = runCatching { HttpClients.json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
+        val status = statusCode(root)
+        if (status == 401 || status == 402) {
+            cachedToken.set(null)
+            return null
+        }
+        val richBody = root["message"]?.jsonObject
+            ?.get("body")?.jsonObject?.get("richsync")?.jsonObject?.str("richsync_body")
+            ?: return null
         val lines = parseRichSyncBody(richBody)
         return if (lines.isEmpty()) null else buildResult(sourceId, lines)
     }
@@ -717,10 +857,15 @@ class MusixmatchProvider(
             ),
         )
         val body = httpFetch(url, MXM_HEADERS) ?: return null
-        val subBody = runCatching {
-            HttpClients.json.parseToJsonElement(body).jsonObject["message"]?.jsonObject
-                ?.get("body")?.jsonObject?.get("subtitle")?.jsonObject?.str("subtitle_body")
-        }.getOrNull() ?: return null
+        val root = runCatching { HttpClients.json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
+        val status = statusCode(root)
+        if (status == 401 || status == 402) {
+            cachedToken.set(null)
+            return null
+        }
+        val subBody = root["message"]?.jsonObject
+            ?.get("body")?.jsonObject?.get("subtitle")?.jsonObject?.str("subtitle_body")
+            ?: return null
         val lines = SyncedLyricsParser.parseLrc(subBody)
         return if (lines.isEmpty()) null else buildResult(sourceId, lines)
     }
@@ -767,11 +912,25 @@ class MusixmatchProvider(
         }
         ensureSecret()
         val url = signedApiUrl(endpoint = "token.get", params = linkedMapOf("user_language" to "en"))
-        val body = httpFetch(url, MXM_HEADERS) ?: return null
-        val token = runCatching {
-            HttpClients.json.parseToJsonElement(body).jsonObject["message"]?.jsonObject
-                ?.get("body")?.jsonObject?.str("user_token")
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        val body = httpFetch(url, MXM_HEADERS) ?: run {
+            cachedSecret.set(null)
+            return null
+        }
+        val root = runCatching { HttpClients.json.parseToJsonElement(body).jsonObject }.getOrNull() ?: run {
+            cachedSecret.set(null)
+            return null
+        }
+        val status = statusCode(root)
+        if (status == 401 || status == 402) {
+            cachedSecret.set(null)
+            return null
+        }
+        val token = root["message"]?.jsonObject
+            ?.get("body")?.jsonObject?.str("user_token")
+            ?.takeIf { it.isNotBlank() } ?: run {
+            cachedSecret.set(null)
+            return null
+        }
         cachedToken.set(token)
         return token
     }
@@ -984,13 +1143,23 @@ class GeniusProvider(
 
         val rawLines = mutableListOf<String>()
         containers.forEach { container ->
-            container.select("div[data-exclude-from-selection=true], button, script, style").remove()
-            container.select("br").append("\\n")
-            val text = container.text().replace("\\n", "\n")
+            container.select(
+                "[data-exclude-from-selection=true], " +
+                    "[class*=LyricsHeader__Container], " +
+                    "[class*=SongBioPreview__Container], " +
+                    "[class*=InreadAd__Container], " +
+                    "button, script, style",
+            ).remove()
+            container.select("br").forEach { it.replaceWith(TextNode("\n")) }
+            container.select("p").forEach { it.prepend("\n") }
+            val text = container.wholeText()
+                .replace('\u00A0', ' ')
+                .replace('\u200B', ' ')
+                .replace('\uFEFF', ' ')
             text.lineSequence().forEach { raw ->
                 val cleaned = raw
-                    .replace(Regex("""\d*Embed$"""), "")
-                    .replace("You might also like", "")
+                    .replace(Regex("""\d*Embed\s*$""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\d*You might also like""", RegexOption.IGNORE_CASE), "")
                     .trim()
                 if (cleaned.isNotEmpty()) {
                     rawLines += cleaned

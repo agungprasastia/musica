@@ -113,21 +113,25 @@ fun LyricsShareSheet(
     var pendingSaveBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     fun performGallerySave(bmp: Bitmap) {
-        if (busy) return
+        if (busy || bmp.isRecycled) return
         busy = true
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                LyricsShareCardRenderer.saveToGallery(context, bmp, song.title)
+            try {
+                val ok = withContext(Dispatchers.IO) {
+                    LyricsShareCardRenderer.saveToGallery(context, bmp, song.title)
+                }
+                Toast.makeText(context, if (ok) savedMsg else failedMsg, Toast.LENGTH_SHORT).show()
+            } finally {
+                busy = false
             }
-            busy = false
-            Toast.makeText(context, if (ok) savedMsg else failedMsg, Toast.LENGTH_SHORT).show()
         }
     }
 
     val legacyWritePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        val bmp = pendingSaveBitmap ?: previewBitmap
+        val bmp = pendingSaveBitmap?.takeUnless { it.isRecycled }
+            ?: previewBitmap?.takeUnless { it.isRecycled }
         pendingSaveBitmap = null
         when {
             bmp == null -> Unit
@@ -143,8 +147,8 @@ fun LyricsShareSheet(
                 pickedLines = pickedLines,
                 format = format,
                 showLogo = showLogo,
-                backdropBitmap = backdropBitmap,
-                coverBitmap = coverBitmap,
+                backdropBitmap = backdropBitmap?.takeUnless { it.isRecycled },
+                coverBitmap = coverBitmap?.takeUnless { it.isRecycled },
             )
         }
     }
@@ -176,7 +180,7 @@ fun LyricsShareSheet(
                 contentAlignment = Alignment.Center,
             ) {
                 val bmp = previewBitmap
-                if (bmp != null) {
+                if (bmp != null && !bmp.isRecycled) {
                     val ratio = (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.45f, 1.3f)
                     Image(
                         bitmap = bmp.asImageBitmap(),
@@ -285,18 +289,21 @@ fun LyricsShareSheet(
                 Button(
                     onClick = {
                         val bmp = previewBitmap ?: return@Button
-                        if (busy) return@Button
+                        if (busy || bmp.isRecycled) return@Button
                         busy = true
                         scope.launch {
-                            val uri = withContext(Dispatchers.IO) {
-                                LyricsShareCardRenderer.writeSharePng(context, bmp)
-                            }
-                            val ok = uri != null && LyricsShareCardRenderer.launchShareChooser(context, uri, song.title)
-                            busy = false
-                            if (!ok) {
-                                Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
-                            } else {
-                                onDismiss()
+                            try {
+                                val uri = withContext(Dispatchers.IO) {
+                                    LyricsShareCardRenderer.writeSharePng(context, bmp)
+                                }
+                                val ok = uri != null && LyricsShareCardRenderer.launchShareChooser(context, uri, song.title)
+                                if (!ok) {
+                                    Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
+                                } else {
+                                    onDismiss()
+                                }
+                            } finally {
+                                busy = false
                             }
                         }
                     },

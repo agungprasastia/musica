@@ -32,6 +32,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Paint
@@ -56,8 +57,9 @@ import androidx.compose.ui.unit.sp
 import com.music.musica.data.lyrics.CharGrowth
 import com.music.musica.data.lyrics.GrowingWord
 import com.music.musica.data.lyrics.LyricLine
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -78,6 +80,16 @@ private val GAP_ROW_SPACING = 16.dp
 private val GAP_DOT_SIZE = 13.dp
 private val GAP_DOT_GAP = 5.dp
 private const val GAP_REST_SCALE = 0.76f
+private val LTR_FEATHER_BRUSH = Brush.horizontalGradient(
+    colors = listOf(Color.Black, Color.Transparent),
+    startX = 0f,
+    endX = 1f,
+)
+private val RTL_FEATHER_BRUSH = Brush.horizontalGradient(
+    colors = listOf(Color.Transparent, Color.Black),
+    startX = 0f,
+    endX = 1f,
+)
 
 /**
  * 3-layer word-synced lyric line renderer: dim base with lift/wave, API 31+ bloom on held words,
@@ -170,7 +182,10 @@ internal fun SweptLyricLine(
     var layoutResult by remember(line.text, fontSize) { mutableStateOf<TextLayoutResult?>(null) }
     val growthScratch = remember { CharGrowth() }
     val growingByWord = remember(line) { line.growingWords.associateBy { it.wordIndex } }
-    val activeSlicesScratch = remember { ArrayList<Pair<Int, Rect>>(8) }
+    val layoutMetrics = remember(line, layoutResult) {
+        layoutResult?.let { WordLayoutMetrics.build(line, it) }
+    }
+    val sliceBuffer = remember { ActiveSliceBuffer() }
 
     Box(modifier = modifier.padding(horizontal = roomPadding, vertical = verticalRoomPadding)) {
         // 1. Dim base text with word lift / held-word growth
@@ -185,19 +200,22 @@ internal fun SweptLyricLine(
                 .fillMaxWidth()
                 .drawWithContent {
                     val layout = layoutResult
-                    if (phase != PHASE_MOVING || layout == null || (!enableWordLift && !enableGrowingWave)) {
+                    val metrics = layoutMetrics
+                    if (phase != PHASE_MOVING || layout == null || metrics == null || (!enableWordLift && !enableGrowingWave)) {
                         drawContent()
                     } else {
                         val now = clock.longValue
                         drawLiftedAndGrown(
                             line = line,
                             layout = layout,
+                            metrics = metrics,
                             nowMs = now,
                             enableLift = enableWordLift,
                             enableGrow = enableGrowingWave,
                             growingByWord = growingByWord,
-                            activeSlices = activeSlicesScratch,
+                            slices = sliceBuffer,
                             scratch = growthScratch,
+                            maxCharIndex = Int.MAX_VALUE,
                             drawContent = { drawContent() },
                         )
                     }
@@ -217,7 +235,7 @@ internal fun SweptLyricLine(
                     .fillMaxWidth()
                     .blur(GLOW_RADIUS, BlurredEdgeTreatment.Unbounded)
                     .drawWithContent {
-                        val layout = layoutResult ?: return@drawWithContent
+                        val metrics = layoutMetrics ?: return@drawWithContent
                         val now = clock.longValue
                         val pad = GLOW_ROOM.toPx()
                         for (gw in line.growingWords) {
@@ -229,25 +247,15 @@ internal fun SweptLyricLine(
                                 if (growthScratch.bloom > maxBloom) maxBloom = growthScratch.bloom
                             }
                             if (maxBloom <= 0.01f) continue
-                            val firstIdx = gw.textRange.first.coerceIn(0, line.text.lastIndex)
-                            val lastIdx = gw.textRange.last.coerceIn(firstIdx, line.text.lastIndex)
-                            val firstBox = runCatching { layout.getBoundingBox(firstIdx) }.getOrNull() ?: continue
-                            val lastBox = runCatching { layout.getBoundingBox(lastIdx) }.getOrNull() ?: continue
-                            val wordBounds = Rect(
-                                left = minOf(firstBox.left, lastBox.left) - pad,
-                                top = minOf(firstBox.top, lastBox.top) - pad,
-                                right = maxOf(firstBox.right, lastBox.right) + pad,
-                                bottom = maxOf(firstBox.bottom, lastBox.bottom) + pad,
-                            )
+                            val wordBox = metrics.wordBounds.getOrNull(gw.wordIndex) ?: continue
+                            val left = wordBox.left - pad
+                            val top = wordBox.top - pad
+                            val right = wordBox.right + pad
+                            val bottom = wordBox.bottom + pad
                             bloomPaint.alpha = maxBloom.coerceIn(0f, 1f)
                             drawIntoCanvas { canvas ->
-                                canvas.saveLayer(wordBounds, bloomPaint)
-                                clipRect(
-                                    left = wordBounds.left,
-                                    top = wordBounds.top,
-                                    right = wordBounds.right,
-                                    bottom = wordBounds.bottom,
-                                ) {
+                                canvas.saveLayer(Rect(left, top, right, bottom), bloomPaint)
+                                clipRect(left = left, top = top, right = right, bottom = bottom) {
                                     this@drawWithContent.drawContent()
                                 }
                                 canvas.restore()
@@ -275,7 +283,8 @@ internal fun SweptLyricLine(
                     }
                     .drawWithContent {
                         val layout = layoutResult
-                        if (phase == PHASE_AFTER || layout == null) {
+                        val metrics = layoutMetrics
+                        if (phase == PHASE_AFTER || layout == null || metrics == null) {
                             drawContent()
                             return@drawWithContent
                         }
@@ -283,21 +292,32 @@ internal fun SweptLyricLine(
                         val revealed = line.revealedChars(now)
                         if (revealed <= 0f) return@drawWithContent
 
+                        val charLen = line.text.length
+                        val clampedPos = revealed.coerceIn(0f, charLen.toFloat())
+                        val maxLitChar = if (clampedPos >= charLen.toFloat()) {
+                            Int.MAX_VALUE
+                        } else {
+                            ceil(clampedPos).toInt() + 2
+                        }
+
                         drawLiftedAndGrown(
                             line = line,
                             layout = layout,
+                            metrics = metrics,
                             nowMs = now,
                             enableLift = enableWordLift,
                             enableGrow = enableGrowingWave,
                             growingByWord = growingByWord,
-                            activeSlices = activeSlicesScratch,
+                            slices = sliceBuffer,
                             scratch = growthScratch,
+                            maxCharIndex = maxLitChar,
                             drawContent = { drawContent() },
                         )
 
+                        // Fast path: once fully swept, no DstIn feather mask is needed.
+                        if (clampedPos >= charLen.toFloat()) return@drawWithContent
+
                         val featherMaxPx = WIPE_FEATHER.toPx()
-                        val charLen = line.text.length
-                        val clampedPos = revealed.coerceIn(0f, charLen.toFloat())
                         val headRoom = WORD_RISE.toPx() * GrowingWord.GROW_HEADROOM + 4f
 
                         for (visualLine in 0 until layout.lineCount) {
@@ -330,7 +350,7 @@ internal fun SweptLyricLine(
                                     )
                                 }
                                 else -> {
-                                    val sweepX = horizontalAtCharPos(layout, line, visualLine, lineStart, lineEnd, clampedPos, rtlRow)
+                                    val sweepX = horizontalAtCharPos(layout, metrics, line, visualLine, lineStart, lineEnd, clampedPos, rtlRow)
                                     val lineLeft = layout.getLineLeft(visualLine)
                                     val lineRight = layout.getLineRight(visualLine)
                                     if (!rtlRow) {
@@ -338,16 +358,16 @@ internal fun SweptLyricLine(
                                         val feather = progressPx.coerceAtMost(featherMaxPx)
                                         val fadeEnd = (sweepX + feather).coerceAtMost(size.width)
                                         if (fadeEnd > sweepX) {
-                                            drawRect(
-                                                brush = Brush.horizontalGradient(
-                                                    colors = listOf(Color.Black, Color.Transparent),
-                                                    startX = sweepX,
-                                                    endX = fadeEnd,
-                                                ),
-                                                topLeft = Offset(sweepX, top),
-                                                size = Size(fadeEnd - sweepX, rowH),
-                                                blendMode = BlendMode.DstIn,
-                                            )
+                                            withTransform({
+                                                translate(left = sweepX, top = top)
+                                                scale(scaleX = fadeEnd - sweepX, scaleY = 1f, pivot = Offset.Zero)
+                                            }) {
+                                                drawRect(
+                                                    brush = LTR_FEATHER_BRUSH,
+                                                    size = Size(1f, rowH),
+                                                    blendMode = BlendMode.DstIn,
+                                                )
+                                            }
                                         }
                                         if (fadeEnd < size.width) {
                                             drawRect(
@@ -362,16 +382,16 @@ internal fun SweptLyricLine(
                                         val feather = progressPx.coerceAtMost(featherMaxPx)
                                         val fadeStart = (sweepX - feather).coerceAtLeast(0f)
                                         if (sweepX > fadeStart) {
-                                            drawRect(
-                                                brush = Brush.horizontalGradient(
-                                                    colors = listOf(Color.Transparent, Color.Black),
-                                                    startX = fadeStart,
-                                                    endX = sweepX,
-                                                ),
-                                                topLeft = Offset(fadeStart, top),
-                                                size = Size(sweepX - fadeStart, rowH),
-                                                blendMode = BlendMode.DstIn,
-                                            )
+                                            withTransform({
+                                                translate(left = fadeStart, top = top)
+                                                scale(scaleX = sweepX - fadeStart, scaleY = 1f, pivot = Offset.Zero)
+                                            }) {
+                                                drawRect(
+                                                    brush = RTL_FEATHER_BRUSH,
+                                                    size = Size(1f, rowH),
+                                                    blendMode = BlendMode.DstIn,
+                                                )
+                                            }
                                         }
                                         if (fadeStart > 0f) {
                                             drawRect(
@@ -419,15 +439,105 @@ internal fun SweptLyricLine(
     }
 }
 
+/**
+ * Precomputed per-word and per-character layout geometry for a [LyricLine] once [TextLayoutResult]
+ * is measured, avoiding per-frame `getBoundingBox()` lookups and object allocations at 60fps.
+ */
+private class WordLayoutMetrics(
+    val wordBounds: Array<Rect?>,
+    val charBounds: Array<Rect?>,
+    val sweepSpanBounds: Array<Rect?>,
+) {
+    companion object {
+        fun build(line: LyricLine, layout: TextLayoutResult): WordLayoutMetrics {
+            val len = line.text.length
+            val charBoxes = arrayOfNulls<Rect>(len)
+            for (i in 0 until len) {
+                charBoxes[i] = runCatching { layout.getBoundingBox(i) }.getOrNull()
+            }
+            val wordBoxes = Array(line.wordSpans.size) { wIdx ->
+                val span = line.wordSpans[wIdx]
+                val s = span.first.coerceIn(0, (len - 1).coerceAtLeast(0))
+                val e = span.last.coerceIn(s, (len - 1).coerceAtLeast(0))
+                val first = charBoxes.getOrNull(s)
+                val last = charBoxes.getOrNull(e)
+                if (first != null && last != null) {
+                    Rect(
+                        left = minOf(first.left, last.left),
+                        top = minOf(first.top, last.top),
+                        right = maxOf(first.right, last.right),
+                        bottom = maxOf(first.bottom, last.bottom),
+                    )
+                } else null
+            }
+            val sweepBoxes = Array(line.sweepSpans.size) { idx ->
+                val span = line.sweepSpans[idx]
+                val s = span.first.coerceIn(0, (len - 1).coerceAtLeast(0))
+                val e = span.last.coerceIn(s, (len - 1).coerceAtLeast(0))
+                val first = charBoxes.getOrNull(s)
+                val last = charBoxes.getOrNull(e)
+                if (first != null && last != null) {
+                    Rect(
+                        left = minOf(first.left, last.left),
+                        top = minOf(first.top, last.top),
+                        right = maxOf(first.right, last.right),
+                        bottom = maxOf(first.bottom, last.bottom),
+                    )
+                } else null
+            }
+            return WordLayoutMetrics(wordBoxes, charBoxes, sweepBoxes)
+        }
+    }
+}
+
+/** Zero-allocation scratch buffer holding active word slices for the current frame. */
+private class ActiveSliceBuffer(initialCapacity: Int = 16) {
+    var count: Int = 0
+    var wordIndex = IntArray(initialCapacity)
+    var visualLine = IntArray(initialCapacity)
+    var left = FloatArray(initialCapacity)
+    var top = FloatArray(initialCapacity)
+    var right = FloatArray(initialCapacity)
+    var bottom = FloatArray(initialCapacity)
+    var lift = FloatArray(initialCapacity)
+
+    fun clear() {
+        count = 0
+    }
+
+    fun add(wIdx: Int, vLine: Int, l: Float, t: Float, r: Float, b: Float, liftVal: Float) {
+        if (count == wordIndex.size) {
+            val nextCap = wordIndex.size * 2
+            wordIndex = wordIndex.copyOf(nextCap)
+            visualLine = visualLine.copyOf(nextCap)
+            left = left.copyOf(nextCap)
+            top = top.copyOf(nextCap)
+            right = right.copyOf(nextCap)
+            bottom = bottom.copyOf(nextCap)
+            lift = lift.copyOf(nextCap)
+        }
+        val idx = count++
+        wordIndex[idx] = wIdx
+        visualLine[idx] = vLine
+        left[idx] = l
+        top[idx] = t
+        right[idx] = r
+        bottom[idx] = b
+        lift[idx] = liftVal
+    }
+}
+
 private fun DrawScope.drawLiftedAndGrown(
     line: LyricLine,
     layout: TextLayoutResult,
+    metrics: WordLayoutMetrics,
     nowMs: Long,
     enableLift: Boolean,
     enableGrow: Boolean,
     growingByWord: Map<Int, GrowingWord>,
-    activeSlices: ArrayList<Pair<Int, Rect>>,
+    slices: ActiveSliceBuffer,
     scratch: CharGrowth,
+    maxCharIndex: Int,
     drawContent: () -> Unit,
 ) {
     val risePx = WORD_RISE.toPx()
@@ -438,100 +548,120 @@ private fun DrawScope.drawLiftedAndGrown(
         return
     }
 
-    var anyActiveTransform = false
-    for (i in wordSpans.indices) {
-        if (enableLift && line.wordLift(i, nowMs) > 0.005f) {
-            anyActiveTransform = true
-            break
-        }
-        val gw = growingByWord[i]
-        if (enableGrow && gw != null && nowMs in gw.startMs..gw.restsAtMs) {
-            anyActiveTransform = true
-            break
+    slices.clear()
+    val lineCount = layout.lineCount
+    for (visualLine in 0 until lineCount) {
+        val vStart = layout.getLineStart(visualLine)
+        val vEnd = layout.getLineEnd(visualLine, visibleEnd = true)
+        if (vStart > maxCharIndex) break
+        val vTop = layout.getLineTop(visualLine)
+        val vBottom = layout.getLineBottom(visualLine)
+
+        for (wIdx in wordSpans.indices) {
+            val span = wordSpans[wIdx]
+            if (span.first > maxCharIndex) break
+            if (span.last < vStart || span.first >= vEnd) continue
+            val liftVal = if (enableLift) line.wordLift(wIdx, nowMs) else 0f
+            val gw = if (enableGrow) growingByWord[wIdx] else null
+            val growingNow = gw != null && nowMs in gw.startMs..gw.restsAtMs
+            if (liftVal <= 0.005f && !growingNow) continue
+
+            val sChar = span.first.coerceIn(vStart, (vEnd - 1).coerceAtLeast(vStart))
+            val eChar = span.last.coerceIn(sChar, (vEnd - 1).coerceAtLeast(sChar))
+            val bStart = metrics.charBounds.getOrNull(sChar) ?: continue
+            val bEnd = metrics.charBounds.getOrNull(eChar) ?: continue
+            slices.add(
+                wIdx = wIdx,
+                vLine = visualLine,
+                l = minOf(bStart.left, bEnd.left),
+                t = vTop,
+                r = maxOf(bStart.right, bEnd.right),
+                b = vBottom,
+                liftVal = liftVal,
+            )
         }
     }
-    if (!anyActiveTransform) {
+
+    // Fast path: no active lift/grow transforms — single drawContent() pass!
+    if (slices.count == 0) {
         drawContent()
         return
     }
 
+    // Draw all static (non-transforming) text in ONE single drawContent() pass by punching out
+    // the active word regions with ClipOp.Difference.
+    drawIntoCanvas { canvas ->
+        canvas.save()
+        for (i in 0 until slices.count) {
+            canvas.clipRect(
+                left = slices.left[i] - 0.5f,
+                top = slices.top[i],
+                right = slices.right[i] + 0.5f,
+                bottom = slices.bottom[i],
+                clipOp = ClipOp.Difference,
+            )
+        }
+        drawContent()
+        canvas.restore()
+    }
+
     val emPx = layout.layoutInput.style.fontSize.toPx().coerceAtLeast(16f)
 
-    for (visualLine in 0 until layout.lineCount) {
-        val vStart = layout.getLineStart(visualLine)
-        val vEnd = layout.getLineEnd(visualLine, visibleEnd = true)
-        val vTop = layout.getLineTop(visualLine)
-        val vBottom = layout.getLineBottom(visualLine)
-        val vLeft = layout.getLineLeft(visualLine)
-        val vRight = layout.getLineRight(visualLine)
-        val staticTop = if (visualLine == 0) vTop - 2f else vTop
-        val staticBottom = if (visualLine == layout.lineCount - 1) vBottom + 2f else vBottom
-        val activeClipTop = if (visualLine == 0) vTop - headRoom else vTop
-        val activeClipBottom = if (visualLine == layout.lineCount - 1) vBottom + 4f else vBottom
+    for (i in 0 until slices.count) {
+        val wIdx = slices.wordIndex[i]
+        val vLine = slices.visualLine[i]
+        val vStart = layout.getLineStart(vLine)
+        val vEnd = layout.getLineEnd(vLine, visibleEnd = true)
+        val activeClipTop = if (vLine == 0) slices.top[i] - headRoom else slices.top[i]
+        val activeClipBottom = if (vLine == lineCount - 1) slices.bottom[i] + 4f else slices.bottom[i]
+        val liftVal = slices.lift[i]
+        val gw = if (enableGrow) growingByWord[wIdx] else null
 
-        activeSlices.clear()
-        for (wIdx in wordSpans.indices) {
+        if (gw != null && nowMs in gw.startMs..gw.restsAtMs) {
             val span = wordSpans[wIdx]
-            if (span.last < vStart || span.first >= vEnd) continue
-            val lift = if (enableLift) line.wordLift(wIdx, nowMs) else 0f
-            val gw = if (enableGrow) growingByWord[wIdx] else null
-            val growingNow = gw != null && nowMs in gw.startMs..gw.restsAtMs
-            if (lift <= 0.005f && !growingNow) continue
-
-            val sChar = span.first.coerceIn(vStart, (vEnd - 1).coerceAtLeast(vStart))
-            val eChar = span.last.coerceIn(sChar, (vEnd - 1).coerceAtLeast(sChar))
-            val bStart = runCatching { layout.getBoundingBox(sChar) }.getOrNull() ?: continue
-            val bEnd = runCatching { layout.getBoundingBox(eChar) }.getOrNull() ?: continue
-            val left = minOf(bStart.left, bEnd.left)
-            val right = maxOf(bStart.right, bEnd.right)
-            activeSlices.add(wIdx to Rect(left, vTop, right, vBottom))
-        }
-
-        if (activeSlices.isEmpty()) {
-            clipRect(left = vLeft - 2f, top = staticTop, right = vRight + 2f, bottom = staticBottom) {
-                drawContent()
-            }
-            continue
-        }
-
-        if (activeSlices.size > 1) {
-            activeSlices.sortBy { it.second.left }
-        }
-        var cursorX = vLeft - 2f
-        for ((_, rect) in activeSlices) {
-            if (rect.left > cursorX + 0.5f) {
-                clipRect(left = cursorX, top = staticTop, right = rect.left, bottom = staticBottom) {
-                    drawContent()
+            var anyCharScaled = false
+            val spanLen = span.last - span.first
+            for (cIdx in 0..spanLen) {
+                val textIdx = span.first + cIdx
+                if (textIdx < vStart || textIdx >= vEnd) continue
+                if (gw.sampleInto(cIdx, nowMs, scratch) &&
+                    (abs(scratch.scale - 1f) > 0.002f || abs(scratch.shiftEm) > 0.001f)
+                ) {
+                    anyCharScaled = true
+                    break
                 }
             }
-            cursorX = max(cursorX, rect.right)
-        }
-        if (cursorX < vRight + 2f) {
-            clipRect(left = cursorX, top = staticTop, right = vRight + 2f, bottom = staticBottom) {
-                drawContent()
-            }
-        }
-
-        for ((wIdx, rect) in activeSlices) {
-            val gw = if (enableGrow) growingByWord[wIdx] else null
-            val lift = if (enableLift) line.wordLift(wIdx, nowMs) else 0f
-            if (gw != null && nowMs in gw.startMs..gw.restsAtMs) {
-                val span = wordSpans[wIdx]
-                for (cIdx in 0..(span.last - span.first)) {
+            if (!anyCharScaled) {
+                // Fast path: held word is at uniform rise/rest — render in 1 replay instead of per-char
+                val restRise = if (nowMs > gw.endMs) liftVal else maxOf(liftVal, GrowingWord.GROW_REST)
+                withTransform({ translate(top = -risePx * restRise) }) {
+                    clipRect(
+                        left = slices.left[i] - 1f,
+                        top = activeClipTop,
+                        right = slices.right[i] + 1f,
+                        bottom = activeClipBottom,
+                    ) {
+                        drawContent()
+                    }
+                }
+            } else {
+                for (cIdx in 0..spanLen) {
                     val textIdx = span.first + cIdx
                     if (textIdx < vStart || textIdx >= vEnd) continue
                     gw.sampleInto(cIdx, nowMs, scratch)
-                    val cBox = runCatching { layout.getBoundingBox(textIdx) }.getOrNull() ?: continue
-                    val effectiveRise = maxOf(lift, scratch.riseUnits * (if (nowMs > gw.endMs) lift else 1f))
+                    val cBox = metrics.charBounds.getOrNull(textIdx) ?: continue
+                    val effectiveRise = maxOf(liftVal, scratch.riseUnits * (if (nowMs > gw.endMs) liftVal else 1f))
                     val ty = -risePx * effectiveRise
                     val tx = scratch.shiftEm * emPx
                     withTransform({
                         translate(left = tx, top = ty)
-                        scale(
-                            scaleX = scratch.scale,
-                            scaleY = scratch.scale,
-                            pivot = Offset(cBox.center.x, cBox.center.y),
-                        )
+                        if (abs(scratch.scale - 1f) > 0.002f) {
+                            scale(
+                                scaleX = scratch.scale,
+                                scaleY = scratch.scale,
+                                pivot = Offset(cBox.center.x, cBox.center.y),
+                            )
+                        }
                     }) {
                         clipRect(
                             left = cBox.left - 1f,
@@ -543,16 +673,16 @@ private fun DrawScope.drawLiftedAndGrown(
                         }
                     }
                 }
-            } else {
-                withTransform({ translate(top = -risePx * lift) }) {
-                    clipRect(
-                        left = rect.left - 1f,
-                        top = activeClipTop,
-                        right = rect.right + 1f,
-                        bottom = activeClipBottom,
-                    ) {
-                        drawContent()
-                    }
+            }
+        } else {
+            withTransform({ translate(top = -risePx * liftVal) }) {
+                clipRect(
+                    left = slices.left[i] - 1f,
+                    top = activeClipTop,
+                    right = slices.right[i] + 1f,
+                    bottom = activeClipBottom,
+                ) {
+                    drawContent()
                 }
             }
         }
@@ -561,6 +691,7 @@ private fun DrawScope.drawLiftedAndGrown(
 
 private fun horizontalAtCharPos(
     layout: TextLayoutResult,
+    metrics: WordLayoutMetrics,
     line: LyricLine,
     visualLine: Int,
     lineStart: Int,
@@ -570,25 +701,26 @@ private fun horizontalAtCharPos(
 ): Float {
     val maxIdx = (line.text.length - 1).coerceAtLeast(0)
     val intIdx = charPos.toInt().coerceIn(lineStart, (lineEnd - 1).coerceAtLeast(lineStart)).coerceAtMost(maxIdx)
-    val span = line.sweepSpans.firstOrNull { intIdx in it }
-    if (span != null && span.first >= lineStart && span.last < lineEnd) {
-        val spanLen = (span.last - span.first + 1).coerceAtLeast(1)
-        val frac = ((charPos - span.first) / spanLen.toFloat()).coerceIn(0f, 1f)
-        val firstBox = runCatching { layout.getBoundingBox(span.first) }.getOrNull()
-        val lastBox = runCatching { layout.getBoundingBox(span.last) }.getOrNull()
-        if (firstBox != null && lastBox != null) {
-            return if (!rtlRow) {
-                val startX = minOf(firstBox.left, lastBox.left)
-                val endX = maxOf(firstBox.right, lastBox.right)
-                startX + (endX - startX) * frac
-            } else {
-                val startX = maxOf(firstBox.right, lastBox.right)
-                val endX = minOf(firstBox.left, lastBox.left)
-                startX + (endX - startX) * frac
+    val sweepSpans = line.sweepSpans
+    for (sIdx in sweepSpans.indices) {
+        val span = sweepSpans[sIdx]
+        if (intIdx in span) {
+            if (span.first >= lineStart && span.last < lineEnd) {
+                val box = metrics.sweepSpanBounds.getOrNull(sIdx)
+                if (box != null) {
+                    val spanLen = (span.last - span.first + 1).coerceAtLeast(1)
+                    val frac = ((charPos - span.first) / spanLen.toFloat()).coerceIn(0f, 1f)
+                    return if (!rtlRow) {
+                        box.left + (box.right - box.left) * frac
+                    } else {
+                        box.right - (box.right - box.left) * frac
+                    }
+                }
             }
+            break
         }
     }
-    val box = runCatching { layout.getBoundingBox(intIdx) }.getOrNull() ?: return layout.getLineLeft(visualLine)
+    val box = metrics.charBounds.getOrNull(intIdx) ?: return layout.getLineLeft(visualLine)
     val charFrac = (charPos - intIdx).coerceIn(0f, 1f)
     return if (!rtlRow) {
         box.left + (box.right - box.left) * charFrac

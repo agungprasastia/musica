@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -148,15 +149,21 @@ fun DetailScreen(
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     onRequestOpenSortMenu: ((TrackSortOrder, (TrackSortOrder) -> Unit) -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val page = (state as? UiState.Success)?.data
     val palette = rememberArtworkPalette(
         imageUrl = page?.thumbnailUrl,
         reduceAnimation = reduceAnimation,
     )
-    val listState = rememberLazyListState()
+    var lastLoadedBrowseId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(page?.browseId) {
-        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+        val id = page?.browseId ?: return@LaunchedEffect
+        val prev = lastLoadedBrowseId
+        lastLoadedBrowseId = id
+        if (prev != null && prev != id &&
+            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
+        ) {
             listState.scrollToItem(0)
         }
     }
@@ -170,7 +177,6 @@ fun DetailScreen(
     val filterQuery = filterState.text.toString()
     var sortOrder by remember(page?.browseId) { mutableStateOf(TrackSortOrder.DEFAULT) }
     var aboutExpanded by remember(page?.browseId) { mutableStateOf(false) }
-    val detailHazeState = rememberHazeState()
 
     LaunchedEffect(searchOpen) {
         if (searchOpen && listState.firstVisibleItemIndex > 1) {
@@ -179,10 +185,12 @@ fun DetailScreen(
     }
 
     val hasContinuation = !page?.continuation.isNullOrBlank()
+    val isFiltering = filterQuery.isNotBlank()
     val currentLoadingMore by rememberUpdatedState(isLoadingMore)
+    val currentIsFiltering by rememberUpdatedState(isFiltering)
     val currentOnLoadMore by rememberUpdatedState(onLoadMoreTracks)
-    LaunchedEffect(listState, page?.browseId, hasContinuation, isLoadingMore, loadMoreError) {
-        if (!hasContinuation || isLoadingMore || loadMoreError != null) return@LaunchedEffect
+    LaunchedEffect(listState, page?.browseId, hasContinuation, isLoadingMore, loadMoreError, isFiltering) {
+        if (!hasContinuation || isLoadingMore || loadMoreError != null || isFiltering) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
             val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -191,7 +199,7 @@ fun DetailScreen(
         }
             .distinctUntilChanged()
             .collect { (nearEnd, _) ->
-                if (nearEnd && !currentLoadingMore) currentOnLoadMore()
+                if (nearEnd && !currentLoadingMore && !currentIsFiltering) currentOnLoadMore()
             }
     }
 
@@ -199,7 +207,6 @@ fun DetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(if (frostedGlassEnabled) Modifier.hazeSource(detailHazeState) else Modifier)
             .background(
                 Brush.verticalGradient(
                     colors = listOf(palette.wash, palette.background, palette.background),
@@ -459,7 +466,7 @@ fun DetailScreen(
                     } else if (!isArtist && indexedTracks.isNotEmpty()) {
                         itemsIndexed(
                             items = indexedTracks,
-                            key = { idx, pair -> "trk_${idx}_${pair.second.videoId}" },
+                            key = { _, pair -> "trk_${pair.first}_${pair.second.videoId}" },
                         ) { listIdx, (originalNumber, song) ->
                             val playIdx = (originalNumber - 1).coerceIn(0, detail.tracks.lastIndex)
                             SongRow(
@@ -515,7 +522,7 @@ fun DetailScreen(
                         }
                         itemsIndexed(
                             items = filteredSections,
-                            key = { idx, sec -> "sec_${idx}_${sec.title}" },
+                            key = { idx, sec -> "sec_${idx}_${sec.browseId ?: sec.title}" },
                         ) { _, section ->
                             ShelfSection(
                                 shelf = section,
@@ -535,7 +542,7 @@ fun DetailScreen(
                     }
 
                     // Bottom pagination spinner / retry banner for playlists with >100 tracks
-                    if (isLoadingMore || loadMoreError != null || !detail.continuation.isNullOrBlank()) {
+                    if (!isFiltering && (isLoadingMore || loadMoreError != null || !detail.continuation.isNullOrBlank())) {
                         item(key = "detail_load_more") {
                             Box(
                                 modifier = Modifier
@@ -639,7 +646,7 @@ fun DetailScreen(
         }
     }
 
-        // ---- Floating Circular Liquid Glass Top Bar (sibling outside hazeSource so Haze samples cleanly) ----
+        // ---- Floating Circular Liquid Glass Top Bar (uses lightweight glass to avoid double full-screen Haze capture) ----
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -652,9 +659,7 @@ fun DetailScreen(
             FrostedCircleButton(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = stringResource(R.string.action_back),
-                hazeState = detailHazeState,
                 frostedGlassEnabled = frostedGlassEnabled,
-                liveBlur = true,
                 onClick = onBack,
             )
 
@@ -667,9 +672,7 @@ fun DetailScreen(
                 val pillShape = RoundedCornerShape(percent = 50)
                 Box(
                     modifier = Modifier
-                        .clip(pillShape)
-                        .frostedGlass(
-                            hazeState = detailHazeState,
+                        .lightweightGlass(
                             shape = pillShape,
                             enabled = frostedGlassEnabled,
                         )
@@ -691,9 +694,7 @@ fun DetailScreen(
                     FrostedCircleButton(
                         icon = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
                         contentDescription = stringResource(R.string.tab_search),
-                        hazeState = detailHazeState,
                         frostedGlassEnabled = frostedGlassEnabled,
-                        liveBlur = true,
                         onClick = {
                             searchOpen = !searchOpen
                             if (!searchOpen) filterState.clearText()
@@ -702,9 +703,7 @@ fun DetailScreen(
                     FrostedCircleButton(
                         icon = Icons.AutoMirrored.Rounded.Sort,
                         contentDescription = stringResource(R.string.detail_sort),
-                        hazeState = detailHazeState,
                         frostedGlassEnabled = frostedGlassEnabled,
-                        liveBlur = true,
                         onClick = {
                             onRequestOpenSortMenu?.invoke(sortOrder) { chosen -> sortOrder = chosen }
                         },

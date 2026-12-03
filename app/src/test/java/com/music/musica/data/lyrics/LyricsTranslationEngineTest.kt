@@ -187,4 +187,44 @@ class LyricsTranslationEngineTest {
         assertEquals("Healthy first batch must not be re-requested", 1, attemptsByBatch[0]?.get())
         assertEquals("Failed second batch must retry once and succeed", 2, attemptsByBatch[1]?.get())
     }
+
+    @Test
+    fun buildGoogleInputToolsRequest_sendsPayloadInPostFormBodyNotUrlQuery() {
+        val engine = LyricsTranslationEngine()
+        val largePayload = (0 until 120).joinToString("\n") { "tera hone laga hoon line $it" }
+        val req = engine.buildGoogleInputToolsRequest(largePayload, "hi")
+
+        assertEquals("POST", req.method)
+        assertEquals("https://inputtools.google.com/request", req.url.toString())
+        assertNull("Input Tools URL must not carry text in query string (avoids HTTP 414)", req.url.query)
+        val body = req.body as okhttp3.FormBody
+        val fields = (0 until body.size).associate { i -> body.name(i) to body.value(i) }
+        assertEquals(largePayload, fields["text"])
+        assertEquals("hi-t-i0-und", fields["itc"])
+        assertEquals("utf-8", fields["ie"])
+    }
+
+    @Test
+    fun splitDelimitedSlots_handlesDevanagariArabicDigitsAndChineseDoubleMarker() {
+        val engine = LyricsTranslationEngine()
+        val fallback = listOf("line 1", "line 2", "line 3")
+
+        val devanagari = "\uE000००००\uE001तेरा होने लगा हूँ\n\uE000०००१\uE001खोने लगा हूँ\n\uE000०००२\uE001जब से मिला हूँ"
+        assertEquals(
+            listOf("तेरा होने लगा हूँ", "खोने लगा हूँ", "जब से मिला हूँ"),
+            engine.splitDelimitedSlots(devanagari, fallback),
+        )
+
+        val arabicIndic = "\uE000٠٠٠٠\uE001السطر الأول\n٠٠٠١\uE001السطر الثاني\n\uE000٠٠٠٢ السطر الثالث"
+        assertEquals(
+            listOf("السطر الأول", "السطر الثاني", "السطر الثالث"),
+            engine.splitDelimitedSlots(arabicIndic, fallback),
+        )
+
+        val chineseDoubleOpen = "\uE0000000\uE000第一行\n\uE0000001\uE000第二行\n\uE0000002\uE000第三行"
+        assertEquals(
+            listOf("第一行", "第二行", "第三行"),
+            engine.splitDelimitedSlots(chineseDoubleOpen, fallback),
+        )
+    }
 }
