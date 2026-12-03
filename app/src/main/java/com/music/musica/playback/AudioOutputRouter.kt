@@ -70,6 +70,7 @@ object AudioOutputRouter {
     internal const val TYPE_BUILTIN_SPEAKER = 2
     internal const val TYPE_WIRED_HEADSET = 3
     internal const val TYPE_WIRED_HEADPHONES = 4
+    internal const val TYPE_LINE_ANALOG = 5
     internal const val TYPE_BLUETOOTH_SCO = 7
     internal const val TYPE_BLUETOOTH_A2DP = 8
     internal const val TYPE_HDMI = 9
@@ -77,6 +78,7 @@ object AudioOutputRouter {
     internal const val TYPE_USB_DEVICE = 11
     internal const val TYPE_USB_ACCESSORY = 12
     internal const val TYPE_DOCK = 13
+    internal const val TYPE_AUX_LINE = 19
     internal const val TYPE_USB_HEADSET = 22
     internal const val TYPE_HEARING_AID = 23
     internal const val TYPE_BUILTIN_SPEAKER_SAFE = 24
@@ -85,6 +87,12 @@ object AudioOutputRouter {
     internal const val TYPE_HDMI_EARC = 29
     internal const val TYPE_BLE_BROADCAST = 30
 
+    // Over-ear / on-ear headphone names checked BEFORE BUDS_TOKENS so "AirPods Max" maps to HEADPHONES.
+    private val HEADPHONES_TOKENS = listOf(
+        "airpods max", "headphone", "wh-", "qc35", "qc45",
+        "quietcomfort ultra headphones", "momentum 4", "studio pro", "solo", "major iv",
+        "major v", "monitor ii",
+    )
     private val BUDS_TOKENS = listOf(
         "buds", "airpods", "pods", "freebuds", "earbuds", "wf-", "tws", "ear (", "ear ",
         "pixel buds", "galaxy buds", "linkbuds", "soundcore liberty", "nothing ear",
@@ -105,14 +113,12 @@ object AudioOutputRouter {
         sdkInt >= Build.VERSION_CODES.S
 
     fun isBluetoothConnectGranted(context: Context): Boolean {
-        if (!requiresBluetoothConnectPermission()) return true
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
         return ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.BLUETOOTH_CONNECT,
         ) == PackageManager.PERMISSION_GRANTED
     }
-
-    fun needsBluetoothConnectPermission(context: Context): Boolean = !isBluetoothConnectGranted(context)
 
     fun queryOutputs(context: Context, phoneLabel: String): List<AudioOutputDevice> {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return emptyList()
@@ -198,6 +204,8 @@ object AudioOutputRouter {
 
             TYPE_WIRED_HEADSET,
             TYPE_WIRED_HEADPHONES,
+            TYPE_LINE_ANALOG,
+            TYPE_AUX_LINE,
             -> AudioOutputDevice(
                 id = entry.id,
                 name = cleanName.takeIf { it.isNotBlank() && !isGenericModelName(it) } ?: "Wired Headphones",
@@ -270,6 +278,7 @@ object AudioOutputRouter {
     private fun inferBluetoothKindFromName(name: String): AudioOutputKind? {
         val lower = name.lowercase()
         if (lower.isBlank()) return null
+        if (HEADPHONES_TOKENS.any { lower.contains(it) }) return AudioOutputKind.HEADPHONES
         if (BUDS_TOKENS.any { lower.contains(it) }) return AudioOutputKind.BUDS
         val words = lower.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
         if (CAR_SUBSTRING_TOKENS.any { lower.contains(it) } || words.any { it in CAR_WORD_TOKENS }) {
@@ -312,7 +321,7 @@ object AudioOutputRouter {
     private fun transportPriority(deviceType: Int): Int = when (deviceType) {
         TYPE_BLUETOOTH_A2DP -> 100
         TYPE_USB_HEADSET, TYPE_USB_DEVICE, TYPE_USB_ACCESSORY -> 90
-        TYPE_WIRED_HEADSET, TYPE_WIRED_HEADPHONES -> 85
+        TYPE_WIRED_HEADSET, TYPE_WIRED_HEADPHONES, TYPE_LINE_ANALOG, TYPE_AUX_LINE -> 85
         TYPE_BLE_HEADSET, TYPE_BLE_SPEAKER -> 75
         TYPE_HDMI_EARC, TYPE_HDMI_ARC, TYPE_HDMI -> 70
         TYPE_HEARING_AID -> 65

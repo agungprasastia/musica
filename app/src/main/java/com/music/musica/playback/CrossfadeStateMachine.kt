@@ -13,6 +13,7 @@ enum class CrossfadePhase {
 data class CrossfadeStatus(
     val phase: CrossfadePhase = CrossfadePhase.IDLE,
     val targetIndex: Int? = null,
+    val targetEntryId: String? = null,
     val progress: Float = 0f,
     val outgoingGain: Float = 1f,
     val incomingGain: Float = 0f,
@@ -50,26 +51,31 @@ class CrossfadeStateMachine {
         positionMs: Long,
         nextIndex: Int?,
         playbackSpeed: Float = 1f,
+        currentIndex: Int = -1,
+        leadTimeMs: Long = 0L,
     ): Boolean {
         if (status.phase != CrossfadePhase.IDLE) return false
         if (crossfadeSeconds <= 0 || !isPlaying || repeatOne || sleepAfterTrack || nextIndex == null) {
             return false
         }
+        if (currentIndex >= 0 && nextIndex == currentIndex) return false
         val speed = playbackSpeed.coerceIn(0.25f, 4f)
         val fadeWallMs = crossfadeSeconds * 1000L
+        val safeLeadMs = leadTimeMs.coerceIn(0L, 3_000L)
         val fadeMediaMs = (fadeWallMs * speed).toLong().coerceAtLeast(500L)
         if (durationMs <= fadeMediaMs + 3_000L) return false
         val remainingMediaMs = durationMs - positionMs
         val remainingWallMs = (remainingMediaMs / speed).toLong()
-        return remainingWallMs in 500L..fadeWallMs
+        return remainingWallMs in 500L..(fadeWallMs + safeLeadMs)
     }
 
     @Synchronized
-    fun beginArming(targetIndex: Int) {
+    fun beginArming(targetIndex: Int, targetEntryId: String? = null) {
         swapClaimed.set(false)
         status = CrossfadeStatus(
             phase = CrossfadePhase.ARMING,
             targetIndex = targetIndex,
+            targetEntryId = targetEntryId,
             progress = 0f,
             outgoingGain = 1f,
             incomingGain = 0f,
@@ -78,9 +84,13 @@ class CrossfadeStateMachine {
     }
 
     @Synchronized
-    fun markReadyAndBeginFade(expectedTargetIndex: Int): Boolean {
+    fun markReadyAndBeginFade(
+        expectedTargetIndex: Int,
+        expectedEntryId: String? = null,
+    ): Boolean {
         val current = status
-        if (current.phase != CrossfadePhase.ARMING || current.targetIndex != expectedTargetIndex) {
+        val entryMatches = expectedEntryId == null || current.targetEntryId == expectedEntryId
+        if (current.phase != CrossfadePhase.ARMING || current.targetIndex != expectedTargetIndex || !entryMatches) {
             return false
         }
         status = current.copy(
@@ -91,19 +101,6 @@ class CrossfadeStateMachine {
             headroomTrim = 1f,
         )
         return true
-    }
-
-    @Synchronized
-    fun begin(targetIndex: Int) {
-        swapClaimed.set(false)
-        status = CrossfadeStatus(
-            phase = CrossfadePhase.FADING,
-            targetIndex = targetIndex,
-            progress = 0f,
-            outgoingGain = 1f,
-            incomingGain = 0f,
-            headroomTrim = 1f,
-        )
     }
 
     @Synchronized
@@ -136,10 +133,18 @@ class CrossfadeStateMachine {
      * strictly one caller can acquire ownership for a given fade cycle.
      */
     @Synchronized
-    fun tryClaimSwap(expectedTargetIndex: Int): Boolean {
+    fun tryClaimSwap(
+        expectedTargetIndex: Int,
+        expectedEntryId: String? = null,
+    ): Boolean {
         val current = status
         val eligiblePhase = current.phase == CrossfadePhase.FADING || current.phase == CrossfadePhase.SWAPPED
-        if (!eligiblePhase || current.targetIndex != expectedTargetIndex) return false
+        val targetMatches = if (expectedEntryId != null && current.targetEntryId != null) {
+            current.targetEntryId == expectedEntryId
+        } else {
+            current.targetIndex == expectedTargetIndex
+        }
+        if (!eligiblePhase || !targetMatches) return false
         if (!swapClaimed.compareAndSet(false, true)) return false
         status = current.copy(phase = CrossfadePhase.SWAPPING)
         return true

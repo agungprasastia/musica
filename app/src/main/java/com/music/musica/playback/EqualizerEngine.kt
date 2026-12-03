@@ -191,6 +191,9 @@ class PeakLimiter {
     private var releaseCoef = 1f
     private var reduction = 1f
 
+    val isSettled: Boolean
+        get() = reduction >= PARK_REDUCTION
+
     fun configure(sampleRate: Int) {
         releaseCoef = if (sampleRate <= 0) {
             1f
@@ -212,6 +215,13 @@ class PeakLimiter {
 
     companion object {
         const val CEILING = 0.985f
+
+        /**
+         * Reduction level (~0.25 dB) below which the limiter is still actively releasing.
+         * Kept safely below [CEILING] so modern 0 dBFS masters do not pin [isSettled] false
+         * and trap [EqualizerProcessor] out of bit-exact bypass when EQ/normalization is off.
+         */
+        const val PARK_REDUCTION = 0.97f
         private const val RELEASE_SECONDS = 0.1
     }
 }

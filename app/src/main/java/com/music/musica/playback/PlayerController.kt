@@ -33,14 +33,20 @@ class PlayerController(
     val progress: StateFlow<PlaybackProgress> = MusicaPlaybackService.progressFlow
 
     fun connect() {
-        ensureControllerFuture()
+        scope.launch {
+            ensureControllerFuture()
+        }
     }
 
     @Synchronized
     private fun ensureControllerFuture(): ListenableFuture<MediaController> {
         val existing = controllerFuture
         if (existing != null && !existing.isCancelled) {
-            return existing
+            if (!existing.isDone) return existing
+            val healthy = runCatching { existing.get() }.getOrNull()?.isConnected == true
+            if (healthy) return existing
+            controllerFuture = null
+            runCatching { MediaController.releaseFuture(existing) }
         }
         val token = SessionToken(appContext, ComponentName(appContext, MusicaPlaybackService::class.java))
         val future = MediaController.Builder(appContext, token).buildAsync()
@@ -48,43 +54,66 @@ class PlayerController(
         return future
     }
 
+    private fun evictControllerFutureIfSame(future: ListenableFuture<MediaController>) {
+        val removed = synchronized(this) {
+            if (controllerFuture === future) {
+                controllerFuture = null
+                true
+            } else {
+                false
+            }
+        }
+        if (removed) {
+            runCatching { MediaController.releaseFuture(future) }
+        }
+    }
+
     private fun dispatchCommand(
         action: String,
         args: Bundle = Bundle.EMPTY,
         connectIfNeeded: Boolean = false,
+        onAbandoned: (() -> Unit)? = null,
     ) {
-        val future = if (connectIfNeeded) ensureControllerFuture() else controllerFuture
-        if (future == null) return
-
-        val command = SessionCommand(action, Bundle.EMPTY)
-        if (future.isDone && !future.isCancelled) {
-            val controller = runCatching { future.get() }.getOrNull()
-            if (controller != null && controller.isConnected) {
-                controller.sendCustomCommand(command, args)
-                return
-            }
-            if (!connectIfNeeded) return
-            synchronized(this) {
-                if (controllerFuture === future) {
-                    controllerFuture = null
-                }
-            }
-            runCatching { MediaController.releaseFuture(future) }
-            val freshFuture = ensureControllerFuture()
-            scope.launch {
-                runCatching { freshFuture.await() }
-                    .getOrNull()
-                    ?.takeIf { it.isConnected }
-                    ?.sendCustomCommand(command, args)
-            }
-            return
-        }
-
         scope.launch {
-            runCatching { future.await() }
-                .getOrNull()
-                ?.takeIf { it.isConnected }
-                ?.sendCustomCommand(command, args)
+            val future = if (connectIfNeeded) ensureControllerFuture() else synchronized(this@PlayerController) { controllerFuture }
+            if (future == null) {
+                onAbandoned?.invoke()
+                return@launch
+            }
+
+            val command = SessionCommand(action, Bundle.EMPTY)
+            if (future.isDone && !future.isCancelled) {
+                val controller = runCatching { future.get() }.getOrNull()
+                if (controller != null && controller.isConnected) {
+                    val sent = runCatching { controller.sendCustomCommand(command, args) }.isSuccess
+                    if (!sent) onAbandoned?.invoke()
+                    return@launch
+                }
+                evictControllerFutureIfSame(future)
+                if (!connectIfNeeded) {
+                    onAbandoned?.invoke()
+                    return@launch
+                }
+                val freshFuture = ensureControllerFuture()
+                val fresh = runCatching { freshFuture.await() }.getOrNull()
+                if (fresh != null && fresh.isConnected) {
+                    val sent = runCatching { fresh.sendCustomCommand(command, args) }.isSuccess
+                    if (!sent) onAbandoned?.invoke()
+                } else {
+                    evictControllerFutureIfSame(freshFuture)
+                    onAbandoned?.invoke()
+                }
+                return@launch
+            }
+
+            val controller = runCatching { future.await() }.getOrNull()
+            if (controller != null && controller.isConnected) {
+                val sent = runCatching { controller.sendCustomCommand(command, args) }.isSuccess
+                if (!sent) onAbandoned?.invoke()
+            } else {
+                evictControllerFutureIfSame(future)
+                onAbandoned?.invoke()
+            }
         }
     }
 
@@ -109,6 +138,7 @@ class PlayerController(
             action = MusicaSessionCommands.CMD_PLAY_QUEUE,
             args = Bundle().apply { putString(MusicaSessionCommands.ARG_HANDOFF_ID, handoffId) },
             connectIfNeeded = true,
+            onAbandoned = { MusicaSessionCommands.discardQueuePayload(handoffId) },
         )
     }
 
@@ -142,6 +172,7 @@ class PlayerController(
             action = MusicaSessionCommands.CMD_PLAY_NEXT,
             args = Bundle().apply { putString(MusicaSessionCommands.ARG_HANDOFF_ID, handoffId) },
             connectIfNeeded = true,
+            onAbandoned = { MusicaSessionCommands.discardSongPayload(handoffId) },
         )
     }
 
@@ -152,6 +183,7 @@ class PlayerController(
             action = MusicaSessionCommands.CMD_PLAY_NEXT_LIST,
             args = Bundle().apply { putString(MusicaSessionCommands.ARG_HANDOFF_ID, handoffId) },
             connectIfNeeded = true,
+            onAbandoned = { MusicaSessionCommands.discardQueuePayload(handoffId) },
         )
     }
 
@@ -161,6 +193,7 @@ class PlayerController(
             action = MusicaSessionCommands.CMD_ADD_TO_QUEUE,
             args = Bundle().apply { putString(MusicaSessionCommands.ARG_HANDOFF_ID, handoffId) },
             connectIfNeeded = true,
+            onAbandoned = { MusicaSessionCommands.discardSongPayload(handoffId) },
         )
     }
 
@@ -171,6 +204,7 @@ class PlayerController(
             action = MusicaSessionCommands.CMD_ADD_TO_QUEUE_LIST,
             args = Bundle().apply { putString(MusicaSessionCommands.ARG_HANDOFF_ID, handoffId) },
             connectIfNeeded = true,
+            onAbandoned = { MusicaSessionCommands.discardQueuePayload(handoffId) },
         )
     }
 
@@ -198,6 +232,15 @@ class PlayerController(
         action = MusicaSessionCommands.CMD_CLEAR_USER_QUEUE,
         connectIfNeeded = hasLoadedQueue(),
     )
+
+    fun clearPlaybackQueue() {
+        MusicaPlaybackService.clearStaticQueueState()
+        if (MusicaPlaybackService.instance == null) return
+        dispatchCommand(
+            action = MusicaSessionCommands.CMD_CLEAR_PLAYBACK_QUEUE,
+            connectIfNeeded = true,
+        )
+    }
 
     fun togglePlayPause() = dispatchCommand(
         action = MusicaSessionCommands.CMD_TOGGLE_PLAY_PAUSE,
@@ -247,29 +290,11 @@ class PlayerController(
         connectIfNeeded = hasLoadedQueue(),
     )
 
-    fun pauseForSleepTimer() = dispatchCommand(
-        action = MusicaSessionCommands.CMD_PAUSE_SLEEP_TIMER,
-        connectIfNeeded = hasLoadedQueue(),
-    )
-
     fun clearError() {
         MusicaPlaybackService.clearErrorState()
         dispatchCommand(
             action = MusicaSessionCommands.CMD_CLEAR_ERROR,
             connectIfNeeded = false,
-        )
-    }
-
-    fun updateSleepTimerUi(remainingMs: Long?, afterTrack: Boolean) {
-        MusicaPlaybackService.updateSleepTimerState(remainingMs, afterTrack)
-        dispatchCommand(
-            action = MusicaSessionCommands.CMD_UPDATE_SLEEP_UI,
-            args = Bundle().apply {
-                putBoolean(MusicaSessionCommands.ARG_HAS_REMAINING, remainingMs != null)
-                putLong(MusicaSessionCommands.ARG_REMAINING_MS, remainingMs ?: 0L)
-                putBoolean(MusicaSessionCommands.ARG_AFTER_TRACK, afterTrack)
-            },
-            connectIfNeeded = hasLoadedQueue(),
         )
     }
 }

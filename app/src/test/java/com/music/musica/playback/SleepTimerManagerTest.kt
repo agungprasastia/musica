@@ -1,6 +1,7 @@
 package com.music.musica.playback
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -142,6 +143,28 @@ class SleepTimerManagerTest {
         val restored = SleepTimerManager(scope = this, clockMs = { 5_000L }, store = store)
         assertTrue(restored.state.value.stopAfterCurrentTrack)
         assertTrue(restored.state.value.isActive)
+    }
+
+    @Test
+    fun finishedEvents_emitsWhenTimerCompletesSoServiceCanObserveDirectly() = runTest {
+        val timer = SleepTimerManager(
+            scope = this,
+            clockMs = { testScheduler.currentTime },
+            wallClockMs = { 1_000_000L + testScheduler.currentTime },
+        )
+        var eventCount = 0
+        val collectJob = launch {
+            timer.finishedEvents.collect { eventCount++ }
+        }
+        runCurrent()
+
+        timer.startDurationMs(2_000L)
+        advanceTimeBy(2_500L)
+        runCurrent()
+
+        assertEquals(1, eventCount)
+        assertFalse(timer.state.value.isActive)
+        collectJob.cancel()
     }
 
     private fun SleepTimerManager.cancelJobOnlyForTest(store: InMemorySleepTimerStore) {

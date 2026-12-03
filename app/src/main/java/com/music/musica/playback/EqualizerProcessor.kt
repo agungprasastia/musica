@@ -6,6 +6,7 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -32,17 +33,23 @@ class EqualizerProcessor : BaseAudioProcessor() {
         }
     }
 
+    private class LoudnessTarget(val gain: Float, val snapSeq: Long)
+
     @Volatile
     private var target: Tuning = Tuning.OFF
 
+    private val snapSeqGen = AtomicLong(0L)
+
     @Volatile
-    private var targetLoudnessGain: Float = 1f
+    private var loudnessTarget: LoudnessTarget = LoudnessTarget(1f, 0L)
+
+    private var appliedSnapSeq: Long = 0L
 
     @Volatile
     private var targetBlendTrim: Float = 1f
 
-    @Volatile
-    private var pendingGainSnap: Boolean = false
+    private var inBypass: Boolean = false
+    private var currentMasterGain: Float = 1f
 
     internal class GlideSnapshot(
         val gainsDb: FloatArray,
@@ -53,6 +60,12 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     @Volatile
     private var pendingSeed: GlideSnapshot? = null
+
+    private val snapshotLock = Any()
+    private val publishedGainDb = FloatArray(EqLayout.SLOTS)
+    private val publishedQ = FloatArray(EqLayout.SLOTS) { 0.707f }
+    private var publishedPreampDb = 0f
+    private var publishedBalance = 0f
 
     private var encoding: Int = C.ENCODING_INVALID
     private var channelCount: Int = 0
@@ -97,10 +110,8 @@ class EqualizerProcessor : BaseAudioProcessor() {
      */
     fun setLoudnessGain(gain: Float, snap: Boolean = false) {
         val safe = if (gain.isFinite()) gain.coerceIn(MIN_LOUDNESS_LINEAR, MAX_LOUDNESS_LINEAR) else 1f
-        targetLoudnessGain = safe
-        if (snap) {
-            pendingGainSnap = true
-        }
+        val seq = if (snap) snapSeqGen.incrementAndGet() else loudnessTarget.snapSeq
+        loudnessTarget = LoudnessTarget(safe, seq)
     }
 
     /**
@@ -120,12 +131,23 @@ class EqualizerProcessor : BaseAudioProcessor() {
      * crossfade standby processor can glide continuously from the outgoing state instead of
      * snapping cold on configure/flush.
      */
-    internal fun captureGlideSnapshot(): GlideSnapshot = GlideSnapshot(
-        gainsDb = currentGainDb.copyOf(),
-        qs = currentQ.copyOf(),
-        preampDb = currentPreampDb,
-        balance = currentBalance,
-    )
+    internal fun captureGlideSnapshot(): GlideSnapshot = synchronized(snapshotLock) {
+        GlideSnapshot(
+            gainsDb = publishedGainDb.copyOf(),
+            qs = publishedQ.copyOf(),
+            preampDb = publishedPreampDb,
+            balance = publishedBalance,
+        )
+    }
+
+    private fun publishGlideSnapshot() {
+        synchronized(snapshotLock) {
+            currentGainDb.copyInto(publishedGainDb)
+            currentQ.copyInto(publishedQ)
+            publishedPreampDb = currentPreampDb
+            publishedBalance = currentBalance
+        }
+    }
 
     /**
      * Seeds this processor's starting glide parameters from [outgoing] so its next
@@ -134,19 +156,25 @@ class EqualizerProcessor : BaseAudioProcessor() {
     fun seedFrom(outgoing: EqualizerProcessor) {
         val snap = outgoing.captureGlideSnapshot()
         pendingSeed = snap
-        snap.gainsDb.copyInto(currentGainDb)
-        snap.qs.copyInto(currentQ)
-        currentPreampDb = snap.preampDb
-        currentBalance = snap.balance
+        synchronized(snapshotLock) {
+            snap.gainsDb.copyInto(publishedGainDb)
+            snap.qs.copyInto(publishedQ)
+            publishedPreampDb = snap.preampDb
+            publishedBalance = snap.balance
+        }
     }
 
-    internal fun currentGainDbSnapshot(): FloatArray = currentGainDb.copyOf()
+    internal fun currentGainDbSnapshot(): FloatArray = synchronized(snapshotLock) { publishedGainDb.copyOf() }
 
-    internal fun currentBalanceSnapshot(): Float = currentBalance
+    internal fun currentBalanceSnapshot(): Float = synchronized(snapshotLock) { publishedBalance }
 
     internal fun currentLoudnessGainSnapshot(): Float = currentLoudnessGain
 
     internal fun currentBlendTrimSnapshot(): Float = currentBlendTrim
+
+    internal fun isInBypassSnapshot(): Boolean = inBypass
+
+    internal fun isFilterStateZeroed(): Boolean = state.all { it == 0f } && running.none { it }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
@@ -154,25 +182,30 @@ class EqualizerProcessor : BaseAudioProcessor() {
         if (!supported || inputAudioFormat.channelCount < 1 || inputAudioFormat.sampleRate <= 0) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        encoding = inputAudioFormat.encoding
-        sampleRate = inputAudioFormat.sampleRate
-        channelCount = inputAudioFormat.channelCount
-
-        val requiredStateSize = channelCount * EqLayout.SLOTS * 2
-        if (state.size != requiredStateSize) state = FloatArray(requiredStateSize) else state.fill(0f)
-        if (channelGain.size != channelCount) channelGain = FloatArray(channelCount) { 1f }
-        if (frame.size != channelCount) frame = FloatArray(channelCount)
-
-        running.fill(false)
-        limiter.configure(sampleRate)
-        applySeedOrSnapToTarget()
+        // Keep onConfigure pure: DefaultAudioSink invokes configure(newFormat) before draining the
+        // outgoing gapless track's remaining PCM buffers; BaseAudioProcessor promotes pending
+        // format to super.inputAudioFormat right before onFlush().
         return inputAudioFormat
     }
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
-        state.fill(0f)
+        val fmt = super.inputAudioFormat
+        if (fmt != AudioProcessor.AudioFormat.NOT_SET && fmt.channelCount >= 1 && fmt.sampleRate > 0) {
+            encoding = fmt.encoding
+            sampleRate = fmt.sampleRate
+            channelCount = fmt.channelCount
+
+            val requiredStateSize = channelCount * EqLayout.SLOTS * 2
+            if (state.size != requiredStateSize) state = FloatArray(requiredStateSize) else state.fill(0f)
+            if (channelGain.size != channelCount) channelGain = FloatArray(channelCount) { 1f }
+            if (frame.size != channelCount) frame = FloatArray(channelCount)
+            limiter.configure(sampleRate)
+        } else {
+            state.fill(0f)
+            limiter.reset()
+        }
         running.fill(false)
-        limiter.reset()
+        inBypass = false
         applySeedOrSnapToTarget()
     }
 
@@ -181,6 +214,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
         channelGain = FloatArray(0)
         frame = FloatArray(0)
         running.fill(false)
+        inBypass = false
         limiter.reset()
         encoding = C.ENCODING_INVALID
         channelCount = 0
@@ -198,30 +232,48 @@ class EqualizerProcessor : BaseAudioProcessor() {
         val frameCount = inputBuffer.remaining() / bytesPerFrame
         if (frameCount == 0) return
 
-        val outputBuffer = replaceOutputBuffer(frameCount * bytesPerFrame)
+        val outputBytes = frameCount * bytesPerFrame
+        val outputBuffer = replaceOutputBuffer(outputBytes)
         pendingSeed = null
-        if (pendingGainSnap) {
-            currentLoudnessGain = targetLoudnessGain
-            currentBlendTrim = targetBlendTrim
-            pendingGainSnap = false
+        val lt = loudnessTarget
+        val trimTarget = targetBlendTrim
+        if (lt.snapSeq != appliedSnapSeq) {
+            currentLoudnessGain = lt.gain
+            currentBlendTrim = trimTarget
+            appliedSnapSeq = lt.snapSeq
         }
         val tuning = target
-        val loudnessTarget = targetLoudnessGain
-        val trimTarget = targetBlendTrim
-        if (isFlat(tuning, loudnessTarget, trimTarget) && isSettled(tuning, loudnessTarget, trimTarget)) {
+        val loudnessTargetGain = lt.gain
+        if (isFlat(tuning, loudnessTargetGain, trimTarget) && isSettled(tuning, loudnessTargetGain, trimTarget)) {
+            if (!inBypass) {
+                state.fill(0f)
+                running.fill(false)
+                snapToTarget(tuning, loudnessTargetGain, trimTarget)
+                publishGlideSnapshot()
+                inBypass = true
+            }
             limiter.reset()
+            val savedLimit = inputBuffer.limit()
+            inputBuffer.limit(inputBuffer.position() + outputBytes)
             outputBuffer.put(inputBuffer)
+            inputBuffer.limit(savedLimit)
             outputBuffer.flip()
             return
+        }
+        if (inBypass) {
+            state.fill(0f)
+            running.fill(false)
+            inBypass = false
         }
 
         inputBuffer.order(ByteOrder.nativeOrder())
         outputBuffer.order(ByteOrder.nativeOrder())
 
         when (encoding) {
-            C.ENCODING_PCM_16BIT -> processPcm16(inputBuffer, outputBuffer, frameCount, tuning)
-            C.ENCODING_PCM_FLOAT -> processPcmFloat(inputBuffer, outputBuffer, frameCount, tuning)
+            C.ENCODING_PCM_16BIT -> processPcm16(inputBuffer, outputBuffer, frameCount, tuning, loudnessTargetGain, trimTarget)
+            C.ENCODING_PCM_FLOAT -> processPcmFloat(inputBuffer, outputBuffer, frameCount, tuning, loudnessTargetGain, trimTarget)
         }
+        publishGlideSnapshot()
         outputBuffer.flip()
     }
 
@@ -230,14 +282,20 @@ class EqualizerProcessor : BaseAudioProcessor() {
         outputBuffer: ByteBuffer,
         frameCount: Int,
         tuning: Tuning,
+        loudnessTargetGain: Float,
+        trimTarget: Float,
     ) {
         val invScale = 1.0f / 32768.0f
         var remaining = frameCount
         while (remaining > 0) {
             val block = min(remaining, GLIDE_FRAMES)
-            glideTowards(tuning)
+            glideTowards(tuning, loudnessTargetGain, trimTarget)
             val active = prepareSections()
             prepareChannelGains()
+            val needsLimiter = active > 0 || currentMasterGain > 1.0001f || !limiter.isSettled
+            if (!needsLimiter) {
+                limiter.reset()
+            }
 
             repeat(block) {
                 var peak = 0f
@@ -248,10 +306,12 @@ class EqualizerProcessor : BaseAudioProcessor() {
                     }
                     sample *= channelGain[channel]
                     frame[channel] = sample
-                    val mag = abs(sample)
-                    if (mag > peak) peak = mag
+                    if (needsLimiter) {
+                        val mag = abs(sample)
+                        if (mag > peak) peak = mag
+                    }
                 }
-                val gain = limiter.gainFor(peak)
+                val gain = if (needsLimiter) limiter.gainFor(peak) else 1f
                 for (channel in 0 until channelCount) {
                     outputBuffer.putShort(clampPcm16(frame[channel] * gain))
                 }
@@ -266,13 +326,19 @@ class EqualizerProcessor : BaseAudioProcessor() {
         outputBuffer: ByteBuffer,
         frameCount: Int,
         tuning: Tuning,
+        loudnessTargetGain: Float,
+        trimTarget: Float,
     ) {
         var remaining = frameCount
         while (remaining > 0) {
             val block = min(remaining, GLIDE_FRAMES)
-            glideTowards(tuning)
+            glideTowards(tuning, loudnessTargetGain, trimTarget)
             val active = prepareSections()
             prepareChannelGains()
+            val needsLimiter = active > 0 || currentMasterGain > 1.0001f || !limiter.isSettled
+            if (!needsLimiter) {
+                limiter.reset()
+            }
 
             repeat(block) {
                 var peak = 0f
@@ -284,10 +350,12 @@ class EqualizerProcessor : BaseAudioProcessor() {
                     }
                     sample *= channelGain[channel]
                     frame[channel] = sample
-                    val mag = abs(sample)
-                    if (mag > peak) peak = mag
+                    if (needsLimiter) {
+                        val mag = abs(sample)
+                        if (mag > peak) peak = mag
+                    }
                 }
-                val gain = limiter.gainFor(peak)
+                val gain = if (needsLimiter) limiter.gainFor(peak) else 1f
                 for (channel in 0 until channelCount) {
                     outputBuffer.putFloat((frame[channel] * gain).coerceIn(-1f, 1f))
                 }
@@ -298,6 +366,8 @@ class EqualizerProcessor : BaseAudioProcessor() {
     }
 
     private fun applySeedOrSnapToTarget() {
+        val lt = loudnessTarget
+        val trim = targetBlendTrim
         val seed = pendingSeed
         if (seed != null) {
             seed.gainsDb.copyInto(currentGainDb)
@@ -305,34 +375,37 @@ class EqualizerProcessor : BaseAudioProcessor() {
             currentPreampDb = seed.preampDb
             currentBalance = seed.balance
         } else {
-            snapToTarget()
+            snapToTarget(target, lt.gain, trim)
         }
         // Incoming track always starts at its own loudness & blend trim (never inherited from outgoing).
-        currentLoudnessGain = targetLoudnessGain
-        currentBlendTrim = targetBlendTrim
-        pendingGainSnap = false
+        currentLoudnessGain = lt.gain
+        currentBlendTrim = trim
+        appliedSnapSeq = lt.snapSeq
+        publishGlideSnapshot()
     }
 
-    private fun snapToTarget() {
-        val tuning = target
+    private fun snapToTarget(
+        tuning: Tuning = target,
+        loudnessGain: Float = loudnessTarget.gain,
+        blendTrim: Float = targetBlendTrim,
+    ) {
         tuning.curve.gainsDb.copyInto(currentGainDb)
         tuning.curve.qs.copyInto(currentQ)
         currentPreampDb = tuning.curve.preampDb
         currentBalance = tuning.balance
-        currentLoudnessGain = targetLoudnessGain
-        currentBlendTrim = targetBlendTrim
-        pendingGainSnap = false
+        currentLoudnessGain = loudnessGain
+        currentBlendTrim = blendTrim
     }
 
-    private fun glideTowards(tuning: Tuning) {
+    private fun glideTowards(tuning: Tuning, loudnessTargetGain: Float, trimTarget: Float) {
         for (slot in 0 until EqLayout.SLOTS) {
             currentGainDb[slot] = linearGlide(currentGainDb[slot], tuning.curve.gainsDb[slot])
             currentQ[slot] = geometricGlide(currentQ[slot], tuning.curve.qs[slot])
         }
         currentPreampDb = linearGlide(currentPreampDb, tuning.curve.preampDb)
         currentBalance = linearGlide(currentBalance, tuning.balance)
-        currentLoudnessGain = linearGlide(currentLoudnessGain, targetLoudnessGain)
-        currentBlendTrim = linearGlide(currentBlendTrim, targetBlendTrim)
+        currentLoudnessGain = linearGlide(currentLoudnessGain, loudnessTargetGain)
+        currentBlendTrim = linearGlide(currentBlendTrim, trimTarget)
     }
 
     private fun linearGlide(current: Float, target: Float): Float =
@@ -352,6 +425,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
             tuning.curve.gainsDb.all { abs(it) < SETTLED_DB }
 
     private fun isSettled(tuning: Tuning, loudnessTarget: Float, trimTarget: Float): Boolean {
+        if (!limiter.isSettled) return false
         if (abs(currentBalance - tuning.balance) >= SETTLED_BALANCE) return false
         if (abs(currentPreampDb - tuning.curve.preampDb) >= SETTLED_DB) return false
         if (abs(currentLoudnessGain - loudnessTarget) >= SETTLED_GAIN) return false
@@ -417,6 +491,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     private fun prepareChannelGains() {
         val masterGain = 10f.pow(currentPreampDb / 20f) * currentLoudnessGain * currentBlendTrim
+        currentMasterGain = masterGain
         if (channelCount == 2) {
             channelGain[0] = masterGain * min(1f, 1f - currentBalance)
             channelGain[1] = masterGain * min(1f, 1f + currentBalance)
