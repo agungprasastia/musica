@@ -811,4 +811,461 @@ class InnertubeParsersTest {
         assertEquals(listOf("added_song_1"), page.tracks.map { it.videoId })
         assertNull(page.continuation)
     }
+
+    @Test
+    fun parseSearchAndDetail_handlesCommandExecutorContinuationAlbumOverlayVideoIdAndNumericYearTitle() {
+        val searchJson = """
+        {
+          "contents": {
+            "tabbedSearchResultsRenderer": {
+              "tabs": [{
+                "tabRenderer": {
+                  "content": {
+                    "sectionListRenderer": {
+                      "contents": [{
+                        "musicShelfRenderer": {
+                          "contents": [
+                            {
+                              "musicResponsiveListItemRenderer": {
+                                "navigationEndpoint": {
+                                  "browseEndpoint": {
+                                    "browseId": "MPREb_1989_album",
+                                    "browseEndpointContextSupportedConfigs": {
+                                      "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ALBUM" }
+                                    }
+                                  }
+                                },
+                                "overlay": {
+                                  "musicItemThumbnailOverlayRenderer": {
+                                    "content": {
+                                      "musicPlayButtonRenderer": {
+                                        "playNavigationEndpoint": {
+                                          "watchEndpoint": { "videoId": "overlay_vid_1" }
+                                        }
+                                      }
+                                    }
+                                  }
+                                },
+                                "flexColumns": [
+                                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "1989" }] } } },
+                                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                                    { "text": "Album" },
+                                    { "text": " • " },
+                                    { "text": "Taylor Swift", "navigationEndpoint": { "browseEndpoint": { "browseId": "UC_ts" } } },
+                                    { "text": " • " },
+                                    { "text": "2014" }
+                                  ] } } }
+                                ]
+                              }
+                            },
+                            {
+                              "continuationItemRenderer": {
+                                "continuationEndpoint": {
+                                  "commandExecutorCommand": {
+                                    "commands": [
+                                      { "continuationCommand": { "token": "CMD_EXEC_CONT_42" } }
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }]
+                    }
+                  }
+                }
+              }]
+            }
+          }
+        }
+        """.trimIndent()
+
+        val page = InnertubeParsers.parseSearchPage(json.parseToJsonElement(searchJson).jsonObject)
+        assertEquals("CMD_EXEC_CONT_42", page.continuation)
+        assertEquals(1, page.items.size)
+        val item = page.items.single()
+        assertTrue("Expected ShelfItem.Album even when overlay carries watchEndpoint videoId, got $item", item is ShelfItem.Album)
+        val album = item as ShelfItem.Album
+        assertEquals("MPREb_1989_album", album.browseId)
+        assertEquals("1989", album.title)
+        assertTrue(album.subtitle?.contains("2014") == true)
+    }
+
+    @Test
+    fun parseTwoRowItem_prefersBrowseEndpointOverOverlayWatchEndpointWhileKeepingMpedAsTrack() {
+        val raw = """
+        {
+          "contents": {
+            "singleColumnBrowseResultsRenderer": {
+              "tabs": [{
+                "tabRenderer": {
+                  "content": {
+                    "sectionListRenderer": {
+                      "contents": [{
+                        "gridRenderer": {
+                          "items": [
+                            {
+                              "musicTwoRowItemRenderer": {
+                                "title": { "runs": [{ "text": "Random Access Memories" }] },
+                                "subtitle": { "runs": [{ "text": "Album • Daft Punk" }] },
+                                "navigationEndpoint": {
+                                  "browseEndpoint": {
+                                    "browseId": "MPREb_ram123",
+                                    "browseEndpointContextSupportedConfigs": {
+                                      "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ALBUM" }
+                                    }
+                                  }
+                                },
+                                "thumbnailOverlay": {
+                                  "musicItemThumbnailOverlayRenderer": {
+                                    "content": {
+                                      "musicPlayButtonRenderer": {
+                                        "playNavigationEndpoint": {
+                                          "watchEndpoint": { "videoId": "hover_track_1", "playlistId": "OLAK5uy_ram" }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                            {
+                              "musicTwoRowItemRenderer": {
+                                "title": { "runs": [{ "text": "My Coding Mix" }] },
+                                "subtitle": { "runs": [{ "text": "Playlist • 40 songs" }] },
+                                "navigationEndpoint": {
+                                  "browseEndpoint": {
+                                    "browseId": "VLPL_coding123",
+                                    "browseEndpointContextSupportedConfigs": {
+                                      "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" }
+                                    }
+                                  }
+                                },
+                                "thumbnailOverlay": {
+                                  "musicItemThumbnailOverlayRenderer": {
+                                    "content": {
+                                      "musicPlayButtonRenderer": {
+                                        "playNavigationEndpoint": {
+                                          "watchEndpoint": { "videoId": "hover_track_2", "playlistId": "PL_coding123" }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                            {
+                              "musicTwoRowItemRenderer": {
+                                "title": { "runs": [{ "text": "Daft Punk" }] },
+                                "navigationEndpoint": {
+                                  "browseEndpoint": {
+                                    "browseId": "UC_daftpunk",
+                                    "browseEndpointContextSupportedConfigs": {
+                                      "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ARTIST" }
+                                    }
+                                  }
+                                },
+                                "thumbnailOverlay": {
+                                  "musicItemThumbnailOverlayRenderer": {
+                                    "content": {
+                                      "musicPlayButtonRenderer": {
+                                        "playNavigationEndpoint": {
+                                          "watchEndpoint": { "videoId": "hover_track_3" }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                            {
+                              "musicTwoRowItemRenderer": {
+                                "title": { "runs": [{ "text": "Listen Again Cut" }] },
+                                "subtitle": { "runs": [{ "text": "Nujabes" }] },
+                                "navigationEndpoint": {
+                                  "browseEndpoint": { "browseId": "MPEDdQw4w9WgXcQ" }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }]
+                    }
+                  }
+                }
+              }]
+            }
+          }
+        }
+        """.trimIndent()
+
+        val page = InnertubeParsers.parseBrowseHome(json.parseToJsonElement(raw).jsonObject)
+        val items = page.shelves.single().items
+        assertEquals(4, items.size)
+        assertTrue("Album card must not be hijacked as Track", items[0] is ShelfItem.Album)
+        assertEquals("MPREb_ram123", (items[0] as ShelfItem.Album).browseId)
+        assertTrue("Playlist card must not be hijacked as Track", items[1] is ShelfItem.Playlist)
+        assertEquals("VLPL_coding123", (items[1] as ShelfItem.Playlist).browseId)
+        assertTrue("Artist card must not be hijacked as Track", items[2] is ShelfItem.Artist)
+        assertEquals("UC_daftpunk", (items[2] as ShelfItem.Artist).browseId)
+        assertTrue("MPED browseId must still resolve as Track", items[3] is ShelfItem.Track)
+        assertEquals("dQw4w9WgXcQ", (items[3] as ShelfItem.Track).song.videoId)
+    }
+
+    @Test
+    fun parseBrowseHome_handlesGridContinuationMusicShelfContinuationAndAppendActions() {
+        val gridContRaw = """
+        {
+          "continuationContents": {
+            "gridContinuation": {
+              "items": [
+                {
+                  "musicTwoRowItemRenderer": {
+                    "title": { "runs": [{ "text": "Page 2 Album" }] },
+                    "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREb_page2" } }
+                  }
+                }
+              ],
+              "continuations": [{ "nextContinuationData": { "continuation": "GRID_CONT_3" } }]
+            }
+          }
+        }
+        """.trimIndent()
+        val gridPage = InnertubeParsers.parseBrowseHome(json.parseToJsonElement(gridContRaw).jsonObject)
+        assertEquals(1, gridPage.shelves.size)
+        assertEquals("MPREb_page2", (gridPage.shelves[0].items.single() as ShelfItem.Album).browseId)
+        assertEquals("GRID_CONT_3", gridPage.continuation)
+
+        val shelfContRaw = """
+        {
+          "continuationContents": {
+            "musicShelfContinuation": {
+              "contents": [
+                {
+                  "musicResponsiveListItemRenderer": {
+                    "navigationEndpoint": { "browseEndpoint": { "browseId": "UC_artist_p2" } },
+                    "flexColumns": [
+                      { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Page 2 Artist" }] } } }
+                    ]
+                  }
+                }
+              ],
+              "continuations": [{ "nextContinuationData": { "continuation": "SHELF_CONT_3" } }]
+            }
+          }
+        }
+        """.trimIndent()
+        val shelfPage = InnertubeParsers.parseBrowseHome(json.parseToJsonElement(shelfContRaw).jsonObject)
+        assertEquals(1, shelfPage.shelves.size)
+        assertEquals("UC_artist_p2", (shelfPage.shelves[0].items.single() as ShelfItem.Artist).browseId)
+        assertEquals("SHELF_CONT_3", shelfPage.continuation)
+
+        val appendActionRaw = """
+        {
+          "onResponseReceivedActions": [{
+            "appendContinuationItemsAction": {
+              "continuationItems": [
+                {
+                  "musicTwoRowItemRenderer": {
+                    "title": { "runs": [{ "text": "Appended Playlist" }] },
+                    "navigationEndpoint": { "browseEndpoint": { "browseId": "VLPL_appended" } }
+                  }
+                },
+                {
+                  "continuationItemRenderer": {
+                    "continuationEndpoint": {
+                      "continuationCommand": { "token": "APPEND_CONT_4" }
+                    }
+                  }
+                }
+              ]
+            }
+          }]
+        }
+        """.trimIndent()
+        val appendPage = InnertubeParsers.parseBrowseHome(json.parseToJsonElement(appendActionRaw).jsonObject)
+        assertEquals(1, appendPage.shelves.size)
+        assertEquals("VLPL_appended", (appendPage.shelves[0].items.single() as ShelfItem.Playlist).browseId)
+        assertEquals("APPEND_CONT_4", appendPage.continuation)
+    }
+
+    @Test
+    fun parseResponsiveAndMultiRowItems_fixesAlbumPlaysUnlinkedCoArtistsStructuralVideoOwnedMenuAndPodcasts() {
+        val searchRaw = """
+        {
+          "contents": {
+            "tabbedSearchResultsRenderer": {
+              "tabs": [{
+                "tabRenderer": {
+                  "content": {
+                    "sectionListRenderer": {
+                      "contents": [
+                        {
+                          "musicShelfRenderer": {
+                            "title": { "runs": [{ "text": "Lagu" }] },
+                            "contents": [{
+                              "musicResponsiveListItemRenderer": {
+                                "playlistItemData": { "videoId": "vid_get_lucky" },
+                                "overlay": {
+                                  "musicItemThumbnailOverlayRenderer": {
+                                    "content": {
+                                      "musicPlayButtonRenderer": {
+                                        "playNavigationEndpoint": {
+                                          "watchEndpoint": {
+                                            "videoId": "vid_get_lucky",
+                                            "watchEndpointMusicSupportedConfigs": {
+                                              "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                },
+                                "flexColumns": [
+                                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Get Lucky" }] } } },
+                                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                                    { "text": "Daft Punk", "navigationEndpoint": { "browseEndpoint": { "browseId": "UC_daft" } } },
+                                    { "text": " & " },
+                                    { "text": "Pharrell Williams" },
+                                    { "text": " • " },
+                                    { "text": "4:08" }
+                                  ] } } },
+                                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "142M plays" }] } } },
+                                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                                    {
+                                      "text": "Random Access Memories",
+                                      "navigationEndpoint": {
+                                        "browseEndpoint": {
+                                          "browseId": "MPREb_ram",
+                                          "browseEndpointContextSupportedConfigs": {
+                                            "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ALBUM" }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  ] } } }
+                                ]
+                              }
+                            }]
+                          }
+                        },
+                        {
+                          "musicShelfRenderer": {
+                            "title": { "runs": [{ "text": "Video musik" }] },
+                            "contents": [{
+                              "musicResponsiveListItemRenderer": {
+                                "playlistItemData": { "videoId": "vid_mv_localized" },
+                                "overlay": {
+                                  "musicItemThumbnailOverlayRenderer": {
+                                    "content": {
+                                      "musicPlayButtonRenderer": {
+                                        "playNavigationEndpoint": {
+                                          "watchEndpoint": {
+                                            "videoId": "vid_mv_localized",
+                                            "watchEndpointMusicSupportedConfigs": {
+                                              "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_OMV" }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                },
+                                "flexColumns": [
+                                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Get Lucky (Official Video)" }] } } },
+                                  { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Video musik • Daft Punk" }] } } }
+                                ]
+                              }
+                            }],
+                            "continuations": [{ "nextContinuationData": { "continuation": "VIDEO_SHELF_CONT" } }]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }]
+            }
+          }
+        }
+        """.trimIndent()
+
+        val searchPage = InnertubeParsers.parseSearchPage(json.parseToJsonElement(searchRaw).jsonObject)
+        assertEquals(1, searchPage.items.size)
+        assertNull("Video shelf continuation must not be selected as primary search continuation", searchPage.continuation)
+        val song = (searchPage.items.single() as ShelfItem.Track).song
+        assertEquals("vid_get_lucky", song.videoId)
+        assertEquals(listOf("Daft Punk", "Pharrell Williams"), song.artists.map { it.name })
+        assertEquals("UC_daft", song.artists[0].browseId)
+        assertNull(song.artists[1].browseId)
+        assertEquals("Random Access Memories", song.album?.name)
+        assertEquals("MPREb_ram", song.album?.browseId)
+
+        // Owned playlist detected via nested buttons[].menuRenderer.items iconType
+        val ownedPlaylistRaw = """
+        {
+          "header": {
+            "musicResponsiveHeaderRenderer": {
+              "title": { "runs": [{ "text": "Owned Mix" }] },
+              "buttons": [
+                {
+                  "menuRenderer": {
+                    "items": [
+                      { "menuNavigationItemRenderer": { "icon": { "iconType": "EDIT" } } }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "contents": { "twoColumnBrowseResultsRenderer": { "secondaryContents": { "sectionListRenderer": { "contents": [] } } } }
+        }
+        """.trimIndent()
+        val ownedPage = InnertubeParsers.parseDetailPage("VLPL_owned", json.parseToJsonElement(ownedPlaylistRaw).jsonObject)
+        assertTrue("Owned playlist menu nested inside header buttons must set isOwnedPlaylist=true", ownedPage.isOwnedPlaylist)
+
+        // Podcast show page with musicMultiRowListItemRenderer episodes
+        val podcastRaw = """
+        {
+          "header": {
+            "musicResponsiveHeaderRenderer": {
+              "title": { "runs": [{ "text": "Tech Talks Podcast" }] }
+            }
+          },
+          "contents": {
+            "twoColumnBrowseResultsRenderer": {
+              "secondaryContents": {
+                "sectionListRenderer": {
+                  "contents": [{
+                    "musicShelfRenderer": {
+                      "title": { "runs": [{ "text": "Episodes" }] },
+                      "contents": [{
+                        "musicMultiRowListItemRenderer": {
+                          "title": { "runs": [{ "text": "Episode 42: Audio Engines" }] },
+                          "onTap": { "watchEndpoint": { "videoId": "ep_video_42" } },
+                          "playbackProgress": {
+                            "musicPlaybackProgressRenderer": {
+                              "durationText": { "runs": [{ "text": "1 hr 15 min" }] }
+                            }
+                          }
+                        }
+                      }]
+                    }
+                  }]
+                }
+              }
+            }
+          }
+        }
+        """.trimIndent()
+        val podcastPage = InnertubeParsers.parseDetailPage("MPSPP_tech", json.parseToJsonElement(podcastRaw).jsonObject)
+        assertEquals(1, podcastPage.tracks.size)
+        val ep = podcastPage.tracks.single()
+        assertEquals("ep_video_42", ep.videoId)
+        assertEquals("Episode 42: Audio Engines", ep.title)
+        assertEquals("Tech Talks Podcast", ep.artistText)
+        assertEquals(4_500_000L, ep.durationMs)
+    }
 }

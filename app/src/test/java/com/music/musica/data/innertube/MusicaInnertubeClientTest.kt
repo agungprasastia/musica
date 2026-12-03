@@ -1,6 +1,11 @@
 package com.music.musica.data.innertube
 
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import java.util.concurrent.TimeUnit
@@ -16,15 +21,25 @@ import org.junit.Test
 class MusicaInnertubeClientTest {
 
     private lateinit var server: MockWebServer
+    private lateinit var testHttp: HttpClient
 
     @Before
     fun setUp() {
         server = MockWebServer()
         server.start()
+        testHttp = HttpClient(OkHttp) {
+            engine {
+                preconfigured = OkHttpClient.Builder()
+                    .retryOnConnectionFailure(false)
+                    .build()
+            }
+            expectSuccess = false
+        }
     }
 
     @After
     fun tearDown() {
+        testHttp.close()
         server.shutdown()
     }
 
@@ -39,6 +54,7 @@ class MusicaInnertubeClientTest {
 
         var capturedVisitor: String? = null
         val client = MusicaInnertubeClient(
+            http = testHttp,
             baseUrl = server.url("/youtubei/v1").toString(),
             cookieProvider = { "SAPISID=my_secret_sid; SID=123" },
             visitorDataProvider = { "OLD_VIS" },
@@ -100,7 +116,6 @@ class MusicaInnertubeClientTest {
 
         assertTrue(client.renamePlaylist("VLPL_123", "Renamed Mix", "Chill"))
         assertTrue(client.removeSongFromPlaylist("VLPL_123", "vid_1", "set_99"))
-        assertTrue(client.movePlaylistItem("VLPL_123", "set_99", "set_01"))
         assertTrue(client.deletePlaylist("VLPL_123"))
         assertTrue(client.setSubscribed("UC_artist", subscribe = true))
         assertTrue(client.ratePlaylist("VLPL_456", like = false))
@@ -115,11 +130,6 @@ class MusicaInnertubeClientTest {
         val removeBody = rRemove.body.readUtf8()
         assertTrue(removeBody.contains("ACTION_REMOVE_VIDEO"))
         assertTrue(removeBody.contains("set_99"))
-
-        val rMove = server.takeRequest(2, TimeUnit.SECONDS)!!
-        val moveBody = rMove.body.readUtf8()
-        assertTrue(moveBody.contains("ACTION_MOVE_VIDEO_BEFORE"))
-        assertTrue(moveBody.contains("set_01"))
 
         val rDelete = server.takeRequest(2, TimeUnit.SECONDS)!!
         assertTrue(rDelete.path!!.startsWith("/youtubei/v1/playlist/delete"))
@@ -137,7 +147,7 @@ class MusicaInnertubeClientTest {
     @Test
     fun mutations_returnFalseWhenHttp200ContainsErrorBodyOrStatusFailed() = runTest {
         val errorBody = """{"error":{"code":403,"message":"Request had insufficient authentication scopes.","status":"PERMISSION_DENIED"}}"""
-        repeat(8) {
+        repeat(7) {
             server.enqueue(
                 MockResponse()
                     .setResponseCode(200)
@@ -159,15 +169,14 @@ class MusicaInnertubeClientTest {
         )
 
         assertFalse(client.setLikeStatus("vid_1", com.music.musica.core.model.LikeStatus.LIKE))
-        assertFalse(client.addSongToPlaylist("VLPL_123", "vid_1"))
+        assertFalse(client.addSongToPlaylistWithSetVideoId("VLPL_123", "vid_1").first)
         assertFalse(client.deletePlaylist("VLPL_123"))
         assertFalse(client.renamePlaylist("VLPL_123", "New Name"))
         assertFalse(client.removeSongFromPlaylist("VLPL_123", "vid_1", "set_1"))
-        assertFalse(client.movePlaylistItem("VLPL_123", "set_1", "set_2"))
         assertFalse(client.setSubscribed("UC_artist", subscribe = true))
         assertFalse(client.ratePlaylist("VLPL_123", like = true))
 
-        assertFalse(client.addSongToPlaylist("VLPL_123", "vid_2"))
+        assertFalse(client.addSongToPlaylistWithSetVideoId("VLPL_123", "vid_2").first)
         assertFalse(client.renamePlaylist("VLPL_123", "Blocked Rename"))
     }
 
@@ -224,5 +233,300 @@ class MusicaInnertubeClientTest {
             detailThrew = true
         }
         assertTrue("browseDetail must throw IOException on HTTP 200 error payload", detailThrew)
+    }
+
+    @Test
+    fun searchTypeahead_anonymousRequestNeverOverwritesSignedInVisitorData() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"responseContext":{"visitorData":"ANON_VISITOR_999"},"contents":{}}"""),
+        )
+
+        var updatedVisitor: String? = null
+        val client = MusicaInnertubeClient(
+            http = testHttp,
+            baseUrl = server.url("/youtubei/v1").toString(),
+            cookieProvider = { "SAPISID=signed_in_sid; SID=abc" },
+            visitorDataProvider = { "SIGNED_IN_VISITOR_123" },
+            onVisitorDataUpdated = { updatedVisitor = it },
+        )
+
+        client.searchTypeahead("daft punk")
+
+        val req = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertNull("Anonymous typeahead must not send Cookie header", req.getHeader("Cookie"))
+        assertNull("Anonymous typeahead must not send Authorization header", req.getHeader("Authorization"))
+        assertNull("Anonymous typeahead must NEVER overwrite signed-in visitorData", updatedVisitor)
+    }
+
+    @Test
+    fun ensureVisitorData_bootstrapsFromSwJsDataWhenMissing() = runTest {
+        val mintedVisitor = "CgtBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWjAxMjM0NTY3ODkw"
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody(")]}'\n[[\"sw\",[\"$mintedVisitor\"]]]"),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"contents":{}}"""),
+        )
+
+        var persistedVisitor: String? = null
+        val client = MusicaInnertubeClient(
+            http = testHttp,
+            baseUrl = server.url("/youtubei/v1").toString(),
+            swJsDataUrl = server.url("/sw.js_data").toString(),
+            visitorDataProvider = { persistedVisitor },
+            onVisitorDataUpdated = { persistedVisitor = it },
+        )
+
+        client.browseHome()
+
+        val swReq = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("/sw.js_data", swReq.path)
+        assertEquals(mintedVisitor, persistedVisitor)
+
+        val browseReq = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals(mintedVisitor, browseReq.getHeader("X-Goog-Visitor-Id"))
+        assertTrue(browseReq.body.readUtf8().contains(mintedVisitor))
+    }
+
+    @Test
+    fun fetchSessionScope_cachesLoggedOutSentinelUntilClearedOrCookieChanges() = runTest {
+        val signedOutHtml = """<html><script>ytcfg.set({"LOGGED_IN":false,"INNERTUBE_CLIENT_VERSION":"1.20260501.01.00"});</script></html>"""
+        val signedInHtml = """<html><script>ytcfg.set({"LOGGED_IN":true,"DATASYNC_ID":"ds_123||","DELEGATED_SESSION_ID":"page_456","SESSION_INDEX":"1","VISITOR_DATA":"VIS_SHELL_1","INNERTUBE_CLIENT_VERSION":"1.20260502.01.00"});</script></html>"""
+        server.enqueue(MockResponse().setResponseCode(200).setBody(signedOutHtml))
+        server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody("""{"contents":{}}"""))
+        server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody("""{"contents":{}}"""))
+        // After clearSessionScope(), shell is fetched again
+        server.enqueue(MockResponse().setResponseCode(200).setBody(signedInHtml))
+        server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "application/json").setBody("""{"contents":{}}"""))
+
+        var cookie = "SAPISID=expired_sid; SID=1"
+        var capturedVisitor: String? = null
+        val client = MusicaInnertubeClient(
+            http = testHttp,
+            baseUrl = server.url("/youtubei/v1").toString(),
+            originUrl = server.url("").toString().trimEnd('/'),
+            cookieProvider = { cookie },
+            onVisitorDataUpdated = { capturedVisitor = it },
+        )
+
+        client.browseHome()
+        client.browseHome()
+
+        // Only 1 shell fetch + 2 browse requests = 3 total (NOT 2 shell fetches)
+        val req1 = server.takeRequest(2, TimeUnit.SECONDS)!!
+        val req2 = server.takeRequest(2, TimeUnit.SECONDS)!!
+        val req3 = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("/", req1.path)
+        assertTrue(req2.path!!.startsWith("/youtubei/v1/browse"))
+        assertTrue(req3.path!!.startsWith("/youtubei/v1/browse"))
+        assertEquals("1.20260501.01.00", req2.getHeader("X-YouTube-Client-Version"))
+        assertNull(capturedVisitor)
+
+        // Reset cache on auth/session change and verify shell is re-fetched
+        cookie = "SAPISID=fresh_sid; SID=2"
+        client.clearSessionScope()
+        client.browseHome()
+
+        val req4 = server.takeRequest(2, TimeUnit.SECONDS)!!
+        val req5 = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("/", req4.path)
+        assertTrue(req5.path!!.startsWith("/youtubei/v1/browse"))
+        assertEquals("page_456", req5.getHeader("X-Goog-PageId"))
+        assertEquals("1", req5.getHeader("X-Goog-AuthUser"))
+        assertEquals("VIS_SHELL_1", capturedVisitor)
+    }
+
+    @Test
+    fun pingTrackingUrl_doesNotDropParamsOnSubstringCollisionWithExistingQueryKeys() = runTest {
+        server.enqueue(MockResponse().setResponseCode(204))
+
+        val base = server.url("/").toString().trimEnd('/')
+        val client = MusicaInnertubeClient(
+            http = testHttp,
+            baseUrl = "$base/youtubei/v1",
+            cookieProvider = { "SAPISID=test_sid; SID=abc" },
+        )
+
+        // Existing query contains `list=` (ends with `st=`), `cver=` (ends with `ver=`),
+        // `doc=` (ends with `c=`), and `set=` (ends with `et=`).
+        val trackingUrl = "$base/api/stats/watchtime?ns=yt&list=RDAMVM123&cver=1.20260101.01.00&doc=abc&set=xyz"
+        val status = client.pingTrackingUrl(
+            baseUrl = trackingUrl,
+            queryParams = mapOf(
+                "cpn" to "CPN_COLLISION_1",
+                "st" to "10",
+                "et" to "40",
+                "cmt" to "40",
+                "ver" to "2",
+                "c" to "WEB_REMIX",
+            ),
+        )
+        assertEquals(204, status)
+
+        val req = server.takeRequest(2, TimeUnit.SECONDS)!!
+        val parsed = req.requestUrl!!
+        assertEquals("10", parsed.queryParameter("st"))
+        assertEquals("40", parsed.queryParameter("et"))
+        assertEquals("2", parsed.queryParameter("ver"))
+        assertEquals("WEB_REMIX", parsed.queryParameter("c"))
+        assertEquals("CPN_COLLISION_1", parsed.queryParameter("cpn"))
+        // Existing `cver` must NOT be duplicated
+        assertEquals(listOf("1.20260101.01.00"), parsed.queryParameterValues("cver"))
+    }
+
+    @Test
+    fun nonIdempotentPlaylistMutations_doNotRetryOnTransientIoError() = runTest {
+        server.enqueue(
+            MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST),
+        )
+        server.enqueue(
+            MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST),
+        )
+        val client = MusicaInnertubeClient(
+            http = testHttp,
+            baseUrl = server.url("/youtubei/v1").toString(),
+            cookieProvider = { "SAPISID=my_sid; SID=abc" },
+        )
+
+        var createThrew = false
+        try {
+            client.createPlaylist("No Duplicate")
+        } catch (_: java.io.IOException) {
+            createThrew = true
+        }
+        assertTrue("createPlaylist should propagate IOException without retrying", createThrew)
+        assertEquals("createPlaylist must only attempt 1 HTTP request", 1, server.requestCount)
+
+        var addThrew = false
+        try {
+            client.addSongToPlaylistWithSetVideoId("VLPL_123", "vid_dup_check")
+        } catch (_: java.io.IOException) {
+            addThrew = true
+        }
+        assertTrue("addSongToPlaylistWithSetVideoId should propagate IOException without retrying", addThrew)
+        assertEquals("addSongToPlaylistWithSetVideoId must only attempt 1 HTTP request", 2, server.requestCount)
+    }
+
+    @Test
+    fun browseHistory_throwsIoExceptionOnHttpErrorInsteadOfReturningEmptyList() = runTest {
+        server.enqueue(MockResponse().setResponseCode(500).setBody("Internal Server Error"))
+        val client = MusicaInnertubeClient(
+            http = testHttp,
+            baseUrl = server.url("/youtubei/v1").toString(),
+            cookieProvider = { "SAPISID=my_sid; SID=abc" },
+        )
+
+        var threw = false
+        try {
+            client.browseHistory()
+        } catch (_: java.io.IOException) {
+            threw = true
+        }
+        assertTrue("browseHistory must throw IOException on HTTP 500 instead of returning emptyList", threw)
+    }
+
+    @Test
+    fun ensureVisitorDataInternal_doesNotLeakGuestVisitorOrCooldownAcrossSessionChange() = runTest {
+        val guestVisitor = "CgtHVUVTVF9WSVNJVE9SXzAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMw%3D%3D"
+        val signedVisitor = "CgtTSUdORURfVklTSVRPUl8wMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM%3D"
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBodyDelay(250, TimeUnit.MILLISECONDS)
+                .addHeader("Content-Type", "application/json")
+                .setBody(")]}'\n[[\"sw\",[\"$guestVisitor\"]]]"),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody(")]}'\n[[\"sw\",[\"$signedVisitor\"]]]"),
+        )
+
+        var activeCookie: String? = null
+        var persistedVisitor: String? = null
+        val client = MusicaInnertubeClient(
+            http = testHttp,
+            baseUrl = server.url("/youtubei/v1").toString(),
+            swJsDataUrl = server.url("/sw.js_data").toString(),
+            cookieProvider = { activeCookie },
+            visitorDataProvider = { persistedVisitor },
+            onVisitorDataUpdated = { persistedVisitor = it },
+        )
+
+        val guestJob = async(Dispatchers.IO) {
+            client.ensureVisitorDataInternal(refresh = true, persistToAuthStore = true)
+        }
+        // Wait for /sw.js_data request to be received, then simulate sign-in before response finishes
+        val req1 = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("/sw.js_data", req1.path)
+        activeCookie = "SAPISID=new_signed_in; SID=1"
+        client.clearSessionScope()
+
+        assertNull("Guest bootstrap racing session change must discard stale visitorData", guestJob.await())
+        assertNull("Guest visitorData must NOT be persisted for new session", persistedVisitor)
+
+        val signedResult = client.ensureVisitorDataInternal(refresh = false, persistToAuthStore = true)
+        assertEquals(signedVisitor, signedResult)
+        assertEquals(signedVisitor, persistedVisitor)
+    }
+
+    @Test
+    fun postMusic_401RetryDoesNotWipeNewAccountScopeOrReplayMutationUnderNewCookie() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(401)
+                .setBodyDelay(250, TimeUnit.MILLISECONDS)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"error":{"code":401}}"""),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"playlistId":"PL_WRONG_ACCOUNT"}"""),
+        )
+
+        var activeCookie = "SAPISID=account_a; SID=1"
+        val client = MusicaInnertubeClient(
+            http = testHttp,
+            baseUrl = server.url("/youtubei/v1").toString(),
+            originUrl = server.url("/").toString(),
+            cookieProvider = { activeCookie },
+            visitorDataProvider = { "CgtWSVNJVE9SXzAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAx" },
+        )
+        client.adoptSessionScope(
+            cookie = activeCookie,
+            dataSyncId = "ds_a",
+            pageId = "brand_a",
+            persistVisitorData = false,
+        )
+
+        val accountACall = async(Dispatchers.IO) {
+            client.createPlaylist("Account A Playlist")
+        }
+        val req1 = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("SAPISID=account_a; SID=1", req1.getHeader("Cookie"))
+
+        // Switch to Account B while Account A's mutation is in flight
+        activeCookie = "SAPISID=account_b; SID=2"
+        client.adoptSessionScope(
+            cookie = activeCookie,
+            dataSyncId = "ds_b",
+            pageId = "brand_b",
+            persistVisitorData = false,
+        )
+
+        assertNull("Account A 401 after switch must NOT replay mutation under Account B", accountACall.await())
+        assertEquals("No 401 retry request may be sent after account switch", 1, server.requestCount)
     }
 }

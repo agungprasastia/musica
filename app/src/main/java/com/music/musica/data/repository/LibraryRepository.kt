@@ -4,8 +4,10 @@ import android.util.Log
 import androidx.room.withTransaction
 import com.music.musica.core.database.MusicaDatabase
 import com.music.musica.core.database.PlayHistoryEntity
+import com.music.musica.core.database.PlayHistoryWithSong
 import com.music.musica.core.database.PlaylistEntity
 import com.music.musica.core.database.PlaylistSongCrossRef
+import com.music.musica.core.database.PlaylistWithCount
 import com.music.musica.core.database.SavedCollectionEntity
 import com.music.musica.core.database.SearchHistoryEntity
 import com.music.musica.core.database.SongEntity
@@ -18,57 +20,274 @@ import com.music.musica.core.model.ShelfItem
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.UserPlaylist
 import com.music.musica.core.network.HttpClients
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import java.util.Calendar
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 data class PlaylistCreateResult(
     val playlist: UserPlaylist,
     val fellBackToLocal: Boolean = false,
 )
 
-class LibraryRepository(
+internal interface LibraryStoreGateway {
+    suspend fun <T> withTransaction(block: suspend () -> T): T
+
+    fun observeLikedSongs(): Flow<List<SongEntity>>
+    fun observeLikedIds(): Flow<List<String>>
+    fun observeDislikedIds(): Flow<List<String>>
+    fun observePlaylistsWithCounts(): Flow<List<PlaylistWithCount>>
+    fun observeRecentHistory(limit: Int): Flow<List<PlayHistoryWithSong>>
+    fun observeAllHistory(): Flow<List<PlayHistoryWithSong>>
+    fun observeHistorySince(sinceMs: Long): Flow<List<PlayHistoryWithSong>>
+    fun observeRecentSearchEntities(): Flow<List<SearchHistoryEntity>>
+    fun observeSubscribedArtistIds(): Flow<List<String>>
+    fun observeSubscribedArtists(): Flow<List<SubscribedArtistEntity>>
+    fun observeSavedCollectionIds(): Flow<List<String>>
+    fun observeSavedCollections(): Flow<List<SavedCollectionEntity>>
+
+    suspend fun insertSongIgnore(song: SongEntity): Long
+    suspend fun updateSongMetadata(
+        videoId: String,
+        title: String,
+        artistsJson: String,
+        albumName: String?,
+        albumBrowseId: String?,
+        durationMs: Long,
+        thumbnailUrl: String?,
+        isExplicit: Boolean,
+    )
+    suspend fun getSongById(videoId: String): SongEntity?
+    suspend fun getAllSongs(): List<SongEntity>
+    suspend fun setSongLiked(videoId: String, liked: Boolean, likedAtMs: Long)
+    suspend fun setSongDisliked(videoId: String, disliked: Boolean)
+    suspend fun clearAllSongPreferenceFlags()
+
+    suspend fun getPlaylist(playlistId: String): PlaylistEntity?
+    suspend fun getAllPlaylists(): List<PlaylistEntity>
+    suspend fun upsertPlaylist(playlist: PlaylistEntity)
+    suspend fun deletePlaylist(playlistId: String)
+    suspend fun deleteRemoteYtmPlaylists()
+    suspend fun setPlaylistPinned(playlistId: String, pinned: Boolean, pinnedAtMs: Long)
+    suspend fun renamePlaylist(playlistId: String, title: String, description: String, updatedAtMs: Long)
+    suspend fun addSongToPlaylist(ref: PlaylistSongCrossRef)
+    suspend fun removeSongFromPlaylist(playlistId: String, videoId: String)
+    suspend fun nextPlaylistPosition(playlistId: String): Int
+    suspend fun getSongsInPlaylist(playlistId: String): List<SongEntity>
+    suspend fun getCrossRefsForPlaylist(playlistId: String): List<PlaylistSongCrossRef>
+    suspend fun getCrossRef(playlistId: String, videoId: String): PlaylistSongCrossRef?
+
+    suspend fun getSubscribedArtist(browseId: String): SubscribedArtistEntity?
+    suspend fun getAllSubscribedArtists(): List<SubscribedArtistEntity>
+    suspend fun upsertSubscribedArtist(artist: SubscribedArtistEntity)
+    suspend fun deleteSubscribedArtist(browseId: String)
+    suspend fun clearSubscribedArtists()
+
+    suspend fun getSavedCollection(browseId: String): SavedCollectionEntity?
+    suspend fun getAllSavedCollections(): List<SavedCollectionEntity>
+    suspend fun upsertSavedCollection(collection: SavedCollectionEntity)
+    suspend fun deleteSavedCollection(browseId: String)
+    suspend fun clearSavedCollections()
+
+    suspend fun insertHistory(entry: PlayHistoryEntity): Long
+    suspend fun updateHistoryDuration(id: Long, listenedDurationMs: Long)
+    suspend fun updateHistorySession(id: Long, playedAtMs: Long, listenedDurationMs: Long)
+    suspend fun getLatestHistoryEntry(): PlayHistoryEntity?
+    suspend fun clearHistory()
+
+    suspend fun upsertSearchHistory(entry: SearchHistoryEntity)
+    suspend fun pruneSearchHistory(maxEntries: Int)
+    suspend fun deleteSearchHistoryById(id: String)
+    suspend fun clearSearchHistory()
+}
+
+internal interface LibraryRemoteGateway {
+    suspend fun setSubscribed(browseId: String, subscribe: Boolean): Boolean
+    suspend fun loadDetail(browseId: String): Result<DetailPage>
+    suspend fun ratePlaylist(playlistId: String, like: Boolean): Boolean
+    suspend fun setLike(videoId: String, status: LikeStatus): Boolean
+    fun invalidateDetail(browseId: String)
+    suspend fun renameRemotePlaylist(playlistId: String, title: String, description: String): Boolean
+    suspend fun removeSongFromRemotePlaylist(playlistId: String, videoId: String, setVideoId: String?): Boolean
+    suspend fun loadLikedSongs(continuation: String?): Result<Pair<List<Song>, String?>>
+    suspend fun loadRemoteSavedAlbumsResult(): Result<Pair<List<ShelfItem.Album>, Boolean>>
+    suspend fun loadRemoteSubscribedArtistsResult(): Result<Pair<List<ShelfItem.Artist>, Boolean>>
+    suspend fun loadRemoteLibraryResult(browseId: String): Result<LibraryBrowseResult>
+    suspend fun createRemotePlaylist(title: String, description: String): String?
+    suspend fun deleteRemotePlaylist(playlistId: String): Boolean
+    suspend fun addSongToRemotePlaylistWithSetVideoId(playlistId: String, videoId: String): Pair<Boolean, String?>
+}
+
+private class RoomLibraryStoreGateway(
     private val db: MusicaDatabase,
+) : LibraryStoreGateway {
+    override suspend fun <T> withTransaction(block: suspend () -> T): T = db.withTransaction { block() }
+
+    override fun observeLikedSongs(): Flow<List<SongEntity>> = db.songDao().observeLikedSongs()
+    override fun observeLikedIds(): Flow<List<String>> = db.songDao().observeLikedIds()
+    override fun observeDislikedIds(): Flow<List<String>> = db.songDao().observeDislikedIds()
+    override fun observePlaylistsWithCounts(): Flow<List<PlaylistWithCount>> = db.playlistDao().observePlaylistsWithCounts()
+    override fun observeRecentHistory(limit: Int): Flow<List<PlayHistoryWithSong>> = db.historyDao().observeRecentHistory(limit)
+    override fun observeAllHistory(): Flow<List<PlayHistoryWithSong>> = db.historyDao().observeAllHistory()
+    override fun observeHistorySince(sinceMs: Long): Flow<List<PlayHistoryWithSong>> = db.historyDao().observeHistorySince(sinceMs)
+    override fun observeRecentSearchEntities(): Flow<List<SearchHistoryEntity>> = db.searchHistoryDao().observeRecentEntities()
+    override fun observeSubscribedArtistIds(): Flow<List<String>> = db.subscribedArtistDao().observeIds()
+    override fun observeSubscribedArtists(): Flow<List<SubscribedArtistEntity>> = db.subscribedArtistDao().observeAll()
+    override fun observeSavedCollectionIds(): Flow<List<String>> = db.savedCollectionDao().observeIds()
+    override fun observeSavedCollections(): Flow<List<SavedCollectionEntity>> = db.savedCollectionDao().observeAll()
+
+    override suspend fun insertSongIgnore(song: SongEntity): Long = db.songDao().insertIgnore(song)
+    override suspend fun updateSongMetadata(
+        videoId: String,
+        title: String,
+        artistsJson: String,
+        albumName: String?,
+        albumBrowseId: String?,
+        durationMs: Long,
+        thumbnailUrl: String?,
+        isExplicit: Boolean,
+    ) = db.songDao().updateMetadata(videoId, title, artistsJson, albumName, albumBrowseId, durationMs, thumbnailUrl, isExplicit)
+    override suspend fun getSongById(videoId: String): SongEntity? = db.songDao().getById(videoId)
+    override suspend fun getAllSongs(): List<SongEntity> = db.songDao().getAllSongs()
+    override suspend fun setSongLiked(videoId: String, liked: Boolean, likedAtMs: Long) = db.songDao().setLiked(videoId, liked, likedAtMs)
+    override suspend fun setSongDisliked(videoId: String, disliked: Boolean) = db.songDao().setDisliked(videoId, disliked)
+    override suspend fun clearAllSongPreferenceFlags() = db.songDao().clearAllPreferenceFlags()
+
+    override suspend fun getPlaylist(playlistId: String): PlaylistEntity? = db.playlistDao().getPlaylist(playlistId)
+    override suspend fun getAllPlaylists(): List<PlaylistEntity> = db.playlistDao().getAllPlaylists()
+    override suspend fun upsertPlaylist(playlist: PlaylistEntity) = db.playlistDao().upsertPlaylist(playlist)
+    override suspend fun deletePlaylist(playlistId: String) = db.playlistDao().deletePlaylist(playlistId)
+    override suspend fun deleteRemoteYtmPlaylists() = db.playlistDao().deleteRemoteYtmPlaylists()
+    override suspend fun setPlaylistPinned(playlistId: String, pinned: Boolean, pinnedAtMs: Long) =
+        db.playlistDao().setPinned(playlistId, pinned, pinnedAtMs)
+    override suspend fun renamePlaylist(playlistId: String, title: String, description: String, updatedAtMs: Long) =
+        db.playlistDao().renamePlaylist(playlistId, title, description, updatedAtMs)
+    override suspend fun addSongToPlaylist(ref: PlaylistSongCrossRef) = db.playlistDao().addSongToPlaylist(ref)
+    override suspend fun removeSongFromPlaylist(playlistId: String, videoId: String) =
+        db.playlistDao().removeSongFromPlaylist(playlistId, videoId)
+    override suspend fun nextPlaylistPosition(playlistId: String): Int = db.playlistDao().nextPosition(playlistId)
+    override suspend fun getSongsInPlaylist(playlistId: String): List<SongEntity> = db.playlistDao().getSongsInPlaylist(playlistId)
+    override suspend fun getCrossRefsForPlaylist(playlistId: String): List<PlaylistSongCrossRef> =
+        db.playlistDao().getCrossRefsForPlaylist(playlistId)
+    override suspend fun getCrossRef(playlistId: String, videoId: String): PlaylistSongCrossRef? =
+        db.playlistDao().getCrossRef(playlistId, videoId)
+
+    override suspend fun getSubscribedArtist(browseId: String): SubscribedArtistEntity? = db.subscribedArtistDao().getById(browseId)
+    override suspend fun getAllSubscribedArtists(): List<SubscribedArtistEntity> = db.subscribedArtistDao().getAll()
+    override suspend fun upsertSubscribedArtist(artist: SubscribedArtistEntity) = db.subscribedArtistDao().upsert(artist)
+    override suspend fun deleteSubscribedArtist(browseId: String) = db.subscribedArtistDao().delete(browseId)
+    override suspend fun clearSubscribedArtists() = db.subscribedArtistDao().clearAll()
+
+    override suspend fun getSavedCollection(browseId: String): SavedCollectionEntity? = db.savedCollectionDao().getById(browseId)
+    override suspend fun getAllSavedCollections(): List<SavedCollectionEntity> = db.savedCollectionDao().getAll()
+    override suspend fun upsertSavedCollection(collection: SavedCollectionEntity) = db.savedCollectionDao().upsert(collection)
+    override suspend fun deleteSavedCollection(browseId: String) = db.savedCollectionDao().delete(browseId)
+    override suspend fun clearSavedCollections() = db.savedCollectionDao().clearAll()
+
+    override suspend fun insertHistory(entry: PlayHistoryEntity): Long = db.historyDao().insert(entry)
+    override suspend fun updateHistoryDuration(id: Long, listenedDurationMs: Long) =
+        db.historyDao().updateDuration(id, listenedDurationMs)
+    override suspend fun updateHistorySession(id: Long, playedAtMs: Long, listenedDurationMs: Long) =
+        db.historyDao().updateSession(id, playedAtMs, listenedDurationMs)
+    override suspend fun getLatestHistoryEntry(): PlayHistoryEntity? = db.historyDao().getLatestEntry()
+    override suspend fun clearHistory() = db.historyDao().clearAll()
+
+    override suspend fun upsertSearchHistory(entry: SearchHistoryEntity) = db.searchHistoryDao().upsert(entry)
+    override suspend fun pruneSearchHistory(maxEntries: Int) = db.searchHistoryDao().pruneOldest(maxEntries)
+    override suspend fun deleteSearchHistoryById(id: String) = db.searchHistoryDao().deleteById(id)
+    override suspend fun clearSearchHistory() = db.searchHistoryDao().clearAll()
+}
+
+private class YtMusicLibraryRemoteGateway(
     private val ytMusicRepository: YtMusicRepository,
+) : LibraryRemoteGateway {
+    override suspend fun setSubscribed(browseId: String, subscribe: Boolean): Boolean =
+        ytMusicRepository.setSubscribed(browseId, subscribe)
+    override suspend fun loadDetail(browseId: String): Result<DetailPage> = ytMusicRepository.loadDetail(browseId)
+    override suspend fun ratePlaylist(playlistId: String, like: Boolean): Boolean =
+        ytMusicRepository.ratePlaylist(playlistId, like = like)
+    override suspend fun setLike(videoId: String, status: LikeStatus): Boolean = ytMusicRepository.setLike(videoId, status)
+    override fun invalidateDetail(browseId: String) = ytMusicRepository.invalidateDetail(browseId)
+    override suspend fun renameRemotePlaylist(playlistId: String, title: String, description: String): Boolean =
+        ytMusicRepository.renameRemotePlaylist(playlistId, title, description)
+    override suspend fun removeSongFromRemotePlaylist(playlistId: String, videoId: String, setVideoId: String?): Boolean =
+        ytMusicRepository.removeSongFromRemotePlaylist(playlistId, videoId, setVideoId)
+    override suspend fun loadLikedSongs(continuation: String?): Result<Pair<List<Song>, String?>> =
+        ytMusicRepository.loadLikedSongs(continuation)
+    override suspend fun loadRemoteSavedAlbumsResult(): Result<Pair<List<ShelfItem.Album>, Boolean>> =
+        ytMusicRepository.loadRemoteSavedAlbumsResult()
+    override suspend fun loadRemoteSubscribedArtistsResult(): Result<Pair<List<ShelfItem.Artist>, Boolean>> =
+        ytMusicRepository.loadRemoteSubscribedArtistsResult()
+    override suspend fun loadRemoteLibraryResult(browseId: String): Result<LibraryBrowseResult> =
+        ytMusicRepository.loadRemoteLibraryResult(browseId)
+    override suspend fun createRemotePlaylist(title: String, description: String): String? =
+        ytMusicRepository.createRemotePlaylist(title, description)
+    override suspend fun deleteRemotePlaylist(playlistId: String): Boolean = ytMusicRepository.deleteRemotePlaylist(playlistId)
+    override suspend fun addSongToRemotePlaylistWithSetVideoId(playlistId: String, videoId: String): Pair<Boolean, String?> =
+        ytMusicRepository.addSongToRemotePlaylistWithSetVideoId(playlistId, videoId)
+}
+
+class LibraryRepository internal constructor(
+    private val store: LibraryStoreGateway,
+    private val remote: LibraryRemoteGateway,
     private val isSignedIn: () -> Boolean,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
-    val likedSongs: Flow<List<Song>> = db.songDao().observeLikedSongs().map { list ->
+    constructor(
+        db: MusicaDatabase,
+        ytMusicRepository: YtMusicRepository,
+        isSignedIn: () -> Boolean,
+    ) : this(
+        store = RoomLibraryStoreGateway(db),
+        remote = YtMusicLibraryRemoteGateway(ytMusicRepository),
+        isSignedIn = isSignedIn,
+    )
+
+    private val accountGeneration = AtomicLong(0L)
+    private val toggleGenSeq = AtomicLong(0L)
+    private val songToggleGen = ConcurrentHashMap<String, Long>()
+    private val artistToggleGen = ConcurrentHashMap<String, Long>()
+    private val collectionToggleGen = ConcurrentHashMap<String, Long>()
+    private val playlistMutationGen = ConcurrentHashMap<String, Long>()
+
+    val likedSongs: Flow<List<Song>> = store.observeLikedSongs().map { list ->
         list.map { it.toSong() }
-    }
+    }.flowOn(Dispatchers.Default)
 
-    val likedIds: Flow<Set<String>> = db.songDao().observeLikedIds().map { it.toSet() }
+    val likedIds: Flow<Set<String>> = store.observeLikedIds().map { it.toSet() }
+        .flowOn(Dispatchers.Default)
 
-    val dislikedIds: Flow<Set<String>> = db.songDao().observeDislikedIds().map { it.toSet() }
+    val dislikedIds: Flow<Set<String>> = store.observeDislikedIds().map { it.toSet() }
+        .flowOn(Dispatchers.Default)
 
-    val localPlaylists: Flow<List<UserPlaylist>> = db.playlistDao().observePlaylistsWithCounts().map { list ->
+    val localPlaylists: Flow<List<UserPlaylist>> = store.observePlaylistsWithCounts().map { list ->
         list.map { it.playlist.toUserPlaylist(it.songCount) }
-    }
+    }.flowOn(Dispatchers.Default)
 
-    val recentHistory: Flow<List<PlayEvent>> = db.historyDao().observeRecentHistory(200).map { rows ->
-        rows.mapNotNull { row ->
-            val song = row.song?.toSong() ?: return@mapNotNull null
-            PlayEvent(song = song, playedAtMs = row.history.playedAtMs, listenedDurationMs = row.history.listenedDurationMs)
-        }
-    }
+    val recentHistory: Flow<List<PlayEvent>> = store.observeRecentHistory(200).map { rows ->
+        mapHistoryRowsMemoized(rows)
+    }.flowOn(Dispatchers.Default)
 
     val recentlyPlayedSongs: Flow<List<Song>> = recentHistory.map { events ->
         events.map { it.song }.distinctBy { it.videoId }.take(20)
-    }
+    }.flowOn(Dispatchers.Default)
 
-    val allPlayEvents: Flow<List<PlayEvent>> = db.historyDao().observeAllHistory().map { rows ->
-        rows.mapNotNull { row ->
-            val song = row.song?.toSong() ?: return@mapNotNull null
-            PlayEvent(song = song, playedAtMs = row.history.playedAtMs, listenedDurationMs = row.history.listenedDurationMs)
-        }
-    }
+    val allPlayEvents: Flow<List<PlayEvent>> = store.observeAllHistory().map { rows ->
+        mapHistoryRowsMemoized(rows)
+    }.flowOn(Dispatchers.Default)
 
-    val recentSearchEntities: Flow<List<SearchHistoryEntity>> = db.searchHistoryDao().observeRecentEntities()
+    val recentSearchEntities: Flow<List<SearchHistoryEntity>> = store.observeRecentSearchEntities()
 
-    val subscribedArtistIds: Flow<Set<String>> = db.subscribedArtistDao().observeIds().map { it.toSet() }
+    val subscribedArtistIds: Flow<Set<String>> = store.observeSubscribedArtistIds().map { it.toSet() }
+        .flowOn(Dispatchers.Default)
 
-    val subscribedArtists: Flow<List<ShelfItem.Artist>> = db.subscribedArtistDao().observeAll().map { rows ->
+    val subscribedArtists: Flow<List<ShelfItem.Artist>> = store.observeSubscribedArtists().map { rows ->
         rows.map { row ->
             ShelfItem.Artist(
                 browseId = row.browseId,
@@ -77,11 +296,12 @@ class LibraryRepository(
                 thumbnailUrl = row.thumbnailUrl,
             )
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
-    val savedCollectionIds: Flow<Set<String>> = db.savedCollectionDao().observeIds().map { it.toSet() }
+    val savedCollectionIds: Flow<Set<String>> = store.observeSavedCollectionIds().map { it.toSet() }
+        .flowOn(Dispatchers.Default)
 
-    val savedCollections: Flow<List<ShelfItem>> = db.savedCollectionDao().observeAll().map { rows ->
+    val savedCollections: Flow<List<ShelfItem>> = store.observeSavedCollections().map { rows ->
         rows.map { row ->
             when (runCatching { BrowseType.valueOf(row.type) }.getOrDefault(BrowseType.ALBUM)) {
                 BrowseType.PLAYLIST -> ShelfItem.Playlist(
@@ -98,40 +318,79 @@ class LibraryRepository(
                 )
             }
         }
+    }.flowOn(Dispatchers.Default)
+
+    private fun mapHistoryRowsMemoized(rows: List<PlayHistoryWithSong>): List<PlayEvent> {
+        if (rows.isEmpty()) return emptyList()
+        val decodedSongs = HashMap<String, Song>(minOf(rows.size, 256))
+        val result = ArrayList<PlayEvent>(rows.size)
+        for (row in rows) {
+            val entity = row.song ?: continue
+            val song = decodedSongs.getOrPut(entity.videoId) { entity.toSong() }
+            result.add(
+                PlayEvent(
+                    song = song,
+                    playedAtMs = row.history.playedAtMs,
+                    listenedDurationMs = row.history.listenedDurationMs,
+                ),
+            )
+        }
+        return result
+    }
+
+    private suspend fun findPlaylistNormalized(playlistId: String): PlaylistEntity? {
+        val cleanId = playlistId.removePrefix("VL")
+        return store.getPlaylist(playlistId)
+            ?: if (cleanId != playlistId) store.getPlaylist(cleanId) else null
     }
 
     suspend fun togglePlaylistPin(playlistId: String) {
-        val current = db.playlistDao().getPlaylist(playlistId) ?: return
-        val nextPinned = !current.isPinned
-        db.playlistDao().setPinned(
-            playlistId = playlistId,
-            pinned = nextPinned,
-            pinnedAtMs = if (nextPinned) System.currentTimeMillis() else 0L,
-        )
+        store.withTransaction {
+            val current = findPlaylistNormalized(playlistId) ?: return@withTransaction
+            val nextPinned = !current.isPinned
+            store.setPlaylistPinned(
+                playlistId = current.playlistId,
+                pinned = nextPinned,
+                pinnedAtMs = if (nextPinned) clockMs() else 0L,
+            )
+        }
     }
 
     suspend fun toggleArtistSubscribed(browseId: String, name: String, thumbnailUrl: String?): Boolean {
-        val previous = db.subscribedArtistDao().getById(browseId)
-        val next = previous == null
-        if (next) {
-            db.subscribedArtistDao().upsert(
-                SubscribedArtistEntity(
-                    browseId = browseId,
-                    name = name,
-                    thumbnailUrl = thumbnailUrl,
-                    subscribedAtMs = System.currentTimeMillis(),
-                ),
-            )
-        } else {
-            db.subscribedArtistDao().delete(browseId)
+        val opAccountGen = accountGeneration.get()
+        val gen = toggleGenSeq.incrementAndGet()
+        artistToggleGen[browseId] = gen
+        val (previous, next) = store.withTransaction {
+            val prev = store.getSubscribedArtist(browseId)
+            val willSubscribe = prev == null
+            if (willSubscribe) {
+                store.upsertSubscribedArtist(
+                    SubscribedArtistEntity(
+                        browseId = browseId,
+                        name = name,
+                        thumbnailUrl = thumbnailUrl,
+                        subscribedAtMs = clockMs(),
+                    ),
+                )
+            } else {
+                store.deleteSubscribedArtist(browseId)
+            }
+            prev to willSubscribe
         }
         if (isSignedIn()) {
-            val remoteOk = ytMusicRepository.setSubscribed(browseId, next)
+            val remoteOk = remote.setSubscribed(browseId, next)
             if (!remoteOk) {
-                if (previous != null) {
-                    db.subscribedArtistDao().upsert(previous)
-                } else {
-                    db.subscribedArtistDao().delete(browseId)
+                if (artistToggleGen[browseId] == gen && accountGeneration.get() == opAccountGen) {
+                    store.withTransaction {
+                        if (artistToggleGen[browseId] != gen || accountGeneration.get() != opAccountGen) {
+                            return@withTransaction
+                        }
+                        if (previous != null) {
+                            store.upsertSubscribedArtist(previous)
+                        } else {
+                            store.deleteSubscribedArtist(browseId)
+                        }
+                    }
                 }
                 return false
             }
@@ -146,38 +405,51 @@ class LibraryRepository(
         subtitle: String?,
         thumbnailUrl: String?,
     ): Boolean {
-        val previous = db.savedCollectionDao().getById(browseId)
-        val next = previous == null
-        if (next) {
-            db.savedCollectionDao().upsert(
-                SavedCollectionEntity(
-                    browseId = browseId,
-                    type = type.name,
-                    title = title,
-                    subtitle = subtitle,
-                    thumbnailUrl = thumbnailUrl,
-                    savedAtMs = System.currentTimeMillis(),
-                ),
-            )
-        } else {
-            db.savedCollectionDao().delete(browseId)
+        val opAccountGen = accountGeneration.get()
+        val gen = toggleGenSeq.incrementAndGet()
+        collectionToggleGen[browseId] = gen
+        val (previous, next) = store.withTransaction {
+            val prev = store.getSavedCollection(browseId)
+            val willSave = prev == null
+            if (willSave) {
+                store.upsertSavedCollection(
+                    SavedCollectionEntity(
+                        browseId = browseId,
+                        type = type.name,
+                        title = title,
+                        subtitle = subtitle,
+                        thumbnailUrl = thumbnailUrl,
+                        savedAtMs = clockMs(),
+                    ),
+                )
+            } else {
+                store.deleteSavedCollection(browseId)
+            }
+            prev to willSave
         }
         if (isSignedIn()) {
             val remotePlaylistId = when {
                 type == BrowseType.ALBUM && browseId.startsWith("MPREb_") ->
-                    ytMusicRepository.loadDetail(browseId).getOrNull()?.audioPlaylistId
+                    remote.loadDetail(browseId).getOrNull()?.audioPlaylistId
                 else -> browseId
             }
             val remoteOk = if (!remotePlaylistId.isNullOrBlank()) {
-                ytMusicRepository.ratePlaylist(remotePlaylistId, like = next)
+                remote.ratePlaylist(remotePlaylistId, like = next)
             } else {
                 false
             }
             if (!remoteOk) {
-                if (previous != null) {
-                    db.savedCollectionDao().upsert(previous)
-                } else {
-                    db.savedCollectionDao().delete(browseId)
+                if (collectionToggleGen[browseId] == gen && accountGeneration.get() == opAccountGen) {
+                    store.withTransaction {
+                        if (collectionToggleGen[browseId] != gen || accountGeneration.get() != opAccountGen) {
+                            return@withTransaction
+                        }
+                        if (previous != null) {
+                            store.upsertSavedCollection(previous)
+                        } else {
+                            store.deleteSavedCollection(browseId)
+                        }
+                    }
                 }
                 return false
             }
@@ -186,22 +458,38 @@ class LibraryRepository(
     }
 
     suspend fun toggleDislike(song: Song): Boolean {
-        upsertSongMetadata(song)
-        val existing = db.songDao().getById(song.videoId)
-        val prevDisliked = existing?.isDisliked ?: false
-        val prevLiked = existing?.isLiked ?: false
-        val prevLikedAtMs = existing?.likedAtMs ?: 0L
-        val nowDisliked = !prevDisliked
-        db.songDao().setDisliked(song.videoId, nowDisliked)
+        val opAccountGen = accountGeneration.get()
+        val gen = toggleGenSeq.incrementAndGet()
+        songToggleGen[song.videoId] = gen
+        var prevDisliked = false
+        var prevLiked = false
+        var prevLikedAtMs = 0L
+        var nowDisliked = false
+        store.withTransaction {
+            upsertSongMetadataInternal(song)
+            val existing = store.getSongById(song.videoId)
+            prevDisliked = existing?.isDisliked ?: false
+            prevLiked = existing?.isLiked ?: false
+            prevLikedAtMs = existing?.likedAtMs ?: 0L
+            nowDisliked = !prevDisliked
+            store.setSongDisliked(song.videoId, nowDisliked)
+        }
         if (isSignedIn()) {
-            val remoteOk = ytMusicRepository.setLike(
+            val remoteOk = remote.setLike(
                 song.videoId,
                 if (nowDisliked) LikeStatus.DISLIKE else LikeStatus.INDIFFERENT,
             )
             if (!remoteOk) {
-                db.songDao().setDisliked(song.videoId, prevDisliked)
-                if (prevLiked) {
-                    db.songDao().setLiked(song.videoId, true, prevLikedAtMs)
+                if (songToggleGen[song.videoId] == gen && accountGeneration.get() == opAccountGen) {
+                    store.withTransaction {
+                        if (songToggleGen[song.videoId] != gen || accountGeneration.get() != opAccountGen) {
+                            return@withTransaction
+                        }
+                        store.setSongDisliked(song.videoId, prevDisliked)
+                        if (prevLiked) {
+                            store.setSongLiked(song.videoId, true, prevLikedAtMs)
+                        }
+                    }
                 }
                 return false
             }
@@ -212,42 +500,43 @@ class LibraryRepository(
     suspend fun renamePlaylist(playlistId: String, newTitle: String, description: String? = null): Boolean {
         val cleanTitle = newTitle.trim()
         if (cleanTitle.isEmpty()) return false
-        val cleanId = playlistId.removePrefix("VL")
-        val existing = db.playlistDao().getPlaylist(playlistId) ?: db.playlistDao().getPlaylist(cleanId)
-        val targetId = existing?.playlistId ?: playlistId
-        val nextDescription = description?.trim() ?: existing?.description.orEmpty()
-        db.playlistDao().renamePlaylist(
-            playlistId = targetId,
-            title = cleanTitle,
-            description = nextDescription,
-            updatedAtMs = System.currentTimeMillis(),
-        )
-        if (existing?.isRemoteYtm == true && isSignedIn()) {
-            val remoteOk = ytMusicRepository.renameRemotePlaylist(targetId, cleanTitle, nextDescription)
-            if (!remoteOk) {
-                db.playlistDao().renamePlaylist(
-                    playlistId = targetId,
-                    title = existing.title,
-                    description = existing.description,
-                    updatedAtMs = existing.updatedAtMs,
-                )
-                return false
-            }
+        val opAccountGen = accountGeneration.get()
+        var existing: PlaylistEntity? = null
+        var targetId = playlistId.removePrefix("VL")
+        var nextDescription = description?.trim().orEmpty()
+        var opMutationGen = 0L
+        store.withTransaction {
+            val found = findPlaylistNormalized(playlistId)
+            existing = found
+            targetId = found?.playlistId ?: playlistId.removePrefix("VL")
+            opMutationGen = toggleGenSeq.incrementAndGet()
+            playlistMutationGen[targetId] = opMutationGen
+            nextDescription = description?.trim() ?: found?.description.orEmpty()
+            store.renamePlaylist(
+                playlistId = targetId,
+                title = cleanTitle,
+                description = nextDescription,
+                updatedAtMs = clockMs(),
+            )
         }
-        return true
-    }
-
-    suspend fun removeSongFromPlaylist(playlistId: String, song: Song): Boolean {
-        val cleanId = playlistId.removePrefix("VL")
-        val existing = db.playlistDao().getPlaylist(playlistId) ?: db.playlistDao().getPlaylist(cleanId)
-        val targetId = existing?.playlistId ?: cleanId
-        val previousRef = db.playlistDao().getCrossRef(targetId, song.videoId)
-        db.playlistDao().removeSongFromPlaylist(targetId, song.videoId)
-        if (existing?.isRemoteYtm == true && isSignedIn()) {
-            val remoteOk = ytMusicRepository.removeSongFromRemotePlaylist(targetId, song.videoId, song.setVideoId)
+        val prev = existing
+        if (prev?.isRemoteYtm == true && isSignedIn()) {
+            val remoteOk = remote.renameRemotePlaylist(targetId, cleanTitle, nextDescription)
             if (!remoteOk) {
-                if (previousRef != null) {
-                    db.playlistDao().addSongToPlaylist(previousRef)
+                if (accountGeneration.get() == opAccountGen && playlistMutationGen[targetId] == opMutationGen) {
+                    store.withTransaction {
+                        if (accountGeneration.get() == opAccountGen &&
+                            playlistMutationGen[targetId] == opMutationGen &&
+                            store.getPlaylist(targetId) != null
+                        ) {
+                            store.renamePlaylist(
+                                playlistId = targetId,
+                                title = prev.title,
+                                description = prev.description,
+                                updatedAtMs = prev.updatedAtMs,
+                            )
+                        }
+                    }
                 }
                 return false
             }
@@ -257,124 +546,248 @@ class LibraryRepository(
 
     /**
      * Pulls remote YouTube Music account library state into local Room tables:
-     * - Liked Songs (`VLLM`, up to 2 pages)
+     * - Liked Songs (`VLLM`, paginated with cycle detection, preserving local timestamps & pruning remote unlikes)
      * - Saved Albums (`FEmusic_liked_albums`)
      * - Subscribed Artists (`FEmusic_library_corpus_artists`)
-     * - Writable Remote Playlists (`FEmusic_liked_playlists`) so they appear in PlaylistPickerSheet
+     * - Remote Playlists (`FEmusic_liked_playlists`)
+     *
+     * Safety invariants:
+     * - Destructive pruning of local rows is STRICTLY gated on `reachedEnd == true` so partial
+     *   paginations or truncated network responses never wipe page 2+ items (#12).
+     * - Guarded by [accountGeneration] so a slow sync from Account A never re-inserts data after
+     *   [clearSignedInAccountData] / account switch (#10, L-16).
+     * - Guarded by per-item optimistic toggle generations so in-flight user taps are never clobbered.
      */
     suspend fun syncFromYouTubeMusic() {
         if (!isSignedIn()) return
+        val syncAccountGen = accountGeneration.get()
+        // Capture baseline once before any remote sync section starts so optimistic user taps
+        // (like/dislike/subscribe/save) made while an earlier section is in flight are never clobbered.
+        val toggleBaseline = toggleGenSeq.get()
+
+        fun isSyncStillCurrent(): Boolean =
+            isSignedIn() && accountGeneration.get() == syncAccountGen
 
         // 1. Pull Liked Songs (VLLM)
-        runCatching {
+        try {
             val liked = mutableListOf<Song>()
+            val seenTokens = HashSet<String>()
             var cont: String? = null
             var pages = 0
-            do {
-                val (batch, next) = ytMusicRepository.loadLikedSongs(cont).getOrNull() ?: break
-                liked += batch
-                cont = next
+            var reachedEnd = false
+            while (pages < MAX_SYNC_PAGES) {
+                if (!isSyncStillCurrent()) return
+                val batchRes = remote.loadLikedSongs(cont)
+                val pair = batchRes.getOrNull() ?: break
+                liked += pair.first
                 pages++
-            } while (!cont.isNullOrBlank() && pages < 2)
+                val rawNext = pair.second?.takeIf { it.isNotBlank() }
+                if (rawNext == null) {
+                    reachedEnd = true
+                    break
+                }
+                if (!seenTokens.add(rawNext)) {
+                    reachedEnd = false
+                    break
+                }
+                cont = rawNext
+            }
 
-            val now = System.currentTimeMillis()
-            db.withTransaction {
+            if (!isSyncStillCurrent()) return
+            val now = clockMs()
+            val remoteLikedIds = liked.mapTo(HashSet(liked.size)) { it.videoId }
+            store.withTransaction {
+                if (!isSyncStillCurrent()) return@withTransaction
+                val existingById = store.getAllSongs().associateBy { it.videoId }
                 liked.forEachIndexed { idx, song ->
-                    upsertSongMetadata(song)
-                    db.songDao().setLiked(
+                    upsertSongMetadataInternal(song)
+                    if ((songToggleGen[song.videoId] ?: 0L) > toggleBaseline) return@forEachIndexed
+                    val prev = existingById[song.videoId]
+                    val preservedLikedAt = prev?.likedAtMs?.takeIf { prev.isLiked && it > 0L }
+                        ?: (now - idx * 1_000L)
+                    store.setSongLiked(
                         videoId = song.videoId,
                         liked = true,
-                        likedAtMs = now - idx * 1_000L,
+                        likedAtMs = preservedLikedAt,
                     )
                 }
+                if (reachedEnd) {
+                    existingById.values
+                        .filter { it.isLiked && it.videoId !in remoteLikedIds }
+                        .forEach { stale ->
+                            if ((songToggleGen[stale.videoId] ?: 0L) > toggleBaseline) return@forEach
+                            store.setSongLiked(stale.videoId, liked = false, likedAtMs = 0L)
+                        }
+                }
             }
-        }.onFailure { err ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             Log.w(TAG, "YTM liked songs sync failed: ${err.message}")
         }
 
+        if (!isSyncStillCurrent()) return
+
         // 2. Pull Saved Albums
-        runCatching {
-            val albums = ytMusicRepository.loadRemoteSavedAlbums().getOrDefault(emptyList())
-            val now = System.currentTimeMillis()
-            db.withTransaction {
-                albums.forEachIndexed { idx, album ->
-                    db.savedCollectionDao().upsert(
-                        SavedCollectionEntity(
-                            browseId = album.browseId,
-                            type = BrowseType.ALBUM.name,
-                            title = album.title,
-                            subtitle = album.subtitle,
-                            thumbnailUrl = album.thumbnailUrl,
-                            savedAtMs = now - idx * 1_000L,
-                        ),
-                    )
+        try {
+            val albumsRes = remote.loadRemoteSavedAlbumsResult()
+            val (albums, reachedEnd) = albumsRes.getOrNull() ?: (null to false)
+            if (albums != null && isSyncStillCurrent()) {
+                val now = clockMs()
+                val remoteIds = albums.mapTo(HashSet(albums.size)) { it.browseId }
+                store.withTransaction {
+                    if (!isSyncStillCurrent()) return@withTransaction
+                    val existingById = store.getAllSavedCollections().associateBy { it.browseId }
+                    albums.forEachIndexed { idx, album ->
+                        if ((collectionToggleGen[album.browseId] ?: 0L) > toggleBaseline) return@forEachIndexed
+                        val prev = existingById[album.browseId]
+                        store.upsertSavedCollection(
+                            SavedCollectionEntity(
+                                browseId = album.browseId,
+                                type = BrowseType.ALBUM.name,
+                                title = album.title,
+                                subtitle = album.subtitle,
+                                thumbnailUrl = album.thumbnailUrl,
+                                savedAtMs = prev?.savedAtMs?.takeIf { it > 0L } ?: (now - idx * 1_000L),
+                            ),
+                        )
+                    }
+                    if (reachedEnd) {
+                        existingById.values
+                            .filter { it.type == BrowseType.ALBUM.name && it.browseId !in remoteIds }
+                            .forEach { stale ->
+                                if ((collectionToggleGen[stale.browseId] ?: 0L) > toggleBaseline) return@forEach
+                                store.deleteSavedCollection(stale.browseId)
+                            }
+                    }
                 }
             }
-        }.onFailure { err ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             Log.w(TAG, "YTM saved albums sync failed: ${err.message}")
         }
 
+        if (!isSyncStillCurrent()) return
+
         // 3. Pull Subscribed Artists
-        runCatching {
-            val artists = ytMusicRepository.loadRemoteSubscribedArtists().getOrDefault(emptyList())
-            val now = System.currentTimeMillis()
-            db.withTransaction {
-                artists.forEachIndexed { idx, artist ->
-                    db.subscribedArtistDao().upsert(
-                        SubscribedArtistEntity(
-                            browseId = artist.browseId,
-                            name = artist.title,
-                            thumbnailUrl = artist.thumbnailUrl,
-                            subscribedAtMs = now - idx * 1_000L,
-                        ),
-                    )
+        try {
+            val artistsRes = remote.loadRemoteSubscribedArtistsResult()
+            val (artists, reachedEnd) = artistsRes.getOrNull() ?: (null to false)
+            if (artists != null && isSyncStillCurrent()) {
+                val now = clockMs()
+                val remoteIds = artists.mapTo(HashSet(artists.size)) { it.browseId }
+                store.withTransaction {
+                    if (!isSyncStillCurrent()) return@withTransaction
+                    val existingById = store.getAllSubscribedArtists().associateBy { it.browseId }
+                    artists.forEachIndexed { idx, artist ->
+                        if ((artistToggleGen[artist.browseId] ?: 0L) > toggleBaseline) return@forEachIndexed
+                        val prev = existingById[artist.browseId]
+                        store.upsertSubscribedArtist(
+                            SubscribedArtistEntity(
+                                browseId = artist.browseId,
+                                name = artist.title,
+                                thumbnailUrl = artist.thumbnailUrl,
+                                subscribedAtMs = prev?.subscribedAtMs?.takeIf { it > 0L } ?: (now - idx * 1_000L),
+                            ),
+                        )
+                    }
+                    if (reachedEnd) {
+                        existingById.values
+                            .filter { it.browseId !in remoteIds }
+                            .forEach { stale ->
+                                if ((artistToggleGen[stale.browseId] ?: 0L) > toggleBaseline) return@forEach
+                                store.deleteSubscribedArtist(stale.browseId)
+                            }
+                    }
                 }
             }
-        }.onFailure { err ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             Log.w(TAG, "YTM subscribed artists sync failed: ${err.message}")
         }
 
-        // 4. Pull Writable Remote YTM Playlists into local playlist table so PlaylistPickerSheet includes them
-        runCatching {
-            val shelves = ytMusicRepository.loadRemoteLibrary("FEmusic_liked_playlists").getOrDefault(emptyList())
-            val remotePlaylists = shelves.flatMap { it.items }
-                .filterIsInstance<ShelfItem.Playlist>()
-                .filter { pl ->
-                    val raw = pl.browseId.removePrefix("VL")
-                    raw.isNotBlank() && raw != "LM" && raw != "LL" && raw != "SE" && !raw.startsWith("RD")
-                }
-            val now = System.currentTimeMillis()
-            db.withTransaction {
-                remotePlaylists.forEachIndexed { idx, pl ->
-                    val cleanId = pl.browseId.removePrefix("VL")
-                    val existing = db.playlistDao().getPlaylist(cleanId)
-                    db.playlistDao().upsertPlaylist(
-                        PlaylistEntity(
-                            playlistId = cleanId,
-                            title = pl.title,
-                            description = existing?.description.orEmpty(),
-                            thumbnailUrl = pl.thumbnailUrl ?: existing?.thumbnailUrl,
-                            isRemoteYtm = true,
-                            updatedAtMs = existing?.updatedAtMs ?: (now - idx * 1_000L),
-                            isPinned = existing?.isPinned ?: false,
-                            pinnedAtMs = existing?.pinnedAtMs ?: 0L,
-                        ),
-                    )
+        if (!isSyncStillCurrent()) return
+
+        // 4. Pull Remote YTM Playlists
+        try {
+            val browseResult = remote.loadRemoteLibraryResult("FEmusic_liked_playlists").getOrNull()
+            if (browseResult != null && isSyncStillCurrent()) {
+                val remotePlaylists = browseResult.shelves.flatMap { it.items }
+                    .filterIsInstance<ShelfItem.Playlist>()
+                    .filter { pl ->
+                        val raw = pl.browseId.removePrefix("VL")
+                        raw.isNotBlank() && raw != "LM" && raw != "LL" && raw != "SE" && !raw.startsWith("RD")
+                    }
+                val remoteIds = remotePlaylists.mapTo(HashSet(remotePlaylists.size)) { it.browseId.removePrefix("VL") }
+                val now = clockMs()
+                store.withTransaction {
+                    if (!isSyncStillCurrent()) return@withTransaction
+                    val existingAll = store.getAllPlaylists()
+                    val existingById = existingAll.associateBy { it.playlistId }
+                    remotePlaylists.forEachIndexed { idx, pl ->
+                        val cleanId = pl.browseId.removePrefix("VL")
+                        if ((playlistMutationGen[cleanId] ?: 0L) > toggleBaseline) return@forEachIndexed
+                        val existing = existingById[cleanId]
+                        store.upsertPlaylist(
+                            PlaylistEntity(
+                                playlistId = cleanId,
+                                title = pl.title,
+                                description = existing?.description.orEmpty(),
+                                thumbnailUrl = pl.thumbnailUrl ?: existing?.thumbnailUrl,
+                                isRemoteYtm = true,
+                                updatedAtMs = existing?.updatedAtMs ?: (now - idx * 1_000L),
+                                isPinned = existing?.isPinned ?: false,
+                                pinnedAtMs = existing?.pinnedAtMs ?: 0L,
+                            ),
+                        )
+                    }
+                    if (browseResult.reachedEnd) {
+                        existingAll
+                            .filter {
+                                it.isRemoteYtm &&
+                                    !it.playlistId.startsWith("local_") &&
+                                    it.playlistId !in remoteIds &&
+                                    (playlistMutationGen[it.playlistId] ?: 0L) <= toggleBaseline
+                            }
+                            .forEach { stale -> store.deletePlaylist(stale.playlistId) }
+                    }
                 }
             }
-        }.onFailure { err ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             Log.w(TAG, "YTM remote playlists sync failed: ${err.message}")
         }
     }
 
-    suspend fun clearRemoteYtmPlaylists() {
-        db.playlistDao().deleteRemoteYtmPlaylists()
+    /**
+     * Clears all remote-synced account state (liked/disliked flags, saved collections,
+     * subscribed artists, and remote YTM playlists) on sign-out or account switch while
+     * preserving local-only playlists, downloads, and on-device listening history.
+     *
+     * Increments [accountGeneration] immediately so any in-flight sync or rollback from the
+     * previous account cannot write stale data back into Room.
+     */
+    suspend fun clearSignedInAccountData() {
+        accountGeneration.incrementAndGet()
+        songToggleGen.clear()
+        artistToggleGen.clear()
+        collectionToggleGen.clear()
+        playlistMutationGen.clear()
+        store.withTransaction {
+            store.deleteRemoteYtmPlaylists()
+            store.clearSubscribedArtists()
+            store.clearSavedCollections()
+            store.clearAllSongPreferenceFlags()
+        }
     }
 
-    suspend fun upsertSongMetadata(song: Song) {
-        val inserted = db.songDao().insertIgnore(SongEntity.fromSong(song))
+    private suspend fun upsertSongMetadataInternal(song: Song) {
+        val inserted = store.insertSongIgnore(SongEntity.fromSong(song))
         if (inserted == -1L) {
-            db.songDao().updateMetadata(
+            store.updateSongMetadata(
                 videoId = song.videoId,
                 title = song.title,
                 artistsJson = HttpClients.json.encodeToString(song.artists),
@@ -387,69 +800,131 @@ class LibraryRepository(
         }
     }
 
+    suspend fun upsertSongMetadata(song: Song) {
+        store.withTransaction {
+            upsertSongMetadataInternal(song)
+        }
+    }
+
     suspend fun toggleLike(song: Song): Boolean {
-        upsertSongMetadata(song)
-        val existing = db.songDao().getById(song.videoId)
-        val prevLiked = existing?.isLiked ?: false
-        val prevLikedAtMs = existing?.likedAtMs ?: 0L
-        val prevDisliked = existing?.isDisliked ?: false
-        val nowLiked = !prevLiked
-        db.songDao().setLiked(
-            videoId = song.videoId,
-            liked = nowLiked,
-            likedAtMs = if (nowLiked) System.currentTimeMillis() else 0L,
-        )
+        val opAccountGen = accountGeneration.get()
+        val gen = toggleGenSeq.incrementAndGet()
+        songToggleGen[song.videoId] = gen
+        var prevLiked = false
+        var prevLikedAtMs = 0L
+        var prevDisliked = false
+        var nowLiked = false
+        store.withTransaction {
+            upsertSongMetadataInternal(song)
+            val existing = store.getSongById(song.videoId)
+            prevLiked = existing?.isLiked ?: false
+            prevLikedAtMs = existing?.likedAtMs ?: 0L
+            prevDisliked = existing?.isDisliked ?: false
+            nowLiked = !prevLiked
+            store.setSongLiked(
+                videoId = song.videoId,
+                liked = nowLiked,
+                likedAtMs = if (nowLiked) clockMs() else 0L,
+            )
+        }
         if (isSignedIn()) {
-            val remoteOk = ytMusicRepository.setLike(
+            val remoteOk = remote.setLike(
                 song.videoId,
                 if (nowLiked) LikeStatus.LIKE else LikeStatus.INDIFFERENT,
             )
             if (!remoteOk) {
-                db.songDao().setLiked(
-                    videoId = song.videoId,
-                    liked = prevLiked,
-                    likedAtMs = prevLikedAtMs,
-                )
-                if (prevDisliked) {
-                    db.songDao().setDisliked(song.videoId, true)
+                if (songToggleGen[song.videoId] == gen && accountGeneration.get() == opAccountGen) {
+                    store.withTransaction {
+                        if (songToggleGen[song.videoId] != gen || accountGeneration.get() != opAccountGen) {
+                            return@withTransaction
+                        }
+                        store.setSongLiked(
+                            videoId = song.videoId,
+                            liked = prevLiked,
+                            likedAtMs = prevLikedAtMs,
+                        )
+                        if (prevDisliked) {
+                            store.setSongDisliked(song.videoId, true)
+                        }
+                    }
                 }
                 return false
             }
-            ytMusicRepository.invalidateDetail("VLLM")
+            remote.invalidateDetail("VLLM")
         }
         return true
     }
 
     suspend fun createPlaylistWithStatus(title: String, description: String = ""): PlaylistCreateResult {
+        val opAccountGen = accountGeneration.get()
         val signedIn = isSignedIn()
-        val remoteId = if (signedIn) ytMusicRepository.createRemotePlaylist(title, description) else null
+        val remoteId = if (signedIn) remote.createRemotePlaylist(title, description) else null
         val id = remoteId ?: "local_${UUID.randomUUID().toString().take(8)}"
         val entity = PlaylistEntity(
             playlistId = id,
             title = title.trim(),
             description = description.trim(),
             isRemoteYtm = remoteId != null,
+            updatedAtMs = clockMs(),
         )
-        db.playlistDao().upsertPlaylist(entity)
+        if (remoteId != null) {
+            store.withTransaction {
+                if (accountGeneration.get() != opAccountGen) return@withTransaction
+                playlistMutationGen[id] = toggleGenSeq.incrementAndGet()
+                store.upsertPlaylist(entity)
+            }
+        } else {
+            store.upsertPlaylist(entity)
+        }
         return PlaylistCreateResult(
             playlist = entity.toUserPlaylist(0),
             fellBackToLocal = signedIn && remoteId == null,
         )
     }
 
+    /** Creates a strictly local-only playlist (never calls remote YTM; Wave 2 hook for undo-delete restore). */
+    suspend fun createLocalOnlyPlaylist(title: String, description: String = ""): UserPlaylist {
+        val id = "local_${UUID.randomUUID().toString().take(8)}"
+        val entity = PlaylistEntity(
+            playlistId = id,
+            title = title.trim(),
+            description = description.trim(),
+            isRemoteYtm = false,
+            updatedAtMs = clockMs(),
+        )
+        store.upsertPlaylist(entity)
+        return entity.toUserPlaylist(0)
+    }
+
     suspend fun createPlaylist(title: String, description: String = ""): UserPlaylist =
         createPlaylistWithStatus(title, description).playlist
 
     suspend fun deletePlaylist(playlistId: String): Boolean {
-        val existing = db.playlistDao().getPlaylist(playlistId)
-        val existingRefs = if (existing != null) db.playlistDao().getCrossRefsForPlaylist(playlistId) else emptyList()
-        db.playlistDao().deletePlaylist(playlistId)
-        if (existing?.isRemoteYtm == true && isSignedIn()) {
-            val remoteOk = ytMusicRepository.deleteRemotePlaylist(playlistId)
+        val opAccountGen = accountGeneration.get()
+        var existing: PlaylistEntity? = null
+        var targetId = playlistId.removePrefix("VL")
+        var existingRefs: List<PlaylistSongCrossRef> = emptyList()
+        var opMutationGen = 0L
+        store.withTransaction {
+            val found = findPlaylistNormalized(playlistId)
+            existing = found
+            targetId = found?.playlistId ?: playlistId.removePrefix("VL")
+            opMutationGen = toggleGenSeq.incrementAndGet()
+            playlistMutationGen[targetId] = opMutationGen
+            existingRefs = if (found != null) store.getCrossRefsForPlaylist(targetId) else emptyList()
+            store.deletePlaylist(targetId)
+        }
+        val prev = existing
+        if (prev?.isRemoteYtm == true && isSignedIn()) {
+            val remoteOk = remote.deleteRemotePlaylist(targetId)
             if (!remoteOk) {
-                db.withTransaction {
-                    db.playlistDao().upsertPlaylist(existing)
-                    existingRefs.forEach { ref -> db.playlistDao().addSongToPlaylist(ref) }
+                if (accountGeneration.get() == opAccountGen && playlistMutationGen[targetId] == opMutationGen) {
+                    store.withTransaction {
+                        if (accountGeneration.get() == opAccountGen && playlistMutationGen[targetId] == opMutationGen) {
+                            store.upsertPlaylist(prev)
+                            existingRefs.forEach { ref -> store.addSongToPlaylist(ref) }
+                        }
+                    }
                 }
                 return false
             }
@@ -458,50 +933,95 @@ class LibraryRepository(
     }
 
     suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean {
+        val opAccountGen = accountGeneration.get()
         var previousPlaylist: PlaylistEntity? = null
         var previousRef: PlaylistSongCrossRef? = null
-        val remoteTarget = db.withTransaction {
-            val playlist = db.playlistDao().getPlaylist(playlistId) ?: return@withTransaction null
+        var targetId = playlistId.removePrefix("VL")
+        var addedPosition = 0
+        var assignedThumbnail: String? = null
+        val remoteTarget = store.withTransaction {
+            val playlist = findPlaylistNormalized(playlistId) ?: return@withTransaction null
+            targetId = playlist.playlistId
             previousPlaylist = playlist
-            previousRef = db.playlistDao().getCrossRef(playlistId, song.videoId)
-            upsertSongMetadata(song)
-            val nextPos = db.playlistDao().nextPosition(playlistId)
-            db.playlistDao().addSongToPlaylist(
+            previousRef = store.getCrossRef(targetId, song.videoId)
+            upsertSongMetadataInternal(song)
+            val nextPos = store.nextPlaylistPosition(targetId)
+            addedPosition = nextPos
+            store.addSongToPlaylist(
                 PlaylistSongCrossRef(
-                    playlistId = playlistId,
+                    playlistId = targetId,
                     videoId = song.videoId,
                     position = nextPos,
+                    setVideoId = song.setVideoId,
                 ),
             )
-            db.playlistDao().upsertPlaylist(
+            if (playlist.thumbnailUrl == null && !song.thumbnailUrl.isNullOrBlank()) {
+                assignedThumbnail = song.thumbnailUrl
+            }
+            store.upsertPlaylist(
                 playlist.copy(
                     thumbnailUrl = playlist.thumbnailUrl ?: song.thumbnailUrl,
-                    updatedAtMs = System.currentTimeMillis(),
+                    updatedAtMs = clockMs(),
                 ),
             )
             playlist.takeIf { it.isRemoteYtm }
         }
+        if (previousPlaylist == null) return false
         if (remoteTarget != null && isSignedIn()) {
-            val remoteOk = ytMusicRepository.addSongToRemotePlaylist(playlistId, song.videoId)
+            val (remoteOk, returnedSetVideoId) = remote.addSongToRemotePlaylistWithSetVideoId(
+                targetId,
+                song.videoId,
+            )
             if (!remoteOk) {
-                db.withTransaction {
-                    val prevRef = previousRef
-                    if (prevRef != null) {
-                        db.playlistDao().addSongToPlaylist(prevRef)
-                    } else {
-                        db.playlistDao().removeSongFromPlaylist(playlistId, song.videoId)
+                if (accountGeneration.get() == opAccountGen) {
+                    store.withTransaction {
+                        if (accountGeneration.get() != opAccountGen) return@withTransaction
+                        // Guard against concurrent playlist deletion (prevents FK crash & resurrection)
+                        // and preserve any newer title/pin mutations instead of overwriting with previousPlaylist.
+                        val currentPlaylist = store.getPlaylist(targetId) ?: return@withTransaction
+                        val prevRef = previousRef
+                        if (prevRef != null) {
+                            store.addSongToPlaylist(prevRef)
+                        } else {
+                            store.removeSongFromPlaylist(targetId, song.videoId)
+                        }
+                        if (assignedThumbnail != null && currentPlaylist.thumbnailUrl == assignedThumbnail) {
+                            store.upsertPlaylist(
+                                currentPlaylist.copy(
+                                    thumbnailUrl = previousPlaylist?.thumbnailUrl,
+                                ),
+                            )
+                        }
                     }
-                    previousPlaylist?.let { db.playlistDao().upsertPlaylist(it) }
                 }
                 return false
+            }
+            if (!returnedSetVideoId.isNullOrBlank() && accountGeneration.get() == opAccountGen) {
+                store.withTransaction {
+                    if (accountGeneration.get() != opAccountGen) return@withTransaction
+                    if (store.getPlaylist(targetId) == null) return@withTransaction
+                    store.addSongToPlaylist(
+                        PlaylistSongCrossRef(
+                            playlistId = targetId,
+                            videoId = song.videoId,
+                            position = addedPosition,
+                            setVideoId = returnedSetVideoId,
+                        ),
+                    )
+                }
             }
         }
         return true
     }
 
     suspend fun loadLocalPlaylistDetail(playlistId: String): DetailPage? {
-        val entity = db.playlistDao().getPlaylist(playlistId) ?: return null
-        val tracks = db.playlistDao().getSongsInPlaylist(playlistId).map { it.toSong() }
+        val entity = findPlaylistNormalized(playlistId) ?: return null
+        val targetId = entity.playlistId
+        val refsByVideoId = store.getCrossRefsForPlaylist(targetId).associateBy { it.videoId }
+        val tracks = store.getSongsInPlaylist(targetId).map { songEntity ->
+            val setId = refsByVideoId[songEntity.videoId]?.setVideoId
+            songEntity.toSong().copy(setVideoId = setId)
+        }
         return DetailPage(
             browseId = entity.playlistId,
             type = BrowseType.PLAYLIST,
@@ -515,11 +1035,11 @@ class LibraryRepository(
 
     suspend fun startPlaySession(
         song: Song,
-        playedAtMs: Long = System.currentTimeMillis(),
+        playedAtMs: Long = clockMs(),
         initialListenedMs: Long = 0L,
-    ): Long {
-        upsertSongMetadata(song)
-        return db.historyDao().insert(
+    ): Long = store.withTransaction {
+        upsertSongMetadataInternal(song)
+        store.insertHistory(
             PlayHistoryEntity(
                 videoId = song.videoId,
                 playedAtMs = playedAtMs,
@@ -530,12 +1050,12 @@ class LibraryRepository(
 
     suspend fun updatePlaySessionDuration(historyRowId: Long, listenedMs: Long) {
         if (historyRowId <= 0L) return
-        db.historyDao().updateDuration(historyRowId, listenedMs.coerceAtLeast(0L))
+        store.updateHistoryDuration(historyRowId, listenedMs.coerceAtLeast(0L))
     }
 
     suspend fun refreshPlaySession(historyRowId: Long, playedAtMs: Long, listenedMs: Long) {
         if (historyRowId <= 0L) return
-        db.historyDao().updateSession(
+        store.updateHistorySession(
             id = historyRowId,
             playedAtMs = playedAtMs,
             listenedDurationMs = listenedMs.coerceAtLeast(0L),
@@ -543,7 +1063,7 @@ class LibraryRepository(
     }
 
     suspend fun getLatestPlaySession(): com.music.musica.playback.LatestHistorySession? =
-        db.historyDao().getLatestEntry()?.let { entry ->
+        store.getLatestHistoryEntry()?.let { entry ->
             com.music.musica.playback.LatestHistorySession(
                 rowId = entry.id,
                 videoId = entry.videoId,
@@ -556,50 +1076,70 @@ class LibraryRepository(
         startPlaySession(song = song, initialListenedMs = listenedMs)
 
     suspend fun clearHistory() {
-        db.historyDao().clearAll()
+        store.clearHistory()
     }
 
-    suspend fun recordSearchEntity(item: com.music.musica.core.model.ShelfItem) {
-        val entity = SearchHistoryEntity.fromShelfItem(item)
+    suspend fun recordSearchEntity(item: ShelfItem) {
+        val entity = SearchHistoryEntity.fromShelfItem(item, searchedAtMs = clockMs())
         if (entity.id.isNotBlank() && entity.title.isNotBlank()) {
-            db.searchHistoryDao().upsert(entity)
+            store.withTransaction {
+                store.upsertSearchHistory(entity)
+                store.pruneSearchHistory(MAX_SEARCH_HISTORY_ENTRIES)
+            }
         }
     }
 
     suspend fun recordSearchEntity(entity: SearchHistoryEntity) {
         if (entity.id.isNotBlank() && entity.title.isNotBlank()) {
-            db.searchHistoryDao().upsert(entity.copy(searchedAtMs = System.currentTimeMillis()))
+            store.withTransaction {
+                store.upsertSearchHistory(entity.copy(searchedAtMs = clockMs()))
+                store.pruneSearchHistory(MAX_SEARCH_HISTORY_ENTRIES)
+            }
         }
     }
 
     suspend fun deleteRecentSearch(id: String) {
-        db.searchHistoryDao().deleteById(id)
+        store.deleteSearchHistoryById(id)
     }
 
     suspend fun clearSearchHistory() {
-        db.searchHistoryDao().clearAll()
+        store.clearSearchHistory()
     }
 
-    fun observeReplay(period: ReplayPeriod): Flow<ReplaySummary> = allPlayEvents.map { events ->
+    fun observeReplay(period: ReplayPeriod): Flow<ReplaySummary> {
         val sinceMs = when (period) {
             ReplayPeriod.THIS_MONTH -> Calendar.getInstance().apply {
+                timeInMillis = clockMs()
                 set(Calendar.DAY_OF_MONTH, 1)
                 set(Calendar.HOUR_OF_DAY, 0)
                 set(Calendar.MINUTE, 0)
                 set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
             }.timeInMillis
             ReplayPeriod.THIS_YEAR -> Calendar.getInstance().apply {
+                timeInMillis = clockMs()
                 set(Calendar.DAY_OF_YEAR, 1)
                 set(Calendar.HOUR_OF_DAY, 0)
                 set(Calendar.MINUTE, 0)
                 set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
             }.timeInMillis
             ReplayPeriod.ALL_TIME -> 0L
         }
-        HistoryReplayAggregator.summarize(events, sinceMs = sinceMs)
+        val historyFlow = if (sinceMs > 0L) {
+            store.observeHistorySince(sinceMs)
+        } else {
+            store.observeAllHistory()
+        }
+        return historyFlow.map { rows ->
+            val events = mapHistoryRowsMemoized(rows)
+            HistoryReplayAggregator.summarize(events, sinceMs = sinceMs)
+        }.flowOn(Dispatchers.Default)
     }
 
     private companion object {
         const val TAG = "MusicaLibrary"
+        const val MAX_SYNC_PAGES = 20
+        const val MAX_SEARCH_HISTORY_ENTRIES = 100
     }
 }
