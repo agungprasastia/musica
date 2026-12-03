@@ -195,12 +195,16 @@ fun MiniPlayer(
                 )
                 .pointerInput(reduceAnimation) {
                     val velocityTracker = VelocityTracker()
+                    var trackedX = 0f
+                    var trackedY = 0f
                     var axisLocked = 0 // 0 = undecided, 1 = horizontal, 2 = vertical
                     var continuousPull = false
                     try {
                         detectDragGestures(
                             onDragStart = {
                                 velocityTracker.resetTracking()
+                                trackedX = 0f
+                                trackedY = 0f
                                 axisLocked = 0
                                 continuousPull = false
                                 liveDragX = dragOffsetX.value
@@ -262,7 +266,9 @@ fun MiniPlayer(
                                 }
                             },
                             onDrag = { change, dragAmount ->
-                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                trackedX += dragAmount.x
+                                trackedY += dragAmount.y
+                                velocityTracker.addPosition(change.uptimeMillis, androidx.compose.ui.geometry.Offset(trackedX, trackedY))
                                 if (axisLocked == 0) {
                                     axisLocked = if (abs(dragAmount.x) > abs(dragAmount.y) * 1.15f) 1 else 2
                                 }

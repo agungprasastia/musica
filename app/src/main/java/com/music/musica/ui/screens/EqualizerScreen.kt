@@ -595,7 +595,7 @@ private fun TonePad(
     var draftX by remember { androidx.compose.runtime.mutableIntStateOf(x) }
     var draftY by remember { androidx.compose.runtime.mutableIntStateOf(y) }
     var dragging by remember { androidx.compose.runtime.mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(x, y, dragging) {
+    androidx.compose.runtime.LaunchedEffect(x, y) {
         if (!dragging) {
             draftX = x
             draftY = y
@@ -819,7 +819,7 @@ private fun BandSliders(
         }
     }
     var activeDragCount by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    androidx.compose.runtime.LaunchedEffect(bands, activeDragCount) {
+    androidx.compose.runtime.LaunchedEffect(bands) {
         if (activeDragCount == 0) {
             for (i in 0 until EqLayout.MANUAL_COUNT) {
                 draftBands[i] = bands.getOrElse(i) { 0f }
@@ -1042,7 +1042,7 @@ private fun BalanceControl(
     val knobStroke = if (isDark) Color.Transparent else Color.Black.copy(alpha = 0.12f)
     var draftBalance by remember { androidx.compose.runtime.mutableFloatStateOf(balance) }
     var dragging by remember { androidx.compose.runtime.mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(balance, dragging) {
+    androidx.compose.runtime.LaunchedEffect(balance) {
         if (!dragging) draftBalance = balance
     }
     val currentOnChange by rememberUpdatedState(onChange)
@@ -1205,7 +1205,6 @@ private val PAD_HEIGHT = 220.dp
 private val PUCK_RADIUS = 18.dp
 private val DOT_RADIUS = 2.5.dp
 private val FADER_HEIGHT = 150.dp
-private val FADER_WIDTH = 34.dp
 private val TRACK_WIDTH = 5.dp
 private val KNOB_RADIUS = 10.dp
 private const val ZERO_DETENT_DB = 0.6f

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">Musica</string>
 
     <!-- Bottom Navigation Tabs -->
@@ -161,7 +161,6 @@
     <string name="player_queue">Playing Next</string>
     <string name="player_lyrics">Lyrics</string>
     <string name="player_autoplay">Autoplay</string>
-    <string name="player_autoplay_subtitle">Keep playing similar tracks when the queue ends</string>
     <string name="player_speed_title">Playback Speed</string>
     <string name="player_sleep_timer">Sleep Timer</string>
     <string name="player_sleep_off">Off</string>
@@ -404,19 +403,21 @@
     <string name="auth_session_save_failed">Could not securely save your session. Please try signing in again.</string>
     <string name="settings_backup_scope_note">Plaintext JSON backup includes settings, likes, playlists, history, saved collections, and followed artists. Offline downloads, search history, cached lyrics, and playback queue are not included.</string>
     <string name="backup_import_dialog_title">Choose Import Mode</string>
-    <string name="backup_import_dialog_summary">Backup v%1$d contains %2$d songs, %3$d playlists, and %4$d history entries. Merge keeps existing local items; Replace clears local library data before restoring.</string>
+    <string name="backup_import_dialog_summary" tools:ignore="PluralsCandidate">Backup v%1$d contains %2$d songs, %3$d playlists, and %4$d history entries. Merge keeps existing local items; Replace clears local library data before restoring.</string>
+    <string name="backup_import_dialog_summary_with_skipped">Backup v%1$d — Songs: %2$d, Playlists: %3$d, History: %4$d (skipped: %5$d). Merge keeps existing local items; Replace clears local library data before restoring.</string>
     <string name="backup_import_mode_merge">Merge</string>
     <string name="backup_import_mode_replace">Replace</string>
-    <string name="backup_import_success_detail">Restored %1$d songs, %2$d playlists, and %3$d history entries.</string>
+    <string name="backup_import_success_detail" tools:ignore="PluralsCandidate">Restored %1$d songs, %2$d playlists, and %3$d history entries.</string>
+    <string name="backup_import_success_detail_with_skipped">Restored — Songs: %1$d, Playlists: %2$d, History: %3$d (skipped: %4$d).</string>
     <string name="backup_import_unsupported_version">Backup v%1$d is newer than supported (max v%2$d). Please update Musica.</string>
     <string name="backup_import_file_too_large">Backup file is too large (max %1$d MB).</string>
     <string name="backup_import_failed_detail">Import failed: %1$s</string>
+    <string name="db_recovery_notice">Local library database was repaired after a storage error. You can restore a backup from Settings.</string>
     <string name="library_sync_action_failed">Couldn\'t sync change with YouTube Music. Reverted locally.</string>
     <string name="library_playlist_created_local_only">Saved locally — couldn\'t sync playlist to YouTube Music.</string>
     <string name="pagination_load_more_failed">Couldn\'t load more items.</string>
 
     <!-- Extended Player & UI Strings -->
-    <string name="player_autoplay_off_hint">Autoplay is turned off</string>
     <string name="player_sleep_fade_out">Fade out audio</string>
     <string name="detail_filter_tracks">Filter tracks…</string>
     <string name="detail_top_songs">Top Songs</string>

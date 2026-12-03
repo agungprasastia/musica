@@ -49,7 +49,8 @@ fun UpdateAvailableDialog(
 
     LiquidGlassDialog(
         hazeState = hazeState,
-        onDismiss = { if (!isBusy) onDismiss() },
+        onDismiss = onDismiss,
+        dismissible = !isBusy,
         title = stringResource(R.string.update_available_title),
         actions = {
             when (downloadState) {

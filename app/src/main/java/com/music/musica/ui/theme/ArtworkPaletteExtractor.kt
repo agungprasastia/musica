@@ -15,14 +15,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.palette.graphics.Palette
+import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
+import com.music.musica.core.model.upsizeArtworkUrl
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.max
@@ -52,44 +57,61 @@ object ArtworkPaletteMath {
 
     fun derivePalette(seed: Color, dark: Boolean): ArtworkPalette {
         val (h, s, l) = rgbToHsl(seed)
-        val usableSat = if (s < 0.08f) 0.14f else s.coerceIn(0.22f, 0.78f)
+        val isNeutral = s < NEUTRAL_SATURATION_THRESHOLD
 
-        val bg = if (dark) {
-            hslToColor(h, (usableSat * 0.65f).coerceIn(0.12f, 0.55f), 0.09f)
+        val bg: Color
+        val wash: Color
+        val elevated: Color
+        val rawAccent: Color
+        val mesh: List<Color>
+
+        if (isNeutral) {
+            // Preserve achromatic / B&W cover art without forcing a red/maroon hue tint.
+            bg = if (dark) hslToColor(0f, 0f, 0.09f) else hslToColor(0f, 0f, 0.94f)
+            wash = if (dark) hslToColor(0f, 0f, 0.16f) else hslToColor(0f, 0f, 0.87f)
+            elevated = if (dark) hslToColor(0f, 0f, 0.19f) else hslToColor(0f, 0f, 0.99f)
+            rawAccent = if (dark) hslToColor(0f, 0f, 0.86f) else hslToColor(0f, 0f, 0.24f)
+            mesh = listOf(
+                hslToColor(0f, 0f, 0.26f),
+                hslToColor(0f, 0f, 0.20f),
+                hslToColor(0f, 0f, 0.15f),
+                hslToColor(0f, 0f, 0.10f),
+            )
         } else {
-            hslToColor(h, (usableSat * 0.45f).coerceIn(0.08f, 0.40f), 0.94f)
+            val usableSat = s.coerceIn(0.22f, 0.78f)
+            bg = if (dark) {
+                hslToColor(h, (usableSat * 0.65f).coerceIn(0.12f, 0.55f), 0.09f)
+            } else {
+                hslToColor(h, (usableSat * 0.45f).coerceIn(0.08f, 0.40f), 0.94f)
+            }
+            wash = if (dark) {
+                hslToColor(h, (usableSat * 0.75f).coerceIn(0.16f, 0.62f), 0.16f)
+            } else {
+                hslToColor(h, (usableSat * 0.50f).coerceIn(0.10f, 0.45f), 0.87f)
+            }
+            elevated = if (dark) {
+                hslToColor(h, (usableSat * 0.55f).coerceIn(0.10f, 0.45f), 0.19f)
+            } else {
+                hslToColor(h, (usableSat * 0.35f).coerceIn(0.08f, 0.32f), 0.99f)
+            }
+            rawAccent = if (dark) {
+                hslToColor(h, usableSat.coerceIn(0.45f, 0.88f), max(l, 0.64f).coerceAtMost(0.76f))
+            } else {
+                hslToColor(h, usableSat.coerceIn(0.50f, 0.88f), min(l, 0.42f).coerceAtLeast(0.32f))
+            }
+            val meshSat = usableSat.coerceIn(0.35f, 0.82f)
+            mesh = listOf(
+                hslToColor(h, meshSat, 0.28f),
+                hslToColor((h + 36f) % 360f, (meshSat * 0.9f).coerceAtMost(0.85f), 0.20f),
+                hslToColor((h + 324f) % 360f, (meshSat * 0.85f).coerceAtMost(0.80f), 0.17f),
+                hslToColor((h + 18f) % 360f, (meshSat * 0.6f).coerceAtMost(0.65f), 0.11f),
+            )
         }
 
-        val wash = if (dark) {
-            hslToColor(h, (usableSat * 0.75f).coerceIn(0.16f, 0.62f), 0.16f)
-        } else {
-            hslToColor(h, (usableSat * 0.50f).coerceIn(0.10f, 0.45f), 0.87f)
-        }
-
-        val elevated = if (dark) {
-            hslToColor(h, (usableSat * 0.55f).coerceIn(0.10f, 0.45f), 0.19f)
-        } else {
-            hslToColor(h, (usableSat * 0.35f).coerceIn(0.08f, 0.32f), 0.99f)
-        }
-
-        val rawAccent = if (dark) {
-            hslToColor(h, usableSat.coerceIn(0.45f, 0.88f), max(l, 0.64f).coerceAtMost(0.76f))
-        } else {
-            hslToColor(h, usableSat.coerceIn(0.50f, 0.88f), min(l, 0.42f).coerceAtLeast(0.32f))
-        }
         val accent = ensureContrast(rawAccent, bg, target = 4.5f, lighten = dark)
-
         val onBg = if (dark) Color.White else Color(0xFF111113)
         val onBgVariant = if (dark) Color.White.copy(alpha = 0.72f) else Color(0xFF424246)
         val divider = if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.10f)
-
-        val meshSat = usableSat.coerceIn(0.35f, 0.82f)
-        val mesh = listOf(
-            hslToColor(h, meshSat, 0.28f),
-            hslToColor((h + 36f) % 360f, (meshSat * 0.9f).coerceAtMost(0.85f), 0.20f),
-            hslToColor((h + 324f) % 360f, (meshSat * 0.85f).coerceAtMost(0.80f), 0.17f),
-            hslToColor((h + 18f) % 360f, (meshSat * 0.6f).coerceAtMost(0.65f), 0.11f),
-        )
 
         return ArtworkPalette(
             background = bg,
@@ -102,6 +124,8 @@ object ArtworkPaletteMath {
             meshColors = mesh,
         )
     }
+
+    private const val NEUTRAL_SATURATION_THRESHOLD = 0.08f
 
     private fun ensureContrast(color: Color, bg: Color, target: Float, lighten: Boolean): Color {
         if (contrastRatio(color, bg) >= target) return color
@@ -154,7 +178,100 @@ object ArtworkPaletteMath {
     }
 }
 
-private val artworkSeedCache = ConcurrentHashMap<String, Color>()
+private const val ARTWORK_SEED_LRU_MAX = 160
+private const val SHARED_BITMAP_LRU_MAX = 32
+private const val SHARED_DECODE_SIZE_PX = 128
+
+private fun <V> boundedLruMap(maxEntries: Int): MutableMap<String, V> = Collections.synchronizedMap(
+    object : LinkedHashMap<String, V>(maxEntries + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>?): Boolean =
+            size > maxEntries
+    },
+)
+
+/**
+ * Unified single-flight Coil artwork decode + bounded LRU bitmap cache shared across
+ * [rememberArtworkPalette], `rememberArtworkTopBandLuminance`, `ArtworkMeshBackdrop`, and
+ * `FullArtworkBlurBackdrop` — collapsing 4 redundant decodes per track change into 1.
+ */
+internal object SharedArtworkBitmapCache {
+    private val bitmaps = boundedLruMap<Bitmap>(SHARED_BITMAP_LRU_MAX)
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
+
+    fun peek(imageUrl: String?): Bitmap? {
+        if (imageUrl.isNullOrBlank()) return null
+        val key = canonicalKey(imageUrl)
+        return bitmaps[key]?.takeUnless { it.isRecycled }
+    }
+
+    suspend fun getOrDecode(context: PlatformContext, imageUrl: String): Bitmap? {
+        val key = canonicalKey(imageUrl)
+        while (true) {
+            bitmaps[key]?.takeUnless { it.isRecycled }?.let { return it }
+
+            val mine = CompletableDeferred<Bitmap?>()
+            val existing = inFlight.putIfAbsent(key, mine)
+            if (existing != null) {
+                try {
+                    return existing.await()?.takeUnless { it.isRecycled }
+                } catch (ce: CancellationException) {
+                    if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != true) {
+                        throw ce
+                    }
+                    inFlight.remove(key, existing)
+                    // Winning caller was cancelled (e.g., tab switch); loop and start a fresh decode.
+                    continue
+                }
+            }
+
+            var decoded: Bitmap? = null
+            var cancelledByCaller = false
+            try {
+                decoded = withContext(Dispatchers.IO) {
+                    val request = ImageRequest.Builder(context)
+                        .data(key)
+                        .size(SHARED_DECODE_SIZE_PX)
+                        .allowHardware(false)
+                        .build()
+                    val result = SingletonImageLoader.get(context).execute(request)
+                    (result as? SuccessResult)?.image?.toBitmap()?.takeUnless { it.isRecycled }
+                }
+                if (decoded != null) {
+                    bitmaps[key] = decoded
+                }
+                return decoded
+            } catch (ce: CancellationException) {
+                cancelledByCaller = true
+                // Remove from inFlight BEFORE cancelling `mine` so immediate/unconfined waiters
+                // waking inline cannot re-observe the cancelled Deferred and spin indefinitely.
+                inFlight.remove(key, mine)
+                mine.cancel(ce)
+                throw ce
+            } catch (_: Throwable) {
+                return null
+            } finally {
+                inFlight.remove(key, mine)
+                if (!cancelledByCaller) {
+                    mine.complete(decoded)
+                }
+            }
+        }
+    }
+
+    fun clear() {
+        bitmaps.clear()
+    }
+
+    private fun canonicalKey(imageUrl: String): String =
+        upsizeArtworkUrl(imageUrl, 544) ?: imageUrl
+}
+
+private val artworkSeedCache = boundedLruMap<Color>(ARTWORK_SEED_LRU_MAX)
+
+internal fun clearArtworkPaletteCache() {
+    artworkSeedCache.clear()
+    SharedArtworkBitmapCache.clear()
+}
 
 @Composable
 fun rememberArtworkPalette(
@@ -175,15 +292,9 @@ fun rememberArtworkPalette(
             seed = it
             return@LaunchedEffect
         }
-        val extracted = withContext(Dispatchers.IO) {
+        val bitmap = SharedArtworkBitmapCache.getOrDecode(context, imageUrl) ?: return@LaunchedEffect
+        val extracted = withContext(Dispatchers.Default) {
             runCatching {
-                val request = ImageRequest.Builder(context)
-                    .data(imageUrl)
-                    .size(64)
-                    .allowHardware(false)
-                    .build()
-                val result = SingletonImageLoader.get(context).execute(request)
-                val bitmap: Bitmap = (result as? SuccessResult)?.image?.toBitmap() ?: return@runCatching null
                 val pal = Palette.from(bitmap).maximumColorCount(8).generate()
                 val rgb = pal.vibrantSwatch?.rgb
                     ?: pal.dominantSwatch?.rgb
@@ -193,7 +304,6 @@ fun rememberArtworkPalette(
             }.getOrNull()
         }
         if (extracted != null) {
-            if (artworkSeedCache.size > 160) artworkSeedCache.clear()
             artworkSeedCache[imageUrl] = extracted
             seed = extracted
         }

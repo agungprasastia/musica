@@ -584,9 +584,4 @@ object LyricsShareCardRenderer {
         context.startActivity(chooser)
         true
     }.getOrDefault(false)
-
-    fun sharePng(context: Context, bitmap: Bitmap, songTitle: String): Boolean {
-        val uri = writeSharePng(context, bitmap) ?: return false
-        return launchShareChooser(context, uri, songTitle)
-    }
 }

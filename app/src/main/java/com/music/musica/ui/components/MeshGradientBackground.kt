@@ -39,29 +39,38 @@ import androidx.compose.ui.unit.IntSize
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
-import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
-import coil3.request.ImageRequest
-import coil3.request.SuccessResult
-import coil3.request.allowHardware
-import coil3.toBitmap
 import com.music.musica.core.model.PlayerTheme
-import com.music.musica.core.model.upsizeArtworkUrl
 import com.music.musica.ui.theme.DefaultMeshDarkColors
+import com.music.musica.ui.theme.SharedArtworkBitmapCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Collections
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val blurredMeshCache = ConcurrentHashMap<String, ImageBitmap>()
-private val fullBlurBackdropCache = ConcurrentHashMap<String, ImageBitmap>()
-private val topBandLuminanceCache = ConcurrentHashMap<String, Float>()
+private fun <V> boundedBackdropLru(maxEntries: Int): MutableMap<String, V> = Collections.synchronizedMap(
+    object : LinkedHashMap<String, V>(maxEntries + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>?): Boolean =
+            size > maxEntries
+    },
+)
+
+private val blurredMeshCache = boundedBackdropLru<ImageBitmap>(48)
+private val fullBlurBackdropCache = boundedBackdropLru<ImageBitmap>(32)
+private val topBandLuminanceCache = boundedBackdropLru<Float>(64)
+
+internal fun clearBackdropCaches() {
+    blurredMeshCache.clear()
+    fullBlurBackdropCache.clear()
+    topBandLuminanceCache.clear()
+    SharedArtworkBitmapCache.clear()
+}
 
 /**
  * Three selectable Now Playing backdrops:
@@ -136,20 +145,11 @@ fun rememberArtworkTopBandLuminance(imageUrl: String?): Float {
             luminance = it
             return@LaunchedEffect
         }
-        val measured = withContext(Dispatchers.IO) {
-            runCatching {
-                val req = ImageRequest.Builder(context)
-                    .data(upsizeArtworkUrl(imageUrl, 96))
-                    .size(48)
-                    .allowHardware(false)
-                    .build()
-                val res = SingletonImageLoader.get(context).execute(req)
-                val bmp = (res as? SuccessResult)?.image?.toBitmap() ?: return@runCatching null
-                computeTopBandRelativeLuminance(bmp)
-            }.getOrNull()
+        val bmp = SharedArtworkBitmapCache.getOrDecode(context, imageUrl) ?: return@LaunchedEffect
+        val measured = withContext(Dispatchers.Default) {
+            runCatching { computeTopBandRelativeLuminance(bmp) }.getOrNull()
         }
         if (measured != null) {
-            if (topBandLuminanceCache.size > 64) topBandLuminanceCache.clear()
             topBandLuminanceCache[imageUrl] = measured
             luminance = measured
         }
@@ -178,20 +178,11 @@ private fun ArtworkMeshBackdrop(
             texture = it
             return@LaunchedEffect
         }
-        val built = withContext(Dispatchers.IO) {
-            runCatching {
-                val req = ImageRequest.Builder(context)
-                    .data(upsizeArtworkUrl(imageUrl, 96))
-                    .size(48)
-                    .allowHardware(false)
-                    .build()
-                val res = SingletonImageLoader.get(context).execute(req)
-                val bmp = (res as? SuccessResult)?.image?.toBitmap() ?: return@runCatching null
-                buildArtworkMeshTexture(bmp, seedKey = imageUrl).asImageBitmap()
-            }.getOrNull()
+        val bmp = SharedArtworkBitmapCache.getOrDecode(context, imageUrl) ?: return@LaunchedEffect
+        val built = withContext(Dispatchers.Default) {
+            runCatching { buildArtworkMeshTexture(bmp, seedKey = imageUrl).asImageBitmap() }.getOrNull()
         }
         if (built != null) {
-            if (blurredMeshCache.size > 48) blurredMeshCache.clear()
             blurredMeshCache[imageUrl] = built
             texture = built
         }
@@ -297,20 +288,11 @@ private fun FullArtworkBlurBackdrop(
             blurred = it
             return@LaunchedEffect
         }
-        val built = withContext(Dispatchers.IO) {
-            runCatching {
-                val req = ImageRequest.Builder(context)
-                    .data(upsizeArtworkUrl(imageUrl, 256))
-                    .size(128)
-                    .allowHardware(false)
-                    .build()
-                val res = SingletonImageLoader.get(context).execute(req)
-                val bmp = (res as? SuccessResult)?.image?.toBitmap() ?: return@runCatching null
-                buildFullBlurBackdrop(bmp).asImageBitmap()
-            }.getOrNull()
+        val bmp = SharedArtworkBitmapCache.getOrDecode(context, imageUrl) ?: return@LaunchedEffect
+        val built = withContext(Dispatchers.Default) {
+            runCatching { buildFullBlurBackdrop(bmp).asImageBitmap() }.getOrNull()
         }
         if (built != null) {
-            if (fullBlurBackdropCache.size > 32) fullBlurBackdropCache.clear()
             fullBlurBackdropCache[imageUrl] = built
             blurred = built
         }

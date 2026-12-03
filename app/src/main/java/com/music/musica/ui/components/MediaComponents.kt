@@ -103,7 +103,6 @@ import com.music.musica.core.model.HomeShelf
 import com.music.musica.core.model.ShelfItem
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.formatDuration
-import com.music.musica.core.model.nextYouTubeThumbnailFallback
 import com.music.musica.core.model.upsizeArtworkUrl
 import com.music.musica.ui.haptics.LocalMusicaHaptics
 import com.music.musica.ui.haptics.MusicaHaptic
@@ -134,24 +133,9 @@ fun ArtworkImage(
         else -> 544
     }
     val decodePx = with(density) { size.roundToPx().coerceAtLeast(64) }
-    val candidates = remember(url, requestPx) {
-        buildList {
-            if (!url.isNullOrBlank()) {
-                val upgraded = upsizeArtworkUrl(url, requestPx)
-                if (!upgraded.isNullOrBlank()) {
-                    add(upgraded)
-                    var step = nextYouTubeThumbnailFallback(upgraded)
-                    while (step != null && step !in this) {
-                        add(step)
-                        step = nextYouTubeThumbnailFallback(step)
-                    }
-                }
-                if (url !in this) add(url)
-            }
-        }
+    val resolvedUrl = remember(url, requestPx) {
+        url?.takeIf { it.isNotBlank() }?.let { upsizeArtworkUrl(it, requestPx) ?: it }
     }
-    var candidateIndex by remember(url, requestPx) { mutableIntStateOf(0) }
-    val resolvedUrl = candidates.getOrNull(candidateIndex)
     val model = remember(resolvedUrl, decodePx) {
         if (resolvedUrl.isNullOrBlank()) {
             null
@@ -181,11 +165,6 @@ fun ArtworkImage(
                 model = model,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
-                onError = {
-                    if (candidateIndex + 1 < candidates.size) {
-                        candidateIndex++
-                    }
-                },
                 modifier = Modifier.matchParentSize(),
             )
         }

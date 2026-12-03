@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -40,12 +41,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -55,22 +56,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
@@ -85,6 +88,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private val HELD_CARD_RADIUS = 20.dp
@@ -122,69 +126,98 @@ class HeldMenuHostState {
     var activeTarget by mutableStateOf<HeldMenuTarget?>(null)
         private set
 
+    var isAnimatingOut by mutableStateOf(false)
+        internal set
+
+    /** True while open OR playing its 220ms exit animation so root Haze backdrop stays live. */
+    val isOverlayVisible: Boolean
+        get() = activeTarget != null || isAnimatingOut
+
     fun openSong(song: Song, snapshot: HeldItemSnapshot, onPreviewClick: (() -> Unit)? = null) {
+        isAnimatingOut = false
         activeTarget = HeldMenuTarget.Track(song, snapshot, onPreviewClick)
     }
 
     fun openBrowse(target: BrowseActionTarget, snapshot: HeldItemSnapshot, onPreviewClick: (() -> Unit)? = null) {
+        isAnimatingOut = false
         activeTarget = HeldMenuTarget.Browse(target, snapshot, onPreviewClick)
     }
 
     fun dismiss() {
-        activeTarget = null
+        if (activeTarget != null) {
+            isAnimatingOut = true
+            activeTarget = null
+        }
+    }
+
+    internal fun onExitAnimationFinished() {
+        isAnimatingOut = false
     }
 }
 
 val LocalHeldMenuHost = staticCompositionLocalOf<HeldMenuHostState?> { null }
 
 /**
- * Captures the decorated composable's rendered visual ONLY on demand (zero per-frame recording
- * overhead while scrolling!) and returns a [HeldItemSnapshot] with exact window bounds.
+ * Captures the decorated composable's rendered visual ONLY on demand (zero per-row GraphicsLayer,
+ * zero LaunchedEffect, zero Modifier.composed overhead while scrolling!) and returns a
+ * [HeldItemSnapshot] with exact window bounds.
  */
 @Composable
 internal fun rememberHeldCaptureController(): HeldCaptureController = remember { HeldCaptureController() }
 
 @Stable
 internal class HeldCaptureController {
-    internal var boundsInWindow: Rect = Rect.Zero
+    internal var coordinates: LayoutCoordinates? = null
     internal var captureTick by mutableIntStateOf(0)
+    internal var handledTick: Int = 0
     internal var pendingCallback: ((HeldItemSnapshot) -> Unit)? = null
-    internal var pendingRecord = false
 
     fun triggerCapture(onCaptured: (HeldItemSnapshot) -> Unit) {
         pendingCallback = onCaptured
-        pendingRecord = true
         captureTick++
     }
 }
 
-internal fun Modifier.heldCaptureSource(controller: HeldCaptureController): Modifier = composed {
-    val captureLayer = rememberGraphicsLayer()
-
-    LaunchedEffect(controller.captureTick) {
-        if (controller.captureTick == 0) return@LaunchedEffect
-        val callback = controller.pendingCallback ?: return@LaunchedEffect
-        // Wait one frame so drawWithContent executes captureLayer.record once cleanly.
-        withFrameNanos { }
-        withFrameNanos { }
-        val bitmap = runCatching { captureLayer.toImageBitmap() }.getOrNull()
-        controller.pendingCallback = null
-        callback(HeldItemSnapshot(controller.boundsInWindow, bitmap))
+@Composable
+internal fun Modifier.heldCaptureSource(controller: HeldCaptureController): Modifier {
+    val graphicsContext = LocalGraphicsContext.current
+    val scope = rememberCoroutineScope()
+    DisposableEffect(controller) {
+        onDispose {
+            controller.coordinates = null
+            controller.pendingCallback = null
+        }
     }
-
-    this
-        .onGloballyPositioned { coords ->
-            controller.boundsInWindow = coords.boundsInWindow()
+    return this
+        .onPlaced { coords ->
+            controller.coordinates = coords
         }
         .drawWithContent {
-            // Read captureTick to guarantee a draw invalidation when capture is requested.
+            drawContent()
+            // Reading captureTick subscribes draw to long-press capture requests;
+            // nothing state-backed is written back inside the draw phase.
             val tick = controller.captureTick
-            if (tick > 0 && controller.pendingRecord) {
-                controller.pendingRecord = false
-                captureLayer.record { this@drawWithContent.drawContent() }
-                drawLayer(captureLayer)
-            } else {
-                drawContent()
+            if (tick == controller.handledTick) return@drawWithContent
+            controller.handledTick = tick
+            val callback = controller.pendingCallback ?: return@drawWithContent
+            controller.pendingCallback = null
+            val bounds = controller.coordinates
+                ?.takeIf { it.isAttached }
+                ?.boundsInWindow()
+                ?: Rect.Zero
+            val w = size.width.roundToInt().coerceAtLeast(1)
+            val h = size.height.roundToInt().coerceAtLeast(1)
+            val layer = graphicsContext.createGraphicsLayer()
+            layer.record(size = IntSize(w, h)) {
+                this@drawWithContent.drawContent()
+            }
+            scope.launch {
+                val bitmap = try {
+                    runCatching { layer.toImageBitmap() }.getOrNull()
+                } finally {
+                    graphicsContext.releaseGraphicsLayer(layer)
+                }
+                callback(HeldItemSnapshot(bounds, bitmap))
             }
         }
 }
@@ -204,17 +237,29 @@ fun HeldContextMenuOverlay(
     hazeState: HazeState,
     frostedGlassEnabled: Boolean,
     onDismiss: () -> Unit,
+    onExitFinished: () -> Unit = {},
     actions: @Composable ColumnScope.(HeldMenuTarget) -> Unit,
 ) {
     var retained by remember { mutableStateOf<HeldMenuTarget?>(null) }
     if (target != null && target != retained) {
         SideEffect { retained = target }
     }
-    val shown = target ?: retained ?: return
+    val shown = target ?: retained ?: run {
+        SideEffect { onExitFinished() }
+        return
+    }
     val open = target != null
 
     val reduceMotion = LocalReduceAnimation.current
     val progress = remember { Animatable(0f) }
+    val currentOnExitFinished by rememberUpdatedState(onExitFinished)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            retained = null
+            currentOnExitFinished()
+        }
+    }
 
     LaunchedEffect(open, reduceMotion) {
         if (open) {
@@ -235,6 +280,7 @@ fun HeldContextMenuOverlay(
                 ),
             )
             retained = null
+            onExitFinished()
         }
     }
 
@@ -383,8 +429,17 @@ fun HeldContextMenuOverlay(
         val visualW = plateW * liftScale
         val visualH = plateH * liftScale
 
+        val safeHeight = (safeBottom - safeTop).coerceAtLeast(0)
         val menuWidth = (width - margin * 2).coerceAtMost(HELD_MENU_MAX_WIDTH.roundToPx()).coerceAtLeast(0)
-        val menuMaxHeight = (safeBottom - safeTop - visualH.roundToInt() - gap).coerceAtLeast(120.dp.roundToPx())
+        val availableBelowCard = (safeHeight - visualH.roundToInt() - gap).coerceAtLeast(0)
+        val minCompactMenuH = minOf(120.dp.roundToPx(), safeHeight)
+        val menuMaxHeight = if (availableBelowCard >= minCompactMenuH) {
+            availableBelowCard
+        } else {
+            maxOf(availableBelowCard, (safeHeight * 0.55f).roundToInt())
+                .coerceAtMost(safeHeight)
+                .coerceAtLeast(0)
+        }
         val menu = measurables[2].measure(
             Constraints(minWidth = menuWidth, maxWidth = menuWidth, maxHeight = menuMaxHeight),
         )
@@ -408,11 +463,12 @@ fun HeldContextMenuOverlay(
         val alignEnd = visualCenterX > width * 0.5f
         val menuX = (if (alignEnd) visualLeft + visualW - menuWidth else visualLeft).roundToInt()
             .coerceIn(margin, (width - margin - menuWidth).coerceAtLeast(margin))
-        val menuY = if (menuBelow) {
+        val rawMenuY = if (menuBelow) {
             (visualTop + visualH + gap).roundToInt()
         } else {
             (visualTop - gap - menu.height).roundToInt()
         }
+        val menuY = rawMenuY.coerceIn(safeTop, (safeBottom - menu.height).coerceAtLeast(safeTop))
 
         val cardX = (visualCenterX - plateW * 0.5f).roundToInt()
         val cardY = (visualCenterY - plateH * 0.5f).roundToInt()

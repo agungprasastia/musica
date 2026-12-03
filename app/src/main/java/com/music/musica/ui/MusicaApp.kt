@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -135,6 +136,7 @@ internal fun MusicaAppRoot(
     val authSession by vm.authSession.collectAsStateWithLifecycle()
     val authNotice by vm.authNotice.collectAsStateWithLifecycle()
     val libraryNotice by vm.libraryNotice.collectAsStateWithLifecycle()
+    val databaseRecoveredNotice by vm.databaseRecoveredNotice.collectAsStateWithLifecycle()
     val playerState by vm.playerState.collectAsStateWithLifecycle()
     val likedIds by vm.likedIds.collectAsStateWithLifecycle()
     val dislikedIds by vm.dislikedIds.collectAsStateWithLifecycle()
@@ -218,6 +220,9 @@ internal fun MusicaAppRoot(
     }
     LaunchedEffect(authNotice) {
         val notice = authNotice ?: return@LaunchedEffect
+        if (notice == AuthStoreNotice.SESSION_SAVE_FAILED) {
+            onboardingCompleting = false
+        }
         val message = when (notice) {
             AuthStoreNotice.SESSION_UNREADABLE -> resources.getString(R.string.auth_session_unreadable)
             AuthStoreNotice.SESSION_SAVE_FAILED -> resources.getString(R.string.auth_session_save_failed)
@@ -229,6 +234,11 @@ internal fun MusicaAppRoot(
         val msg = libraryNotice ?: return@LaunchedEffect
         showSnackbar(msg, null, null)
         vm.consumeLibraryNotice()
+    }
+    LaunchedEffect(databaseRecoveredNotice) {
+        if (!databaseRecoveredNotice) return@LaunchedEffect
+        showSnackbar(resources.getString(R.string.db_recovery_notice), null, null)
+        vm.consumeDatabaseRecoveredNotice()
     }
     LaunchedEffect(playerState.errorMessage) {
         val msg = playerState.errorMessage
@@ -272,8 +282,15 @@ internal fun MusicaAppRoot(
     val mixesListState = rememberLazyListState()
     val libraryListState = rememberLazyListState()
     val searchListState = rememberLazyListState()
+    val detailListStates = remember { mutableMapOf<Long, LazyListState>() }
 
     val navigator = vm.navigator
+    LaunchedEffect(navigator.entries.size) {
+        val activeDetailIds = navigator.entries
+            .mapNotNull { (it.route as? AppRoute.Detail)?.entryId }
+            .toHashSet()
+        detailListStates.keys.retainAll(activeDetailIds)
+    }
     val hazeState = remember { HazeState() }
     val playerHazeState = remember { HazeState() }
 
@@ -377,6 +394,8 @@ internal fun MusicaAppRoot(
             isSignedIn = authSession?.isSignedIn == true,
             onboardingLoginOpen = onboardingLoginOpen,
             onboardingCompleting = onboardingCompleting,
+            snackbarHostState = snackbarHostState,
+            hazeState = hazeState,
             onOpenLogin = { onboardingLoginOpen = true },
             onCloseLogin = { onboardingLoginOpen = false },
             onContinueGuest = {
@@ -387,6 +406,11 @@ internal fun MusicaAppRoot(
                 onboardingCompleting = true
                 onboardingLoginOpen = false
                 vm.onGoogleCookieCaptured(cookie)
+            },
+            onSessionCaptured = { session ->
+                onboardingCompleting = true
+                onboardingLoginOpen = false
+                vm.onGoogleSessionCaptured(session)
             },
         )
         return
@@ -424,10 +448,12 @@ internal fun MusicaAppRoot(
             predictiveBackProgress.snapTo(0f)
             navigator.pop()
         } catch (cancel: CancellationException) {
-            predictiveBackProgress.animateTo(
-                targetValue = 0f,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 420f),
-            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                predictiveBackProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 420f),
+                )
+            }
             throw cancel
         }
     }
@@ -595,53 +621,66 @@ internal fun MusicaAppRoot(
                                     navigator.pop()
                                 },
                                 onDismiss = { navigator.pop() },
-                            )
-
-                            AppRoute.Settings -> SettingsOverlayHost(
-                                vm = vm,
-                                settings = settings,
-                                authSession = authSession,
-                                hazeState = hazeState,
-                                bottomPadding = chromeBottomPadding,
-                                onBack = { navigator.pop() },
-                                onSignIn = { navigator.push(AppRoute.YtLogin) },
-                                onOpenEqualizer = { navigator.push(AppRoute.Equalizer) },
-                                onOpenDownloads = { navigator.push(AppRoute.Downloads) },
-                                onExportBackup = backupActions.launchExport,
-                                onImportBackup = backupActions.launchImport,
-                                onApplyLanguage = onApplyLanguage,
-                                onOpenModal = { overlay.settingsModal = it },
-                                onShowSnackbar = showSnackbar,
-                            )
-
-                            AppRoute.Equalizer -> EqualizerScreen(
-                                settings = settings,
-                                hazeState = hazeState,
-                                frostedGlassEnabled = settings.frostedGlassEnabled,
-                                bottomPadding = chromeBottomPadding,
-                                onBack = { navigator.pop() },
-                                onSetEnabled = vm::setEqualizerEnabled,
-                                onSetMode = vm::setEqualizerMode,
-                                onSetTone = vm::setEqualizerTone,
-                                onSetFocused = vm::setEqualizerFocused,
-                                onSetBands = vm::setEqualizerBands,
-                                onResetFlat = { vm.setEqualizerPreset(EqualizerPreset.FLAT) },
-                                onSetBalance = vm::setEqualizerBalance,
-                                onOpenPresets = { navigator.push(AppRoute.EqualizerPresets) },
-                                onOpenSystemEqualizer = { onOpenEqualizer(playerState.audioSessionId) },
-                            )
-
-                            AppRoute.EqualizerPresets -> EqualizerPresetScreen(
-                                selectedPreset = settings.equalizerPreset,
-                                hazeState = hazeState,
-                                frostedGlassEnabled = settings.frostedGlassEnabled,
-                                bottomPadding = chromeBottomPadding,
-                                onBack = { navigator.pop() },
-                                onSelectPreset = { preset ->
-                                    vm.setEqualizerPreset(preset)
+                                onSessionCaptured = { session ->
+                                    vm.onGoogleSessionCaptured(session)
                                     navigator.pop()
                                 },
                             )
+
+                            AppRoute.Settings -> {
+                                val eqSettings by vm.settings.collectAsStateWithLifecycle()
+                                SettingsOverlayHost(
+                                    vm = vm,
+                                    settings = eqSettings,
+                                    authSession = authSession,
+                                    hazeState = hazeState,
+                                    bottomPadding = chromeBottomPadding,
+                                    onBack = { navigator.pop() },
+                                    onSignIn = { navigator.push(AppRoute.YtLogin) },
+                                    onOpenEqualizer = { navigator.push(AppRoute.Equalizer) },
+                                    onOpenDownloads = { navigator.push(AppRoute.Downloads) },
+                                    onExportBackup = backupActions.launchExport,
+                                    onImportBackup = backupActions.launchImport,
+                                    onApplyLanguage = onApplyLanguage,
+                                    onOpenModal = { overlay.settingsModal = it },
+                                    onShowSnackbar = showSnackbar,
+                                )
+                            }
+
+                            AppRoute.Equalizer -> {
+                                val eqSettings by vm.settings.collectAsStateWithLifecycle()
+                                EqualizerScreen(
+                                    settings = eqSettings,
+                                    hazeState = hazeState,
+                                    frostedGlassEnabled = eqSettings.frostedGlassEnabled,
+                                    bottomPadding = chromeBottomPadding,
+                                    onBack = { navigator.pop() },
+                                    onSetEnabled = vm::setEqualizerEnabled,
+                                    onSetMode = vm::setEqualizerMode,
+                                    onSetTone = vm::setEqualizerTone,
+                                    onSetFocused = vm::setEqualizerFocused,
+                                    onSetBands = vm::setEqualizerBands,
+                                    onResetFlat = { vm.setEqualizerPreset(EqualizerPreset.FLAT) },
+                                    onSetBalance = vm::setEqualizerBalance,
+                                    onOpenPresets = { navigator.push(AppRoute.EqualizerPresets) },
+                                    onOpenSystemEqualizer = { onOpenEqualizer(playerState.audioSessionId) },
+                                )
+                            }
+
+                            AppRoute.EqualizerPresets -> {
+                                val eqSettings by vm.settings.collectAsStateWithLifecycle()
+                                EqualizerPresetScreen(
+                                    selectedPreset = eqSettings.equalizerPreset,
+                                    hazeState = hazeState,
+                                    frostedGlassEnabled = eqSettings.frostedGlassEnabled,
+                                    bottomPadding = chromeBottomPadding,
+                                    onBack = { navigator.pop() },
+                                    onSelectPreset = { preset ->
+                                        vm.setEqualizerPreset(preset)
+                                        navigator.pop()
+                                    },
+                                )
+                            }
 
                             AppRoute.History -> HistoryOverlayHost(
                                 vm = vm,
@@ -675,29 +714,35 @@ internal fun MusicaAppRoot(
                                 onBack = { navigator.pop() },
                             )
 
-                            is AppRoute.Detail -> DetailOverlayHost(
-                                vm = vm,
-                                route = route,
-                                activeVideoId = activeVideoId,
-                                isPlaying = playerState.isPlaying,
-                                downloadedIds = downloadedIds,
-                                subscribedArtistIds = subscribedArtistIds,
-                                savedCollectionIds = savedCollectionIds,
-                                hazeState = hazeState,
-                                settings = settings,
-                                effectiveReduceAnimation = effectiveReduceAnimation,
-                                bottomPadding = chromeBottomPadding,
-                                onBack = { navigator.pop() },
-                                onRequestNotificationsOnce = requestDownloadNotifications,
-                                onOpenBrowseMore = onOpenBrowseMore,
-                                onOpenSongMore = onOpenSongMore,
-                                onPlayNext = onPlayNextWithToast,
-                                onAddToQueue = onAddToQueueWithToast,
-                                onRequestOpenSortMenu = { current, onSelect ->
-                                    overlay.detailSortMenu = DetailSortMenuRequest(current, onSelect)
-                                },
-                                onShowSnackbar = showSnackbar,
-                            )
+                            is AppRoute.Detail -> {
+                                val detailListState = remember(route.entryId) {
+                                    detailListStates.getOrPut(route.entryId) { LazyListState() }
+                                }
+                                DetailOverlayHost(
+                                    vm = vm,
+                                    route = route,
+                                    activeVideoId = activeVideoId,
+                                    isPlaying = playerState.isPlaying,
+                                    downloadedIds = downloadedIds,
+                                    subscribedArtistIds = subscribedArtistIds,
+                                    savedCollectionIds = savedCollectionIds,
+                                    hazeState = hazeState,
+                                    settings = settings,
+                                    effectiveReduceAnimation = effectiveReduceAnimation,
+                                    bottomPadding = chromeBottomPadding,
+                                    onBack = { navigator.pop() },
+                                    onRequestNotificationsOnce = requestDownloadNotifications,
+                                    onOpenBrowseMore = onOpenBrowseMore,
+                                    onOpenSongMore = onOpenSongMore,
+                                    onPlayNext = onPlayNextWithToast,
+                                    onAddToQueue = onAddToQueueWithToast,
+                                    onRequestOpenSortMenu = { current, onSelect ->
+                                        overlay.detailSortMenu = DetailSortMenuRequest(current, onSelect)
+                                    },
+                                    onShowSnackbar = showSnackbar,
+                                    listState = detailListState,
+                                )
+                            }
 
                             null -> when ((destination as? AppDestination.Tab)?.index ?: selectedTab) {
                                 0 -> HomeTabHost(

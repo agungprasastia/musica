@@ -2,6 +2,7 @@ package com.music.musica.ui.player
 
 import android.graphics.Bitmap
 import android.widget.Toast
+import kotlinx.coroutines.CancellationException
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -39,7 +40,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -137,6 +138,57 @@ private class HandoverRun(
     var deltaPx: Float = 0f,
     var durationMs: Long = LYRIC_SETTLE_MS.toLong(),
 )
+
+/**
+ * Zero-allocation active row bitmask: packs `(latestIndex << 8) | overlapMask` where bit `k`
+ * (`k in 0..6`) indicates whether `latestIndex - k` is currently active. Returns `-1L` if none.
+ */
+private fun computeActiveRowMask(lines: List<LyricLine>, effectivePosMs: Long): Long {
+    if (lines.isEmpty()) return -1L
+    val latest = SyncedLyricsParser.activeLineIndex(lines, effectivePosMs, offsetMs = 0L)
+    if (latest < 0) return -1L
+    var mask = 1L
+    val scanStart = (latest - 6).coerceAtLeast(0)
+    for (i in scanStart until latest) {
+        val line = lines[i]
+        if (!line.isGap && line.hasKnownEnd && line.startMs <= effectivePosMs && effectivePosMs < line.effectiveEndMs) {
+            mask = mask or (1L shl (latest - i))
+        }
+    }
+    return (latest.toLong() shl 8) or mask
+}
+
+private fun isRowActiveInMask(packedMask: Long, index: Int): Boolean {
+    if (packedMask < 0L) return false
+    val latest = (packedMask ushr 8).toInt()
+    val delta = latest - index
+    if (delta !in 0..6) return false
+    return ((packedMask ushr delta) and 1L) != 0L
+}
+
+private fun earliestActiveRowInMask(packedMask: Long): Int {
+    if (packedMask < 0L) return -1
+    val latest = (packedMask ushr 8).toInt()
+    val bits = (packedMask and 0x7FL).toInt()
+    for (delta in 6 downTo 0) {
+        if (((bits ushr delta) and 1) != 0) return latest - delta
+    }
+    return latest
+}
+
+private fun firstActiveLyricRow(lines: List<LyricLine>, effectivePosMs: Long): Int {
+    if (lines.isEmpty()) return -1
+    val latest = SyncedLyricsParser.activeLineIndex(lines, effectivePosMs, offsetMs = 0L)
+    if (latest < 0) return -1
+    val scanStart = (latest - 6).coerceAtLeast(0)
+    for (i in scanStart until latest) {
+        val line = lines[i]
+        if (!line.isGap && line.hasKnownEnd && line.startMs <= effectivePosMs && effectivePosMs < line.effectiveEndMs) {
+            return i
+        }
+    }
+    return latest
+}
 
 /**
  * 60fps synced lyrics list coordinating [rememberLyricClock], look-ahead scrolling, handover
@@ -303,15 +355,15 @@ fun SyncedLyricsPanel(
                             }
                         }
 
-                        val activeRows by remember(lines, isSynced) {
+                        val activeRowMask by remember(lines, isSynced) {
                             derivedStateOf(structuralEqualityPolicy()) {
-                                if (!isSynced) emptyList()
-                                else SyncedLyricsParser.activeLyricRows(lines, lyricClock.longValue)
+                                if (!isSynced) -1L
+                                else computeActiveRowMask(lines, lyricClock.longValue)
                             }
                         }
                         val scrollLine by remember(lines, isSynced) {
                             derivedStateOf(structuralEqualityPolicy()) {
-                                activeRows.firstOrNull() ?: -1
+                                earliestActiveRowInMask(activeRowMask)
                             }
                         }
                         val scrollLeadMs by remember(lines, isSynced) {
@@ -326,8 +378,8 @@ fun SyncedLyricsPanel(
                         val focusLine by remember(lines, isSynced) {
                             derivedStateOf(structuralEqualityPolicy()) {
                                 if (!isSynced) return@derivedStateOf -1
-                                val ahead = SyncedLyricsParser.activeLyricRows(lines, lyricClock.longValue + scrollLeadMs)
-                                ahead.firstOrNull() ?: scrollLine
+                                val ahead = firstActiveLyricRow(lines, lyricClock.longValue + scrollLeadMs)
+                                if (ahead >= 0) ahead else scrollLine
                             }
                         }
 
@@ -438,41 +490,45 @@ fun SyncedLyricsPanel(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                                        .drawWithContent {
-                                            drawContent()
+                                        .drawWithCache {
                                             val topEdgePx = 52.dp.toPx().coerceAtMost(size.height * 0.20f)
                                             val bottomEdgePx = 92.dp.toPx().coerceAtMost(size.height * 0.28f)
-                                            drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    colorStops = arrayOf(
-                                                        0.00f to Color.Transparent,
-                                                        0.25f to Color.Black.copy(alpha = 0.14f),
-                                                        0.55f to Color.Black.copy(alpha = 0.52f),
-                                                        0.82f to Color.Black.copy(alpha = 0.88f),
-                                                        1.00f to Color.Black,
-                                                    ),
-                                                    startY = 0f,
-                                                    endY = topEdgePx,
+                                            val topBrush = Brush.verticalGradient(
+                                                colorStops = arrayOf(
+                                                    0.00f to Color.Transparent,
+                                                    0.25f to Color.Black.copy(alpha = 0.14f),
+                                                    0.55f to Color.Black.copy(alpha = 0.52f),
+                                                    0.82f to Color.Black.copy(alpha = 0.88f),
+                                                    1.00f to Color.Black,
                                                 ),
-                                                size = Size(size.width, topEdgePx),
-                                                blendMode = BlendMode.DstIn,
+                                                startY = 0f,
+                                                endY = topEdgePx,
                                             )
-                                            drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    colorStops = arrayOf(
-                                                        0.00f to Color.Black,
-                                                        0.18f to Color.Black.copy(alpha = 0.88f),
-                                                        0.45f to Color.Black.copy(alpha = 0.52f),
-                                                        0.75f to Color.Black.copy(alpha = 0.14f),
-                                                        1.00f to Color.Transparent,
-                                                    ),
-                                                    startY = size.height - bottomEdgePx,
-                                                    endY = size.height,
+                                            val bottomBrush = Brush.verticalGradient(
+                                                colorStops = arrayOf(
+                                                    0.00f to Color.Black,
+                                                    0.18f to Color.Black.copy(alpha = 0.88f),
+                                                    0.45f to Color.Black.copy(alpha = 0.52f),
+                                                    0.75f to Color.Black.copy(alpha = 0.14f),
+                                                    1.00f to Color.Transparent,
                                                 ),
-                                                topLeft = Offset(0f, size.height - bottomEdgePx),
-                                                size = Size(size.width, bottomEdgePx),
-                                                blendMode = BlendMode.DstIn,
+                                                startY = size.height - bottomEdgePx,
+                                                endY = size.height,
                                             )
+                                            onDrawWithContent {
+                                                drawContent()
+                                                drawRect(
+                                                    brush = topBrush,
+                                                    size = Size(size.width, topEdgePx),
+                                                    blendMode = BlendMode.DstIn,
+                                                )
+                                                drawRect(
+                                                    brush = bottomBrush,
+                                                    topLeft = Offset(0f, size.height - bottomEdgePx),
+                                                    size = Size(size.width, bottomEdgePx),
+                                                    blendMode = BlendMode.DstIn,
+                                                )
+                                            }
                                         },
                                     contentPadding = PaddingValues(
                                         start = 26.dp - GLOW_ROOM,
@@ -488,7 +544,7 @@ fun SyncedLyricsPanel(
                                     ) { index, line ->
                                         if (line.isGap && isSynced) {
                                             val nextLineStart = lines.getOrNull(index + 1)?.startMs ?: line.endMs
-                                            val isGapActive = index in activeRows
+                                            val isGapActive = isRowActiveInMask(activeRowMask, index)
                                             InstrumentalAccordionDots(
                                                 line = line,
                                                 nextStartMs = nextLineStart.coerceAtLeast(line.startMs + 1L),
@@ -503,7 +559,7 @@ fun SyncedLyricsPanel(
                                                 },
                                             )
                                         } else {
-                                            val isActive = isSynced && (index in activeRows)
+                                            val isActive = isSynced && isRowActiveInMask(activeRowMask, index)
                                             val distance = if (scrollLine >= 0) abs(index - scrollLine) else 0
                                             val isSelected = index in selectedLineIndices
                                             val subLine = renderedSubLines?.getOrNull(index)?.takeIf {
@@ -593,8 +649,8 @@ fun SyncedLyricsPanel(
                                                 selectedIndices = selectedLineIndices,
                                             )
                                             if (picked.isNotEmpty()) {
+                                                // Keep picking active until backdropLayer capture finishes in LaunchedEffect
                                                 sharePickedLines = picked
-                                                setPicking(false)
                                             }
                                         },
                                     )
@@ -642,10 +698,23 @@ fun SyncedLyricsPanel(
             }
         }
 
+        DisposableEffect(Unit) {
+            onDispose {
+                capturedBackdrop = null
+            }
+        }
+
         LaunchedEffect(sharePickedLines) {
             val picked = sharePickedLines
             if (picked != null) {
-                val bmp = runCatching { captureBackdropBitmap?.invoke() }.getOrNull()
+                val bmp = try {
+                    captureBackdropBitmap?.invoke()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
+                setPicking(false)
                 if (onRequestOpenShareSheet != null && song != null) {
                     sharePickedLines = null
                     onRequestOpenShareSheet(song, picked, bmp)

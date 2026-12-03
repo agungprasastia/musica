@@ -30,7 +30,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -58,8 +60,8 @@ import coil3.request.ImageRequest
 import com.music.musica.core.model.PlayerTheme
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.UiState
-import com.music.musica.core.model.nextYouTubeThumbnailFallback
 import com.music.musica.core.model.upsizeArtworkUrl
+import kotlinx.coroutines.CancellationException
 import com.music.musica.data.lyrics.LyricsResult
 import com.music.musica.playback.AudioOutputDevice
 import com.music.musica.playback.PlaybackProgress
@@ -149,6 +151,7 @@ fun NowPlayingSheet(
     val density = LocalDensity.current
     val platformContext = LocalPlatformContext.current
     val backdropLayer = rememberGraphicsLayer()
+    var backdropCaptureRequested by remember { mutableStateOf(false) }
     val isClosing = sheetMotion?.isClosing == true
 
     DisposableEffect(dock, reduceAnimation) {
@@ -158,7 +161,7 @@ fun NowPlayingSheet(
         }
     }
 
-    var activeTab by remember { mutableStateOf(NowPlayingTab.ARTWORK) }
+    var activeTab by rememberSaveable { mutableStateOf(NowPlayingTab.ARTWORK) }
     var scrubbing by remember(song.videoId) { mutableStateOf(false) }
     var scrubValue by remember(song.videoId) { mutableFloatStateOf(0f) }
     var lyricsDeckVisible by remember { mutableStateOf(true) }
@@ -399,7 +402,7 @@ fun NowPlayingSheet(
                     },
                 )
                 .drawWithContent {
-                    if (activeTab == NowPlayingTab.LYRICS && lyricsPickingActive) {
+                    if (activeTab == NowPlayingTab.LYRICS && (lyricsPickingActive || backdropCaptureRequested)) {
                         backdropLayer.record { this@drawWithContent.drawContent() }
                         drawLayer(backdropLayer)
                     } else {
@@ -490,7 +493,19 @@ fun NowPlayingSheet(
                         lyricsContent(
                             Modifier.fillMaxSize(),
                             suspend {
-                                runCatching { backdropLayer.toImageBitmap().asAndroidBitmap() }.getOrNull()
+                                backdropCaptureRequested = true
+                                try {
+                                    withFrameNanos {}
+                                    try {
+                                        backdropLayer.toImageBitmap().asAndroidBitmap()
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } catch (_: Throwable) {
+                                        null
+                                    }
+                                } finally {
+                                    backdropCaptureRequested = false
+                                }
                             },
                         )
                     }
@@ -519,23 +534,12 @@ fun NowPlayingSheet(
         }
 
         // 3. Shared-Element Artwork Portal (flies directly from MiniPlayer cover rect to full cover)
-        val coverCandidates = remember(song.thumbnailUrl, fullBleedCoverArt) {
-            buildList {
-                val upgraded = upsizeArtworkUrl(song.thumbnailUrl, if (fullBleedCoverArt) 1200 else 800)
-                if (!upgraded.isNullOrBlank()) {
-                    add(upgraded)
-                    var step = nextYouTubeThumbnailFallback(upgraded)
-                    while (step != null && step !in this) {
-                        add(step)
-                        step = nextYouTubeThumbnailFallback(step)
-                    }
-                }
-                val raw = song.thumbnailUrl?.takeIf { it.isNotBlank() }
-                if (raw != null && raw !in this) add(raw)
+        // Coil's global YouTubeThumbnailFallback interceptor handles maxresdefault -> sddefault -> hqdefault.
+        val fullCoverUrl = remember(song.thumbnailUrl, fullBleedCoverArt) {
+            song.thumbnailUrl?.takeIf { it.isNotBlank() }?.let {
+                upsizeArtworkUrl(it, if (fullBleedCoverArt) 1200 else 800) ?: it
             }
         }
-        var coverCandidateIndex by remember(song.thumbnailUrl, fullBleedCoverArt) { mutableIntStateOf(0) }
-        val fullCoverUrl = coverCandidates.getOrNull(coverCandidateIndex)
         val artworkDecodePx = maxOf(expArtW, expArtH).roundToInt().coerceIn(720, 1200)
         val artworkRequest = remember(fullCoverUrl, artworkDecodePx, lastLoadedArtworkKey, platformContext) {
             ImageRequest.Builder(platformContext)
@@ -742,9 +746,9 @@ fun NowPlayingSheet(
                                         },
                                         onDrag = { change, dragAmount ->
                                             change.consume()
-                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
                                             accumX += dragAmount.x
                                             accumY += dragAmount.y
+                                            velocityTracker.addPosition(change.uptimeMillis, Offset(accumX, accumY))
                                             if (lockedAxis == 0 && (abs(accumX) > 10f || abs(accumY) > 10f)) {
                                                 lockedAxis = if (abs(accumX) > abs(accumY)) 1 else 2
                                             }
@@ -790,11 +794,6 @@ fun NowPlayingSheet(
                 contentDescription = song.title,
                 contentScale = ContentScale.Crop,
                 onSuccess = { state -> lastLoadedArtworkKey = state.result.memoryCacheKey },
-                onError = {
-                    if (coverCandidateIndex + 1 < coverCandidates.size) {
-                        coverCandidateIndex++
-                    }
-                },
                 modifier = Modifier.fillMaxSize(),
             )
         }

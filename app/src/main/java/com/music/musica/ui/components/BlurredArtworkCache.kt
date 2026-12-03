@@ -22,6 +22,10 @@ import kotlinx.coroutines.withContext
 
 private val blurredArtworkLru = LruCache<String, ImageBitmap>(96)
 
+internal fun clearBlurredArtworkCache() {
+    blurredArtworkLru.evictAll()
+}
+
 /**
  * Loads a tiny 36x36 artwork copy once off the UI thread, applies a fast 2-pass CPU box blur,
  * and caches the resulting [ImageBitmap]. Drawing the cached bitmap costs 0 GPU blur passes
@@ -46,23 +50,14 @@ fun rememberBlurredArtwork(url: String?, radius: Int = 4): ImageBitmap? {
         val computed = withContext(Dispatchers.IO) {
             runCatching {
                 val loader = SingletonImageLoader.get(context)
-                val preferred = upsizeArtworkUrl(url, 120) ?: url
-                val candidates = listOf(preferred, url).distinct()
-                var src: Bitmap? = null
-                for (candidate in candidates) {
-                    val request = ImageRequest.Builder(context)
-                        .data(candidate)
-                        .size(48)
-                        .allowHardware(false)
-                        .build()
-                    val result = loader.execute(request)
-                    val bmp = (result as? SuccessResult)?.image?.toBitmap()
-                    if (bmp != null) {
-                        src = bmp
-                        break
-                    }
-                }
-                val resolved = src ?: return@runCatching null
+                val canonicalUrl = upsizeArtworkUrl(url, 544) ?: url
+                val request = ImageRequest.Builder(context)
+                    .data(canonicalUrl)
+                    .size(48)
+                    .allowHardware(false)
+                    .build()
+                val result = loader.execute(request)
+                val resolved = (result as? SuccessResult)?.image?.toBitmap() ?: return@runCatching null
                 withContext(Dispatchers.Default) {
                     fastBoxBlur(resolved, radius).asImageBitmap()
                 }

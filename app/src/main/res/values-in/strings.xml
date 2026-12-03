@@ -160,7 +160,6 @@
     <string name="player_queue">Antrean</string>
     <string name="player_lyrics">Lirik</string>
     <string name="player_autoplay">Putar Otomatis</string>
-    <string name="player_autoplay_subtitle">Lanjutkan lagu serupa saat antrean habis</string>
     <string name="player_speed_title">Kecepatan Putar</string>
     <string name="player_sleep_timer">Pengatur Waktu Tidur</string>
     <string name="player_sleep_off">Mati</string>
@@ -399,18 +398,20 @@
     <string name="settings_backup_scope_note">Cadangan JSON teks biasa mencakup pengaturan, lagu disukai, playlist, riwayat putar, koleksi tersimpan, dan artis diikuti. Unduhan offline, riwayat pencarian, cache lirik, dan antrean putar tidak ikut dicadangkan.</string>
     <string name="backup_import_dialog_title">Pilih Mode Impor</string>
     <string name="backup_import_dialog_summary">Cadangan v%1$d berisi %2$d lagu, %3$d playlist, dan %4$d riwayat putar. Gabungkan tetap menyimpan data lokal; Ganti menghapus data koleksi lokal sebelum memulihkan.</string>
+    <string name="backup_import_dialog_summary_with_skipped">Cadangan v%1$d — Lagu: %2$d, Playlist: %3$d, Riwayat: %4$d (dilewati: %5$d). Gabungkan tetap menyimpan data lokal; Ganti menghapus data koleksi lokal sebelum memulihkan.</string>
     <string name="backup_import_mode_merge">Gabungkan</string>
     <string name="backup_import_mode_replace">Ganti</string>
     <string name="backup_import_success_detail">Berhasil memulihkan %1$d lagu, %2$d playlist, dan %3$d riwayat putar.</string>
+    <string name="backup_import_success_detail_with_skipped">Dipulihkan — Lagu: %1$d, Playlist: %2$d, Riwayat: %3$d (dilewati: %4$d).</string>
     <string name="backup_import_unsupported_version">Format cadangan v%1$d lebih baru dari batas aplikasi (maks v%2$d). Perbarui Musica terlebih dahulu.</string>
     <string name="backup_import_file_too_large">Ukuran file cadangan terlalu besar (maks %1$d MB).</string>
     <string name="backup_import_failed_detail">Impor gagal: %1$s</string>
+    <string name="db_recovery_notice">Database koleksi lokal telah diperbaiki setelah terjadi gangguan penyimpanan. Kamu bisa memulihkan cadangan di Pengaturan.</string>
     <string name="library_sync_action_failed">Gagal menyinkronkan ke YouTube Music. Perubahan dibatalkan.</string>
     <string name="library_playlist_created_local_only">Disimpan secara lokal — gagal menyinkronkan playlist ke YouTube Music.</string>
     <string name="pagination_load_more_failed">Gagal memuat item berikutnya.</string>
 
     <!-- Extended Player & UI Strings -->
-    <string name="player_autoplay_off_hint">Putar otomatis dimatikan</string>
     <string name="player_sleep_fade_out">Redupkan audio perlahan</string>
     <string name="detail_filter_tracks">Cari lagu…</string>
     <string name="detail_top_songs">Lagu Teratas</string>

@@ -63,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -154,25 +155,33 @@ fun Modifier.tactilePressScale(
  */
 fun Modifier.fadingEndEdge(
     fadeWidth: Dp = 20.dp,
+    maxFraction: Float = 0.35f,
 ): Modifier = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
-        val fadePx = fadeWidth.toPx().coerceAtMost(size.width * 0.35f)
-        if (fadePx > 1f) {
-            val startX = (size.width - fadePx).coerceAtLeast(0f)
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    0.00f to Color.Transparent,
-                    0.50f to Color.Black.copy(alpha = 0.45f),
-                    1.00f to Color.Black,
-                    startX = startX,
-                    endX = size.width,
-                ),
-                topLeft = Offset(startX, 0f),
-                size = Size(fadePx, size.height),
-                blendMode = BlendMode.DstOut,
+    .drawWithCache {
+        val fadePx = fadeWidth.toPx().coerceAtMost(size.width * maxFraction)
+        val startX = (size.width - fadePx).coerceAtLeast(0f)
+        val brush = if (fadePx > 1f) {
+            Brush.horizontalGradient(
+                0.00f to Color.Transparent,
+                0.50f to Color.Black.copy(alpha = 0.45f),
+                1.00f to Color.Black,
+                startX = startX,
+                endX = size.width,
             )
+        } else {
+            null
+        }
+        onDrawWithContent {
+            drawContent()
+            if (brush != null) {
+                drawRect(
+                    brush = brush,
+                    topLeft = Offset(startX, 0f),
+                    size = Size(fadePx, size.height),
+                    blendMode = BlendMode.DstOut,
+                )
+            }
         }
     }
 

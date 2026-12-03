@@ -73,6 +73,7 @@ import com.music.musica.R
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.formatDuration
 import com.music.musica.playback.AudioOutputDevice
+import com.music.musica.ui.components.fadingEndEdge
 import com.music.musica.playback.PlaybackProgress
 import com.music.musica.ui.components.ThinSlider
 import com.music.musica.ui.components.lightweightGlass
@@ -270,24 +271,8 @@ internal fun TappableArtistsLine(
     }
 }
 
-internal fun Modifier.fadingEndMarquee(): Modifier = this
-    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
-        val fadePx = 14.dp.toPx().coerceAtMost(size.width * 0.14f)
-        if (fadePx > 1f) {
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(Color.Black, Color.Transparent),
-                    startX = size.width - fadePx,
-                    endX = size.width,
-                ),
-                topLeft = Offset(size.width - fadePx, 0f),
-                size = Size(fadePx, size.height),
-                blendMode = BlendMode.DstIn,
-            )
-        }
-    }
+internal fun Modifier.fadingEndMarquee(): Modifier =
+    fadingEndEdge(fadeWidth = 14.dp, maxFraction = 0.14f)
 
 @Composable
 internal fun GlassDiscButton(
