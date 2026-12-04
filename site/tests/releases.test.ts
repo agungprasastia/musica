@@ -55,6 +55,57 @@ describe('Musica GitHub Releases resolver', () => {
       ],
     });
     expect(untrusted.apkUrl).toBe('https://github.com/agungprasastia/musica/releases/latest');
-    expect(formatMegabytes(0)).toBe('~6.7 MB');
+    expect(formatMegabytes(0)).toBe('~7.2 MB');
+  });
+
+  it('skips non-uploaded, debug, and x86 assets and prefers universal release musica APK', () => {
+    const release = resolveMusicaRelease({
+      tag_name: 'v1.2.0',
+      html_url: 'https://github.com/agungprasastia/musica/releases/tag/v1.2.0',
+      draft: false,
+      prerelease: false,
+      assets: [
+        {
+          name: 'app-release.apk',
+          state: 'uploaded',
+          size: 7_000_000,
+          browser_download_url:
+            'https://github.com/agungprasastia/musica/releases/download/v1.2.0/app-release.apk',
+        },
+        {
+          name: 'musica-v1.2.0-debug.apk',
+          state: 'uploaded',
+          size: 12_000_000,
+          browser_download_url:
+            'https://github.com/agungprasastia/musica/releases/download/v1.2.0/musica-v1.2.0-debug.apk',
+        },
+        {
+          name: 'musica-v1.2.0-x86_64.apk',
+          state: 'uploaded',
+          size: 8_000_000,
+          browser_download_url:
+            'https://github.com/agungprasastia/musica/releases/download/v1.2.0/musica-v1.2.0-x86_64.apk',
+        },
+        {
+          name: 'musica-v1.2.0.apk',
+          state: 'uploaded',
+          size: 7_500_000,
+          browser_download_url:
+            'https://github.com/agungprasastia/musica/releases/download/v1.2.0/musica-v1.2.0.apk',
+        },
+        {
+          name: 'musica-v1.2.0-universal.apk',
+          state: 'starter',
+          size: 9_000_000,
+          browser_download_url:
+            'https://github.com/agungprasastia/musica/releases/download/v1.2.0/musica-v1.2.0-universal.apk',
+        },
+      ],
+    });
+
+    expect(release.apkName).toBe('musica-v1.2.0.apk');
+    expect(release.apkUrl).toBe(
+      'https://github.com/agungprasastia/musica/releases/download/v1.2.0/musica-v1.2.0.apk',
+    );
   });
 });

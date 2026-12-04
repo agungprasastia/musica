@@ -27,7 +27,7 @@ function isTrustedDownloadUrl(raw: unknown): raw is string {
 
 export function formatMegabytes(bytes: unknown): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) {
-    return '~6.7 MB';
+    return '~7.2 MB';
   }
   const mb = bytes / (1024 * 1024);
   return `${mb.toFixed(1)} MB`;
@@ -48,7 +48,7 @@ export function resolveMusicaRelease(
     releasePageUrl: MUSICA_RELEASES_LATEST,
     apkUrl: MUSICA_RELEASES_LATEST,
     apkName: fallbackApkName,
-    apkSizeLabel: '~6.7 MB',
+    apkSizeLabel: '~7.2 MB',
     checksumsUrl: MUSICA_RELEASES_LATEST,
   };
 
@@ -69,18 +69,38 @@ export function resolveMusicaRelease(
 
   if (!Array.isArray(obj.assets)) return result;
 
+  let bestApkRank = -1;
   for (const item of obj.assets) {
     if (!item || typeof item !== 'object') continue;
     const asset = item as Record<string, unknown>;
+    if (typeof asset.state === 'string' && asset.state.toLowerCase() !== 'uploaded') {
+      continue;
+    }
     const rawName = typeof asset.name === 'string' ? asset.name : '';
     const lowerName = rawName.toLowerCase();
     const url = asset.browser_download_url;
     if (!lowerName || !isTrustedDownloadUrl(url)) continue;
 
     if (lowerName.endsWith('.apk')) {
-      result.apkUrl = url;
-      result.apkName = rawName;
-      result.apkSizeLabel = formatMegabytes(asset.size);
+      if (
+        lowerName.includes('-debug') ||
+        lowerName.endsWith('debug.apk') ||
+        lowerName.includes('x86')
+      ) {
+        continue;
+      }
+      const rank =
+        lowerName.startsWith('musica-') && !lowerName.includes('armeabi') && !lowerName.includes('arm-v7a')
+          ? 3
+          : lowerName.startsWith('musica-')
+            ? 2
+            : 1;
+      if (rank > bestApkRank) {
+        bestApkRank = rank;
+        result.apkUrl = url;
+        result.apkName = rawName;
+        result.apkSizeLabel = formatMegabytes(asset.size);
+      }
     } else if (lowerName === 'checksums.txt') {
       result.checksumsUrl = url;
     }

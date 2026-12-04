@@ -19,16 +19,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Validate Git tag matches app/build.gradle.kts
         id: version-check
         run: |
           GRADLE_VERSION=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)
-          if [ -z "$GRADLE_VERSION" ]; then
-            echo "::error::Could not extract versionName from app/build.gradle.kts"
+          GRADLE_CODE=$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)
+          if [ -z "$GRADLE_VERSION" ] || [ -z "$GRADLE_CODE" ]; then
+            echo "::error::Could not extract versionName/versionCode from app/build.gradle.kts"
             exit 1
           fi
-          echo "app/build.gradle.kts versionName: $GRADLE_VERSION"
+          echo "app/build.gradle.kts versionName: $GRADLE_VERSION (versionCode: $GRADLE_CODE)"
 
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             TAG_VERSION="${GITHUB_REF_NAME#v}"
@@ -36,6 +39,15 @@ jobs:
             if [ "$TAG_VERSION" != "$GRADLE_VERSION" ]; then
               echo "::error::Git tag version '$TAG_VERSION' does not match app/build.gradle.kts versionName '$GRADLE_VERSION'"
               exit 1
+            fi
+            PREV_TAG=$(git tag -l 'v*' --sort=-v:refname | grep -Fxv "$GITHUB_REF_NAME" | head -n 1 || true)
+            if [ -n "$PREV_TAG" ]; then
+              PREV_CODE=$(git show "${PREV_TAG}:app/build.gradle.kts" | sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' | head -n 1 || true)
+              if [ -n "$PREV_CODE" ] && [ "$GRADLE_CODE" -le "$PREV_CODE" ]; then
+                echo "::error::versionCode ($GRADLE_CODE) must be strictly greater than previous release $PREV_TAG ($PREV_CODE)"
+                exit 1
+              fi
+              echo "Verified versionCode $GRADLE_CODE > $PREV_TAG ($PREV_CODE)"
             fi
             echo "version=$TAG_VERSION" >> "$GITHUB_OUTPUT"
           else
