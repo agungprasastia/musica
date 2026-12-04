@@ -15,6 +15,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.music.musica.data.lyrics.smoothstep
 import com.music.musica.playback.PlaybackProgress
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 /**
@@ -394,6 +395,7 @@ fun rememberLyricClock(
     isPlaying: Boolean,
     playbackSpeed: Float,
     active: Boolean,
+    minFrameIntervalNanos: Long = 0L,
 ): MutableLongState {
     val engine = remember(trackKey) { LyricClock(initialRate = playbackSpeed.toDouble()) }
     val clockState = remember(trackKey) {
@@ -421,14 +423,29 @@ fun rememberLyricClock(
     }
 
     val currentActive by rememberUpdatedState(active)
-    LaunchedEffect(trackKey, isPlaying, active, lifecycleOwner) {
+    LaunchedEffect(trackKey, isPlaying, active, minFrameIntervalNanos, lifecycleOwner) {
         if (!isPlaying || !active) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             engine.restart(System.nanoTime())
+            var lastEmittedNanos = 0L
             while (currentActive) {
+                var emitted = false
                 withFrameNanos { frameNanos ->
-                    val now = LyricClock.frameNowNanos(frameNanos)
-                    clockState.longValue = engine.advance(now)
+                    if (minFrameIntervalNanos <= 0L ||
+                        lastEmittedNanos == 0L ||
+                        frameNanos - lastEmittedNanos >= minFrameIntervalNanos
+                    ) {
+                        lastEmittedNanos = frameNanos
+                        emitted = true
+                        val now = LyricClock.frameNowNanos(frameNanos)
+                        clockState.longValue = engine.advance(now)
+                    }
+                }
+                if (emitted && minFrameIntervalNanos >= 8_000_000L) {
+                    // Sleep most of the pacing window before registering the next Choreographer
+                    // callback so 30/60fps caps do not wake Main on skipped 90/120Hz VSyncs.
+                    val sleepMs = ((minFrameIntervalNanos - 4_000_000L) / 1_000_000L).coerceAtLeast(1L)
+                    delay(sleepMs)
                 }
             }
         }

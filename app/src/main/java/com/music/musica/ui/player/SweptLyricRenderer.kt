@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.music.musica.data.lyrics.CharGrowth
 import com.music.musica.data.lyrics.GrowingWord
 import com.music.musica.data.lyrics.LyricLine
+import com.music.musica.ui.components.LocalReduceAnimation
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -118,11 +119,13 @@ internal fun SweptLyricLine(
     verticalRoomPadding: Dp = roomPadding / 2,
     particleProgressProvider: (() -> Float)? = null,
     particleSeed: Int = 0,
+    reduceAnimation: Boolean = LocalReduceAnimation.current,
 ) {
-    // Zero-redraw phase gate: inactive rows detach from the 60fps clock completely
-    val phase by remember(line, isSynced) {
+    val wordSweepEnabled = isSynced && line.isWordSynced && !reduceAnimation
+    // Zero-redraw phase gate: inactive rows detach from the VSync clock completely
+    val phase by remember(line, wordSweepEnabled) {
         derivedStateOf(structuralEqualityPolicy()) {
-            if (!isSynced || !line.isWordSynced) return@derivedStateOf PHASE_AFTER
+            if (!wordSweepEnabled) return@derivedStateOf PHASE_AFTER
             val now = clock.longValue
             when {
                 now < line.animatesFromMs -> PHASE_BEFORE
@@ -144,10 +147,10 @@ internal fun SweptLyricLine(
         )
     }
 
-    if (!isSynced || !line.isWordSynced) {
+    if (!wordSweepEnabled) {
         val plainAlpha by animateFloatAsState(
             targetValue = if (!isSynced || isActive) 1f else unsungAlpha,
-            animationSpec = tween(durationMillis = 360, easing = LYRIC_EASING),
+            animationSpec = tween(durationMillis = if (reduceAnimation) 0 else 360, easing = LYRIC_EASING),
             label = "plain_lyric_alpha",
         )
         Box(modifier = modifier.padding(horizontal = roomPadding, vertical = verticalRoomPadding)) {

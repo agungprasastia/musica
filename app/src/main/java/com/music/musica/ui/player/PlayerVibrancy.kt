@@ -7,19 +7,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.isSupported
 import androidx.compose.ui.graphics.layer.drawLayer
 
 /**
- * Enables Apple Music-style vibrant compositing (`BlendMode.Plus` / `BlendMode.ColorDodge`) on
- * Now Playing chrome (artist credits, timestamps, inactive slider rails, and bottom dock glyphs)
- * so album hues glow organically through controls instead of looking muddy gray.
+ * Enables Apple Music-style vibrant compositing (`BlendMode.Plus`) on Now Playing chrome
+ * (artist credits, timestamps, inactive slider rails, and bottom dock glyphs) so album hues
+ * glow organically through controls instead of looking muddy gray.
  */
 internal val LocalPlayerVibrancy = compositionLocalOf { false }
 
 private const val VIBRANT_ALPHA_DROP = 0.14f
-private const val VIBRANT_DODGE_FLOOR = 0.12f
-internal val VibrantDodgeInk = Color(0xFF999999).copy(alpha = 0.84f)
 
 /**
  * Calibrated foreground white for secondary Now Playing labels: slightly lighter alpha when
@@ -32,7 +29,8 @@ internal fun vibrantChromeWhite(alpha: Float): Color =
 
 /**
  * Renders content additively (`BlendMode.Plus`) over the artwork backdrop, matching iOS
- * `plusLighter` vibrancy for artist captions, timestamps, and secondary glyphs.
+ * `plusLighter` vibrancy for artist captions, timestamps, scrubber rail, and secondary glyphs
+ * in a single GPU pass without `ColorDodge` framebuffer readbacks.
  */
 internal fun Modifier.additiveChrome(enabled: Boolean): Modifier =
     if (!enabled) {
@@ -45,32 +43,6 @@ internal fun Modifier.additiveChrome(enabled: Boolean): Modifier =
             onDrawWithContent {
                 layer.record { this@onDrawWithContent.drawContent() }
                 drawLayer(layer)
-            }
-        }
-    }
-
-/**
- * Color-dodges neutral gray chrome over the backdrop (`BlendMode.ColorDodge`) with a subtle
- * `BlendMode.Plus` floor so controls never vanish over pure-black album covers. Falls back to
- * [additiveChrome] on older GPUs where `ColorDodge` is unsupported.
- */
-internal fun Modifier.vibrantChrome(enabled: Boolean): Modifier =
-    if (!enabled || !BlendMode.ColorDodge.isSupported()) {
-        additiveChrome(enabled)
-    } else {
-        drawWithCache {
-            val floor = obtainGraphicsLayer().apply {
-                blendMode = BlendMode.Plus
-                alpha = VIBRANT_DODGE_FLOOR
-            }
-            val dodge = obtainGraphicsLayer().apply {
-                blendMode = BlendMode.ColorDodge
-            }
-            onDrawWithContent {
-                floor.record { this@onDrawWithContent.drawContent() }
-                dodge.record { this@onDrawWithContent.drawContent() }
-                drawLayer(floor)
-                drawLayer(dodge)
             }
         }
     }
