@@ -6,8 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-04
+
+### Added
+- **Refined Queue, Shuffle & Repeat Semantics (`#73`):** Improved shuffle, repeat, and autoplay queue behavior for predictable queue ordering across track taps, backward skips, unshuffle, and autoplay handoffs.
+- **Redesigned Project Website & Clean Release Captures (`#76`):** Rebuilt `site/` with an interactive refractive Liquid Glass acoustic-wave canvas canopy, morphing ScrollSpy navbar, 6 off-screen-paused Bento vignettes, a 6-column real screenshot gallery with native `<dialog closedby="any">` Lightbox, fresh status-bar-free WebP captures (`docs/screenshots/`), and Gradle-driven single-source version synchronization.
+
 ### Changed
-- **Monochrome Brand Icon:** Recolored Musica's Kinetic Wave launcher icon (`ic_launcher_foreground`/`ic_launcher_background`, adaptive/legacy WebP mipmaps, `docs/icon.png`, `site/public/icon.png`) and Home header brand emblem (`MusicaBrandEmblem`) to pure monochrome (`#FFFFFF` on `#08090C` / `onSurface`).
+- **Monochrome Brand Icon (`#75`):** Recolored Musica's Kinetic Wave launcher icon (`ic_launcher_foreground`/`ic_launcher_background`, adaptive/legacy WebP mipmaps, `docs/icon.png`, `site/public/icon.png`) and Home header brand emblem (`MusicaBrandEmblem`) to pure monochrome (`#FFFFFF` on `#08090C` / `onSurface`).
+- **Dependency & CI Upgrades (`#65`–`#72`):** Updated Coil (`3.0.4 -> 3.6.3`), Haze (`1.6.10 -> 1.7.3`), `kotlinx-coroutines` (`1.10.2 -> 1.11.0`), Ktor (`3.6.1 -> 3.6.2`), AndroidX AppCompat (`1.7.1 -> 1.8.0`), and GitHub Actions (`checkout@v7`, `setup-node@v6`, `wrangler-action@v4`).
 
 ### Improved & Optimized
 - **Streaming, InnerTube & Thumbnail Pipeline (`#74`):**
@@ -155,6 +162,7 @@ Initial stable release of **Musica** — a fast, lightweight, Liquid Glass YouTu
 - **Zero Kotlin compiler warnings** and **zero actionable Android Lint warnings**.
 - Automated **GitHub Actions CI** (`ci.yml`) and tag-triggered signed **Release APK** workflow (`release.yml`) with SHA-256 `checksums.txt`.
 
-[Unreleased]: https://github.com/agungprasastia/musica/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/agungprasastia/musica/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/agungprasastia/musica/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/agungprasastia/musica/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/agungprasastia/musica/releases/tag/v1.0.0
