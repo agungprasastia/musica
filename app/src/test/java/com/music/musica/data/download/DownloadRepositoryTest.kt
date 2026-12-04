@@ -15,7 +15,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
@@ -644,6 +647,115 @@ class DownloadRepositoryTest {
         advanceUntilIdle()
 
         assertNull("onDownloadRemoved after STATE_REMOVING must delete Room row", store.rows["rm_1"])
+    }
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun downloadServiceTimeoutFlagAndCorruptCacheRecoveryWorkCleanly() {
+        try {
+            MusicaDownloadService.setDataSyncTimedOutForTesting(false)
+            assertFalse(MusicaDownloadService.isDataSyncTimedOut())
+            MusicaDownloadService.setDataSyncTimedOutForTesting(true)
+            assertTrue(MusicaDownloadService.isDataSyncTimedOut())
+            MusicaDownloadService.clearDataSyncTimedOut()
+            assertFalse(MusicaDownloadService.isDataSyncTimedOut())
+        } finally {
+            MusicaDownloadService.setDataSyncTimedOutForTesting(false)
+        }
+
+        assertTrue(
+            MusicaDownloadService.shouldKeepDownloadsRunningOnFgsDenied(
+                action = androidx.media3.exoplayer.offline.DownloadService.ACTION_RESUME_DOWNLOADS,
+                wasAlreadyTimedOut = false,
+            ),
+        )
+        assertTrue(
+            MusicaDownloadService.shouldKeepDownloadsRunningOnFgsDenied(
+                action = androidx.media3.exoplayer.offline.DownloadService.ACTION_ADD_DOWNLOAD,
+                wasAlreadyTimedOut = false,
+            ),
+        )
+        assertTrue(
+            MusicaDownloadService.shouldKeepDownloadsRunningOnFgsDenied(
+                action = "androidx.media3.exoplayer.downloadService.action.RESTART",
+                wasAlreadyTimedOut = true,
+            ),
+        )
+        assertFalse(
+            MusicaDownloadService.shouldKeepDownloadsRunningOnFgsDenied(
+                action = "androidx.media3.exoplayer.downloadService.action.RESTART",
+                wasAlreadyTimedOut = false,
+            ),
+        )
+        assertFalse(
+            MusicaDownloadService.shouldKeepDownloadsRunningOnFgsDenied(
+                action = null,
+                wasAlreadyTimedOut = true,
+            ),
+        )
+
+        val cacheDir = File(tempFolder.root, "stream_cache").apply { mkdirs() }
+        File(cacheDir, "corrupt.exo").writeText("bad-index")
+        var attempts = 0
+        var wiped = false
+        val opened = AudioCacheProvider.openCacheDirSafely(
+            dir = cacheDir,
+            label = "stream",
+            onWiped = { wiped = true },
+        ) { dir ->
+            attempts++
+            if (attempts == 1) {
+                throw IllegalStateException("Corrupt cached_content_index.exi")
+            }
+            dir.name
+        }
+
+        assertEquals(2, attempts)
+        assertTrue("onWiped callback must fire before retrying corrupt cache dir", wiped)
+        assertEquals("stream_cache", opened)
+        assertFalse(
+            "Corrupt files must be wiped before retry",
+            File(cacheDir, "corrupt.exo").exists(),
+        )
+    }
+
+    @Test
+    fun openCacheDirSafely_preservesDownloadsOnDiskFullAndEnvironmentalErrors() {
+        val downloadDir = File(tempFolder.root, "download_cache").apply { mkdirs() }
+        val savedTrack = File(downloadDir, "track_1.exo").apply { writeText("valid-offline-audio") }
+        var wiped = false
+
+        val environmentalErrors = listOf<Throwable>(
+            RuntimeException("Failed to initialize cache indices", java.io.IOException("write failed: ENOSPC (No space left on device)")),
+            RuntimeException("Failed to initialize cache indices", java.io.IOException("database or disk is full")),
+            RuntimeException("Failed to initialize cache indices", java.io.IOException("disk I/O error (code 10 SQLITE_IOERR)")),
+            RuntimeException("Failed to initialize cache indices", java.io.IOException("database is locked")),
+            RuntimeException("Failed to list cache directory files: /data/user/0/cache"),
+            RuntimeException("Failed to create cache directory: /data/user/0/cache"),
+            RuntimeException("Read-only file system"),
+            SecurityException("Permission denied"),
+            OutOfMemoryError("Java heap space"),
+            IllegalStateException("Another SimpleCache instance uses the folder"),
+        )
+
+        for (err in environmentalErrors) {
+            assertFalse("Must not wipe cache for ${err.message}", AudioCacheProvider.shouldWipeCacheOnInitFailure(err))
+            var threw = false
+            try {
+                AudioCacheProvider.openCacheDirSafely(
+                    dir = downloadDir,
+                    label = "download",
+                    onWiped = { wiped = true },
+                ) { throw err }
+            } catch (_: Throwable) {
+                threw = true
+            }
+            assertTrue("Environmental error must rethrow instead of silently wiping", threw)
+            assertFalse("onWiped must not fire on environmental error", wiped)
+            assertTrue("Offline track file must be preserved", savedTrack.exists())
+        }
     }
 }
 

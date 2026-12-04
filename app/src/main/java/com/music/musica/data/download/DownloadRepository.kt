@@ -96,6 +96,19 @@ class DownloadRepository(
             override fun reclaimOrphanKeys(retainedIds: Set<String>): Int = cacheProvider.reclaimOrphanDownloadKeys(retainedIds)
         },
         dispatcher = object : DownloadDispatcherPort {
+            private fun dispatchWithWarmDownloadCache(action: (DownloadManager?) -> Unit) {
+                if (indexReady.isCompleted) {
+                    action(attachDownloadManagerIfNeeded())
+                } else {
+                    scope.launch {
+                        runCatching { cacheProvider.downloadCache }
+                        mainScope.launch {
+                            action(attachDownloadManagerIfNeeded())
+                        }
+                    }
+                }
+            }
+
             override fun sendAddDownload(videoId: String) {
                 val request = DownloadRequest.Builder(
                     videoId,
@@ -103,27 +116,28 @@ class DownloadRepository(
                 )
                     .setCustomCacheKey(videoId)
                     .build()
-                val manager = attachDownloadManagerIfNeeded()
-                // Start as foreground service so Android 12+ background start restrictions do not
-                // reject user-initiated downloads/retries; fall back gracefully if backgrounded.
-                runCatching {
-                    DownloadService.sendAddDownload(
-                        appContext,
-                        MusicaDownloadService::class.java,
-                        request,
-                        /* foreground = */ true,
-                    )
-                }.onFailure { err ->
-                    Log.w(TAG, "Foreground service add fallback for $videoId: ${err.message}")
+                dispatchWithWarmDownloadCache { manager ->
+                    if (MusicaDownloadService.isDataSyncTimedOut()) {
+                        Log.w(TAG, "Skipping FGS download start for $videoId because dataSync quota is timed out")
+                        manager?.addDownload(request)
+                        manager?.resumeDownloads()
+                        return@dispatchWithWarmDownloadCache
+                    }
+                    // Start as foreground service so Android 12+ background start restrictions do not
+                    // reject user-initiated downloads/retries; fall back gracefully if backgrounded.
                     runCatching {
                         DownloadService.sendAddDownload(
                             appContext,
                             MusicaDownloadService::class.java,
                             request,
-                            /* foreground = */ false,
+                            /* foreground = */ true,
                         )
-                    }.onFailure { fallbackErr ->
-                        Log.w(TAG, "Background service add fallback for $videoId: ${fallbackErr.message}")
+                    }.onSuccess {
+                        if (manager?.downloadsPaused == true) {
+                            runCatching { manager.resumeDownloads() }
+                        }
+                    }.onFailure { err ->
+                        Log.w(TAG, "Foreground service add fallback for $videoId: ${err.message}")
                         manager?.addDownload(request)
                         manager?.resumeDownloads()
                     }
@@ -131,16 +145,17 @@ class DownloadRepository(
             }
 
             override fun sendRemoveDownload(videoId: String) {
-                val manager = attachDownloadManagerIfNeeded()
-                runCatching {
-                    DownloadService.sendRemoveDownload(
-                        appContext,
-                        MusicaDownloadService::class.java,
-                        videoId,
-                        /* foreground = */ false,
-                    )
-                }.onFailure {
-                    manager?.removeDownload(videoId)
+                dispatchWithWarmDownloadCache { manager ->
+                    runCatching {
+                        DownloadService.sendRemoveDownload(
+                            appContext,
+                            MusicaDownloadService::class.java,
+                            videoId,
+                            /* foreground = */ false,
+                        )
+                    }.onFailure {
+                        manager?.removeDownload(videoId)
+                    }
                 }
             }
         },
@@ -226,17 +241,6 @@ class DownloadRepository(
                     cacheProvider.syncCompletedIds(verified)
                     _verifiedDownloadedIds.value = verified
                 }
-        }
-    }
-
-    fun applyWifiOnlyRequirement(wifiOnly: Boolean) {
-        MusicaDownloadService.applyWifiOnlyRequirement(appContext, wifiOnly)
-        scope.launch {
-            runCatching { cacheProvider.downloadCache }
-            mainScope.launch {
-                val manager = attachDownloadManagerIfNeeded() ?: return@launch
-                manager.requirements = MusicaDownloadService.requirementsForWifiOnly(wifiOnly)
-            }
         }
     }
 
