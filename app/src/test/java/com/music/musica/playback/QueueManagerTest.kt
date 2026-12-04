@@ -389,4 +389,73 @@ class QueueManagerTest {
         assertEquals(listOf("X", "Y", "Z"), qm2.queue.map { it.videoId })
         assertEquals(0, qm2.currentIndex)
     }
+
+    @Test
+    fun repeatAllWrapAround_consumesTailUserQueueItems() {
+        val qm = QueueManager()
+        qm.setQueue(listOf(song("c1"), song("c2")), startIndex = 1)
+        qm.setRepeatMode(RepeatMode.ALL)
+        qm.playNext(song("u1"))
+        // Timeline: [c1(0,C), c2(1,C), u1(2,U)]
+
+        val u1Idx = qm.nextIndex()
+        assertEquals(2, u1Idx)
+        qm.selectIndex(u1Idx!!)
+        assertFalse(qm.consumePlayedUserQueue())
+
+        // Advancing from u1 wraps around to c1 (index 0) -> tail u1 must be consumed
+        val wrapIdx = qm.nextIndex()
+        assertEquals(0, wrapIdx)
+        qm.selectIndex(wrapIdx!!)
+        assertTrue(qm.consumePlayedUserQueue())
+        assertEquals(listOf("c1", "c2"), qm.queue.map { it.videoId })
+        assertEquals(0, qm.currentIndex)
+    }
+
+    @Test
+    fun backwardJumpAndNormalizeUpcomingTierOrder_enforceMonotonicTiers() {
+        val qm = QueueManager()
+        qm.setQueue(listOf(song("c1"), song("c2")), startIndex = 1)
+        qm.appendAutoplaySongs(listOf(song("a1"), song("a2")))
+        // Advance to a1 (index 2) and queue u1 after it: [c1(0,C), c2(1,C), a1(2,A), u1(3,U), a2(4,A)]
+        qm.selectIndex(2)
+        qm.playNext(song("u1"))
+
+        // Backward select to c2 + normalize must move u1 ahead of a1
+        qm.selectIndex(1)
+        assertTrue(qm.normalizeUpcomingTierOrder())
+        assertEquals(listOf("c1", "c2", "u1", "a1", "a2"), qm.queue.map { it.videoId })
+        assertFalse(qm.normalizeUpcomingTierOrder())
+
+        // Backward jumpToQueueIndex(0) after re-entering a2 keeps tiers monotonic too
+        qm.selectIndex(3) // a1
+        qm.playNext(song("u2"))
+        // [c1(0), c2(1), u1(2), a1(3), u2(4), a2(5)]
+        qm.jumpToQueueIndex(1)
+        val upcomingTiers = qm.items.drop(qm.currentIndex + 1).map { it.tier.ordinal }
+        assertEquals(upcomingTiers.sorted(), upcomingTiers)
+    }
+
+    @Test
+    fun restoreFromShuffle_preservesPlayedAutoplayHistoryTracks() {
+        val qm = QueueManager(Random(42))
+        qm.setQueue(listOf(song("c1"), song("c2"), song("c3")), startIndex = 0)
+        qm.appendAutoplaySongs(listOf(song("a1")))
+        qm.toggleShuffle()
+        // Advance naturally onto autoplay a1 (keeping canonical context intact and tier == AUTOPLAY),
+        // then play a USER_QUEUE item so a1 sits in history (`0 until currentIndex`).
+        val a1Idx = qm.items.indexOfFirst { it.song.videoId == "a1" }
+        assertTrue(a1Idx > 0)
+        qm.selectIndex(a1Idx)
+        qm.playNext(song("u1"))
+        qm.selectIndex(qm.currentIndex + 1)
+
+        // Turning shuffle OFF executes the canonical unshuffle branch and must keep a1 in history
+        qm.toggleShuffle()
+        assertFalse(qm.shuffleEnabled)
+        assertTrue(
+            "Played AUTOPLAY track must remain in history after canonical unshuffle",
+            qm.items.take(qm.currentIndex).any { it.song.videoId == "a1" && it.tier == QueueTier.AUTOPLAY },
+        )
+    }
 }

@@ -44,6 +44,13 @@ class AutoplayController(
         lastSeedVideoId = null
     }
 
+    /** Clears all session autoplay history and seed (used on sign-out / account scope switch). */
+    @Synchronized
+    fun clearSessionHistory() {
+        sessionHistory.clear()
+        lastSeedVideoId = null
+    }
+
     /** Clears the memoized seed only if it still matches [videoId]. */
     @Synchronized
     fun clearSeedIf(videoId: String) {

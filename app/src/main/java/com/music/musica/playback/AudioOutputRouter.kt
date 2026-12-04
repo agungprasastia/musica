@@ -335,11 +335,10 @@ object AudioOutputRouter {
 private val OUTPUT_SETTLE_MS = longArrayOf(350L, 1_200L, 2_500L)
 
 /**
- * Opens the audio output picker, gating on `BLUETOOTH_CONNECT` on API 31+ (just like BitChord).
+ * Opens the audio output picker, requesting `BLUETOOTH_CONNECT` on API 31+ in context.
  *
- * Asked only on tap rather than at startup so the user sees the request in context; without it
- * Android masks paired Bluetooth names behind generic "Bluetooth" labels, so a refusal keeps
- * the picker closed instead of showing an unhelpful list.
+ * When denied, the picker still opens so built-in speaker, wired headset, USB-C DAC, and
+ * generic Bluetooth routes remain reachable instead of trapping the user behind a dead button.
  */
 @Composable
 fun rememberAudioOutputPicker(
@@ -352,8 +351,8 @@ fun rememberAudioOutputPicker(
     ) { granted ->
         if (granted) {
             onGranted()
-            onOpen()
         }
+        onOpen()
     }
     return {
         if (AudioOutputRouter.isBluetoothConnectGranted(context)) {
