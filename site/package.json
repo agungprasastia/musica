@@ -8,7 +8,7 @@
     "dev": "node scripts/sync-assets.mjs && astro dev",
     "build": "node scripts/sync-assets.mjs && astro build",
     "preview": "astro preview",
-    "test:unit": "vitest run --exclude tests/build-output.test.ts",
+    "test:unit": "node scripts/sync-assets.mjs && vitest run --exclude tests/build-output.test.ts",
     "test:build": "vitest run tests/build-output.test.ts",
     "test": "npm run test:unit && npm run build && npm run test:build"
   },

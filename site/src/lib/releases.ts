@@ -1,3 +1,5 @@
+import { APP_VERSION, DEFAULT_APK_SIZE_LABEL } from './app-meta';
+
 export interface MusicaRelease {
   version: string;
   tagName: string;
@@ -27,7 +29,7 @@ function isTrustedDownloadUrl(raw: unknown): raw is string {
 
 export function formatMegabytes(bytes: unknown): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) {
-    return '~7.2 MB';
+    return DEFAULT_APK_SIZE_LABEL;
   }
   const mb = bytes / (1024 * 1024);
   return `${mb.toFixed(1)} MB`;
@@ -35,7 +37,7 @@ export function formatMegabytes(bytes: unknown): string {
 
 export function resolveMusicaRelease(
   apiPayload: unknown,
-  fallbackVersion: string = '1.1.0',
+  fallbackVersion: string = APP_VERSION,
 ): MusicaRelease {
   const fallbackTag = fallbackVersion.startsWith('v')
     ? fallbackVersion
@@ -48,7 +50,7 @@ export function resolveMusicaRelease(
     releasePageUrl: MUSICA_RELEASES_LATEST,
     apkUrl: MUSICA_RELEASES_LATEST,
     apkName: fallbackApkName,
-    apkSizeLabel: '~7.2 MB',
+    apkSizeLabel: DEFAULT_APK_SIZE_LABEL,
     checksumsUrl: MUSICA_RELEASES_LATEST,
   };
 
