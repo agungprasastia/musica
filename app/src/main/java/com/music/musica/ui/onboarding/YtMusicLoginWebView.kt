@@ -3,6 +3,7 @@ package com.music.musica.ui.onboarding
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.view.View
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -11,6 +12,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -241,12 +244,25 @@ fun YtMusicLoginWebView(
     var isLoading by remember { mutableStateOf(true) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var loadFailed by remember { mutableStateOf(false) }
+    var retryAttempt by remember { mutableIntStateOf(0) }
     val currentOnCookieCaptured by rememberUpdatedState(onCookieCaptured)
     val currentOnSessionCaptured by rememberUpdatedState(onSessionCaptured)
-    val released = remember { AtomicBoolean(false) }
+    val hostActivity = LocalActivity.current
+
+    DisposableEffect(hostActivity) {
+        val window = hostActivity?.window
+        val hadFlagSecure = window != null &&
+            (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            if (window != null && !hadFlagSecure) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
 
     fun captureCurrentSession(view: WebView) {
-        if (captured || released.get()) return
+        if (captured || view !== webViewRef) return
         val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
         runCatching { cm.flush() }
         val cookie = cm.getCookie(YTM_ORIGIN)
@@ -255,7 +271,7 @@ fun YtMusicLoginWebView(
             return
         }
         view.evaluateJavascript(YTCFG_PROBE_JS) { raw ->
-            if (captured || released.get()) return@evaluateJavascript
+            if (captured || view !== webViewRef) return@evaluateJavascript
             val identity = parseYtCfgProbeJson(raw)
             if (identity == null || !identity.loggedIn) {
                 readyToConfirm = false
@@ -343,103 +359,120 @@ fun YtMusicLoginWebView(
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
+            key(retryAttempt) {
+            val attemptReleased = remember { AtomicBoolean(false) }
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    val cookieManager = CookieManager.getInstance()
-                    cookieManager.setAcceptCookie(true)
+                    var createdWebView: WebView? = null
+                    runCatching {
+                        val cookieManager = CookieManager.getInstance()
+                        cookieManager.setAcceptCookie(true)
 
-                    WebView(ctx).apply {
-                        webViewRef = this
-                        cookieManager.setAcceptThirdPartyCookies(this, true)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress
-                                if (newProgress >= 100) isLoading = false
+                        WebView(ctx).apply {
+                            createdWebView = this
+                            webViewRef = this
+                            cookieManager.setAcceptThirdPartyCookies(this, true)
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress
+                                    if (newProgress >= 100) isLoading = false
+                                }
                             }
-                        }
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
-                                !isAllowedLoginUrl(request?.url?.toString())
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
+                                    !isAllowedLoginUrl(request?.url?.toString())
 
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                isLoading = true
-                                loadFailed = false
-                                readyToConfirm = false
-                            }
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    isLoading = true
+                                    loadFailed = false
+                                    readyToConfirm = false
+                                }
 
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                error: WebResourceError?,
-                            ) {
-                                if (request?.isForMainFrame == true) {
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?,
+                                ) {
+                                    if (request?.isForMainFrame == true) {
+                                        isLoading = false
+                                        loadFailed = true
+                                        readyToConfirm = false
+                                    }
+                                }
+
+                                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                    canGoBack = view?.canGoBack() == true
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
                                     isLoading = false
-                                    loadFailed = true
-                                    readyToConfirm = false
+                                    canGoBack = view?.canGoBack() == true
+                                    if (captured || url == null || view == null) return
+                                    val uri = runCatching { url.toUri() }.getOrNull()
+                                    val onMusicOrigin = uri != null &&
+                                        uri.scheme.equals("https", ignoreCase = true) &&
+                                        uri.host.equals("music.youtube.com", ignoreCase = true)
+                                    if (!onMusicOrigin) {
+                                        readyToConfirm = false
+                                        return
+                                    }
+                                    // Reaching music.youtube.com enables confirmation only after ytcfg
+                                    // reports LOGGED_IN and SAPISID is present, leaving Brand Channel
+                                    // users free to switch accounts before confirming.
+                                    val cookie = cookieManager.getCookie(YTM_ORIGIN)
+                                    if (SapisidHashSigner.extractSapisid(cookie) == null || cookie.isNullOrBlank()) {
+                                        readyToConfirm = false
+                                        return
+                                    }
+                                    view.evaluateJavascript(YTCFG_PROBE_JS) { raw ->
+                                        if (captured || attemptReleased.get()) return@evaluateJavascript
+                                        val identity = parseYtCfgProbeJson(raw)
+                                        readyToConfirm = identity?.loggedIn == true
+                                    }
                                 }
                             }
 
-                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                                canGoBack = view?.canGoBack() == true
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                isLoading = false
-                                canGoBack = view?.canGoBack() == true
-                                if (captured || url == null || view == null) return
-                                val uri = runCatching { url.toUri() }.getOrNull()
-                                val onMusicOrigin = uri != null &&
-                                    uri.scheme.equals("https", ignoreCase = true) &&
-                                    uri.host.equals("music.youtube.com", ignoreCase = true)
-                                if (!onMusicOrigin) {
-                                    readyToConfirm = false
-                                    return
-                                }
-                                // Reaching music.youtube.com enables confirmation only after ytcfg
-                                // reports LOGGED_IN and SAPISID is present, leaving Brand Channel
-                                // users free to switch accounts before confirming.
-                                val cookie = cookieManager.getCookie(YTM_ORIGIN)
-                                if (SapisidHashSigner.extractSapisid(cookie) == null || cookie.isNullOrBlank()) {
-                                    readyToConfirm = false
-                                    return
-                                }
-                                view.evaluateJavascript(YTCFG_PROBE_JS) { raw ->
-                                    if (captured || released.get()) return@evaluateJavascript
-                                    val identity = parseYtCfgProbeJson(raw)
-                                    readyToConfirm = identity?.loggedIn == true
+                            // Wait for cookie removal to finish before loading sign-in URL so stale
+                            // cookies cannot silently auto-login the previous Google account.
+                            clearGoogleWebSession {
+                                post {
+                                    if (!attemptReleased.get()) {
+                                        clearCache(true)
+                                        clearHistory()
+                                        clearFormData()
+                                        loadUrl(YTM_SIGN_IN_URL)
+                                    }
                                 }
                             }
                         }
-
-                        // Wait for cookie removal to finish before loading sign-in URL so stale
-                        // cookies cannot silently auto-login the previous Google account.
-                        clearGoogleWebSession {
-                            post {
-                                if (!released.get()) {
-                                    clearCache(true)
-                                    clearHistory()
-                                    clearFormData()
-                                    loadUrl(YTM_SIGN_IN_URL)
-                                }
-                            }
+                    }.getOrElse {
+                        val partial = createdWebView
+                        if (partial != null) {
+                            if (webViewRef === partial) webViewRef = null
+                            runCatching { partial.destroy() }
                         }
+                        loadFailed = true
+                        isLoading = false
+                        View(ctx)
                     }
                 },
-                update = { webView ->
-                    webView.visibility = if (loadFailed) View.INVISIBLE else View.VISIBLE
+                update = { view ->
+                    view.visibility = if (loadFailed) View.INVISIBLE else View.VISIBLE
                 },
-                onRelease = { webView ->
-                    released.set(true)
+                onRelease = { view ->
+                    attemptReleased.set(true)
+                    val webView = view as? WebView ?: return@AndroidView
                     if (webViewRef === webView) webViewRef = null
                     webView.stopLoading()
                     webView.destroy()
                 },
             )
+            }
 
             if (isLoading && !loadFailed) {
                 if (loadProgress in 1..99) {
@@ -485,7 +518,12 @@ fun YtMusicLoginWebView(
                             loadFailed = false
                             isLoading = true
                             loadProgress = 0
-                            webViewRef?.loadUrl(YTM_SIGN_IN_URL)
+                            val wv = webViewRef
+                            if (wv != null) {
+                                wv.loadUrl(YTM_SIGN_IN_URL)
+                            } else {
+                                retryAttempt++
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,

@@ -234,7 +234,7 @@ internal fun Modifier.heldCaptureSource(controller: HeldCaptureController): Modi
 @Composable
 fun HeldContextMenuOverlay(
     target: HeldMenuTarget?,
-    hazeState: HazeState,
+    hazeState: HazeState?,
     frostedGlassEnabled: Boolean,
     onDismiss: () -> Unit,
     onExitFinished: () -> Unit = {},
@@ -284,19 +284,23 @@ fun HeldContextMenuOverlay(
         }
     }
 
-    BackHandler(enabled = open, onBack = onDismiss)
+    BackHandler(enabled = true) {
+        if (open) onDismiss()
+    }
 
+    val blurHazeState = hazeState?.takeIf { isLiveHazeGlassEnabled(frostedGlassEnabled) }
+    val liveBackdropBlur = blurHazeState != null
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val plateColor = when {
-        !frostedGlassEnabled && isDark -> Color(0xFF1C1C22).copy(alpha = 0.94f)
-        !frostedGlassEnabled -> Color(0xFFF7F7FA).copy(alpha = 0.96f)
+        !liveBackdropBlur && isDark -> Color(0xFF1C1C22).copy(alpha = 0.94f)
+        !liveBackdropBlur -> Color(0xFFF7F7FA).copy(alpha = 0.96f)
         isDark -> Color(0xFF16161C).copy(alpha = 0.72f)
         else -> Color(0xFFFAFAFD).copy(alpha = 0.80f)
     }
     val hairline = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
     val scrimColor = when {
-        !frostedGlassEnabled && isDark -> Color.Black.copy(alpha = 0.60f)
-        !frostedGlassEnabled -> Color.Black.copy(alpha = 0.34f)
+        !liveBackdropBlur && isDark -> Color.Black.copy(alpha = 0.60f)
+        !liveBackdropBlur -> Color.Black.copy(alpha = 0.34f)
         isDark -> Color.Black.copy(alpha = 0.34f)
         else -> Color.Black.copy(alpha = 0.14f)
     }
@@ -330,8 +334,8 @@ fun HeldContextMenuOverlay(
                     .fillMaxSize()
                     .graphicsLayer { alpha = backdropAlpha() }
                     .then(
-                        if (frostedGlassEnabled) {
-                            Modifier.hazeEffect(state = hazeState, style = backdropHazeStyle) {
+                        if (blurHazeState != null) {
+                            Modifier.hazeEffect(state = blurHazeState, style = backdropHazeStyle) {
                                 inputScale = HazeInputScale.Fixed(0.25f)
                             }
                         } else {

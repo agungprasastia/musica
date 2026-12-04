@@ -5,16 +5,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -97,13 +96,10 @@ import com.music.musica.ui.components.FrostedCircleButton
 import com.music.musica.ui.components.PagedTrackCarousel
 import com.music.musica.ui.components.ShelfSection
 import com.music.musica.ui.components.SongRow
-import com.music.musica.ui.components.frostedGlass
 import com.music.musica.ui.components.glassCard
 import com.music.musica.ui.components.lightweightGlass
 import com.music.musica.ui.theme.rememberArtworkPalette
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 
 enum class TrackSortOrder {
     DEFAULT,
@@ -137,7 +133,7 @@ fun DetailScreen(
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onLoadMoreTracks: () -> Unit = {},
-    onPlayTracks: (List<Song>, Int, Boolean) -> Unit,
+    onPlayTracks: (List<Song>, Int, Boolean?) -> Unit,
     onDownloadAll: (List<Song>, String?, String?) -> Unit,
     onToggleSubscribeArtist: (String, String, String?) -> Unit = { _, _, _ -> },
     onToggleSaveCollection: (String, BrowseType, String, String?, String?) -> Unit = { _, _, _, _, _ -> },
@@ -455,7 +451,7 @@ fun DetailScreen(
                                     activeVideoId = activeVideoId,
                                     isPlaying = isPlaying,
                                     downloadedIds = downloadedIds,
-                                    onTrackClick = { _, idx -> onPlayTracks(detail.tracks, idx, false) },
+                                    onTrackClick = { _, idx -> onPlayTracks(detail.tracks, idx, null) },
                                     onSongMore = onSongMore,
                                     onPlayNext = onPlayNext,
                                     onAddToQueue = onAddToQueue,
@@ -476,7 +472,7 @@ fun DetailScreen(
                                 isDownloaded = song.videoId in downloadedIds,
                                 indexNumber = if (detail.type == BrowseType.ALBUM) originalNumber else null,
                                 showDivider = listIdx < indexedTracks.lastIndex,
-                                onClick = { onPlayTracks(detail.tracks, playIdx, false) },
+                                onClick = { onPlayTracks(detail.tracks, playIdx, null) },
                                 onMoreClick = { onSongMore(song) },
                                 onPlayNext = { onPlayNext(song) },
                                 onAddToQueue = { onAddToQueue(song) },
@@ -733,11 +729,13 @@ private fun ArtistHeroHeader(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.95f),
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val heroHeight = (maxWidth / 0.95f).coerceAtMost(440.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(heroHeight),
+            ) {
             if (!coverUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = coverUrl,
@@ -821,6 +819,7 @@ private fun ArtistHeroHeader(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
             }
         }
 
@@ -991,11 +990,13 @@ private fun ReleaseHeroHeader(
             val fullBleedUrl = remember(detail.thumbnailUrl, useRawFallback) {
                 if (useRawFallback) detail.thumbnailUrl else upsizeArtworkUrl(detail.thumbnailUrl, 900)
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f),
-            ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val heroHeight = maxWidth.coerceAtMost(440.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(heroHeight),
+                ) {
                 AsyncImage(
                     model = fullBleedUrl,
                     contentDescription = detail.title,
@@ -1034,6 +1035,7 @@ private fun ReleaseHeroHeader(
                         .statusBarsPadding()
                         .height(96.dp),
                 )
+                }
             }
         } else {
             Spacer(Modifier.statusBarsPadding().height(56.dp))

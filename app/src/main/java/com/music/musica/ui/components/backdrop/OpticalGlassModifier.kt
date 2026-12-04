@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.music.musica.ui.components.LocalLiquidGlassEnabled
 import com.music.musica.ui.components.frostedGlass
+import com.music.musica.ui.components.lightweightGlass
 import com.music.musica.ui.components.rememberGlassRimBrush
 import com.music.musica.ui.components.rememberGlassSheenBrush
 import dev.chrisbanes.haze.HazeState
@@ -54,6 +55,7 @@ import kotlin.math.roundToInt
 enum class GlassRenderTier {
     OPTICAL_AGSL,
     FROST_RENDER_EFFECT,
+    LIGHTWEIGHT_GLASS,
     HAZE_FALLBACK,
     SOLID,
 }
@@ -70,18 +72,19 @@ internal fun resolveGlassRenderTier(
     hasBackdrop: Boolean,
     sdkInt: Int = Build.VERSION.SDK_INT,
 ): GlassRenderTier = when {
-    !frostedEnabled -> GlassRenderTier.SOLID
-    hasBackdrop && !performanceMode && isOpticalGlassSupported(sdkInt) -> GlassRenderTier.OPTICAL_AGSL
-    hasBackdrop && isRenderEffectGlassSupported(sdkInt) -> GlassRenderTier.FROST_RENDER_EFFECT
+    !frostedEnabled || !isRenderEffectGlassSupported(sdkInt) -> GlassRenderTier.SOLID
+    performanceMode -> GlassRenderTier.LIGHTWEIGHT_GLASS
+    hasBackdrop && isOpticalGlassSupported(sdkInt) -> GlassRenderTier.OPTICAL_AGSL
+    hasBackdrop -> GlassRenderTier.FROST_RENDER_EFFECT
     else -> GlassRenderTier.HAZE_FALLBACK
 }
 
 /**
  * Decides whether the root screen scaffold needs a live Haze offscreen capture in addition to
  * [AppBackdropLayer]. On API 31+ phones, floating chrome and [com.music.musica.ui.components.TopFadeBlur]
- * sample [AppBackdropLayer] directly, so Haze recording is only needed when a modal overlay,
- * snackbar, or wide tablet nav rail is visible — eliminating double full-screen offscreen passes
- * on every scroll frame.
+ * sample [AppBackdropLayer] directly (or use zero-blur [lightweightGlass] in Performance Mode), so
+ * Haze recording is only needed when a modal overlay, snackbar, or non-performance wide rail is
+ * visible — eliminating redundant full-screen offscreen passes on every scroll frame.
  */
 internal fun shouldActivateRootHazeSource(
     appHazeSourceActive: Boolean,
@@ -89,9 +92,9 @@ internal fun shouldActivateRootHazeSource(
     showWideRail: Boolean,
     hasModalOverlay: Boolean,
     hasActiveSnackbar: Boolean,
-): Boolean = appHazeSourceActive && (
-    !renderEffectSupported ||
-        showWideRail ||
+    performanceMode: Boolean = false,
+): Boolean = appHazeSourceActive && renderEffectSupported && (
+    (showWideRail && !performanceMode) ||
         hasModalOverlay ||
         hasActiveSnackbar
     )
@@ -208,7 +211,7 @@ private class OpticalGlassRenderCache {
 private const val OPTICAL_SCALE = 0.33f
 private const val FROST_SCALE = 0.25f
 private const val OPTICAL_BLUR_DP = 8f
-private const val FROST_BLUR_DP = 16f
+private const val FROST_BLUR_DP = 10f
 private const val LENS_HEIGHT_DP = 22f
 private const val LENS_AMOUNT_DP = 22f
 private const val HIGHLIGHT_ANGLE_RAD = (PI / 4.0).toFloat()
@@ -218,10 +221,11 @@ private const val HIGHLIGHT_ANGLE_RAD = (PI / 4.0).toFloat()
  * - API 33+ (default): downscaled (`0.33x`) live backdrop capture -> vibrancy boost -> Gaussian
  *   blur (`8.dp`) -> AGSL rounded-rect refraction + 7-band chromatic dispersion + directional AGSL
  *   specular rim highlight.
- * - API 33+ (`glassPerformanceMode`) & API 31–32: lightweight downscaled (`0.25x`) frosted
- *   RenderEffect blur (`16.dp`) with vibrancy boost, skipping refraction shaders (~6% pixel cost).
- * - API 26–30 or standalone without [LocalAppBackdrop]: existing [frostedGlass] Haze pipeline.
- * - Disabled: crisp solid theme surface with specular hairline rim.
+ * - API 31–32 (default): downscaled (`0.25x`) frosted RenderEffect blur (`10.dp`) with vibrancy boost.
+ * - API 31+ (`glassPerformanceMode`): zero-blur translucent [lightweightGlass] (smoked fill + top
+ *   sheen + specular rim) skipping full-screen backdrop capture and per-frame RenderEffect blur.
+ * - API 31+ standalone without [LocalAppBackdrop]: existing [frostedGlass] Haze pipeline.
+ * - API 26–30 or disabled: crisp solid theme surface with specular hairline rim (no empty-source Haze).
  */
 @Composable
 fun Modifier.opticalLiquidGlass(
@@ -237,13 +241,23 @@ fun Modifier.opticalLiquidGlass(
         frostedEnabled = enabled,
         performanceMode = performanceMode,
         hasBackdrop = backdrop != null,
+        sdkInt = Build.VERSION.SDK_INT,
     )
+
+    if (tier == GlassRenderTier.LIGHTWEIGHT_GLASS) {
+        return lightweightGlass(
+            shape = shape,
+            enabled = true,
+            onDarkBackdrop = onDarkBackdrop,
+            floatingChrome = true,
+        )
+    }
 
     if (tier == GlassRenderTier.HAZE_FALLBACK || tier == GlassRenderTier.SOLID) {
         return frostedGlass(
             hazeState = hazeState,
             shape = shape,
-            enabled = enabled,
+            enabled = tier == GlassRenderTier.HAZE_FALLBACK,
             onDarkBackdrop = onDarkBackdrop,
         )
     }

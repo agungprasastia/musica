@@ -79,7 +79,11 @@ internal fun fastBoxBlur(source: Bitmap, radius: Int): Bitmap {
     val h = source.height.coerceAtLeast(1)
     val r = radius.coerceIn(1, 8)
     val srcPixels = IntArray(w * h)
-    val copy = if (source.config == Bitmap.Config.ARGB_8888) source else source.copy(Bitmap.Config.ARGB_8888, false)
+    val copy = if (source.config == Bitmap.Config.ARGB_8888) {
+        source
+    } else {
+        source.copy(Bitmap.Config.ARGB_8888, false) ?: return source
+    }
     copy.getPixels(srcPixels, 0, w, 0, 0, w, h)
     if (copy !== source) copy.recycle()
 

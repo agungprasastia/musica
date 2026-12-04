@@ -54,11 +54,14 @@ internal fun HomeTabHost(
     val resources = LocalResources.current
     val homeState by vm.homeState.collectAsStateWithLifecycle()
     val homeRefreshing by vm.homeRefreshing.collectAsStateWithLifecycle()
+    val homeLoadingMore by vm.homeLoadingMore.collectAsStateWithLifecycle()
+    val homeLoadMoreError by vm.homeLoadMoreError.collectAsStateWithLifecycle()
     val topPicks by vm.topPicks.collectAsStateWithLifecycle()
     val topPicksLoading by vm.topPicksLoading.collectAsStateWithLifecycle()
     val activeTopPickLoadingKey by vm.activeTopPickLoadingKey.collectAsStateWithLifecycle()
     val recentlyPlayed by vm.recentlyPlayedSongs.collectAsStateWithLifecycle()
     val networkType by vm.networkType.collectAsStateWithLifecycle()
+    val authLoaded by vm.authLoaded.collectAsStateWithLifecycle()
     val onHomeRefresh: () -> Unit = remember(vm, resources, onShowSnackbar) {
         {
             vm.loadHome(isRefresh = true) {
@@ -81,6 +84,7 @@ internal fun HomeTabHost(
         recentlyPlayed = recentlyPlayed,
         profile = authSession?.profile,
         isSignedIn = authSession?.isSignedIn == true,
+        authLoaded = authLoaded,
         activeVideoId = activeVideoId,
         isPlaying = isPlaying,
         downloadedIds = downloadedIds,
@@ -112,6 +116,8 @@ internal fun HomeTabHost(
         signInBannerDismissed = settings.homeSignInBannerDismissed,
         onDismissSignInBanner = vm::dismissHomeSignInBanner,
         isOffline = networkType == NetworkType.OFFLINE,
+        isLoadingMore = homeLoadingMore,
+        loadMoreError = homeLoadMoreError,
     )
 }
 
@@ -241,7 +247,7 @@ internal fun LibraryTabHost(
         listState = listState,
         onRefresh = vm::refreshLibrary,
         onPlayLiked = { idx ->
-            vm.playTracks(likedSongs, idx, shuffled = false, sourceLabel = likedSongsLabel)
+            vm.playTracks(likedSongs, idx, shuffled = null, sourceLabel = likedSongsLabel)
         },
         onOpenLikedSongs = { vm.openLikedSongs(likedSongsLabel) },
         onOpenPlaylist = vm::openLocalPlaylist,

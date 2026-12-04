@@ -39,4 +39,51 @@ class SettingsSearchMatcherTest {
         assertTrue(matchesSettingsQuery("better lyrics", lyricsFields))
         assertFalse(matchesSettingsQuery("nonexistent_provider", lyricsFields))
     }
+
+    @Test
+    fun shouldShowSettingsRow_filtersIndividualRowsUnlessSectionTitleMatchesOrBlank() {
+        assertTrue(shouldShowSettingsRow("", sectionTitleMatches = false, listOf("Tema")))
+        assertTrue(shouldShowSettingsRow("tampilan", sectionTitleMatches = true, listOf("Tema")))
+        assertTrue(shouldShowSettingsRow("kaca", sectionTitleMatches = false, listOf("Mode Performa Kaca")))
+        assertFalse(shouldShowSettingsRow("kaca", sectionTitleMatches = false, listOf("Tema", "Gelap", "Terang")))
+    }
+
+    @Test
+    fun shouldShowSettingsRow_matchesSectionPlusRowMultiWordQueriesOnlyForMatchingRows() {
+        val playbackSection = listOf("Pemutaran", "playback pemutaran")
+        assertTrue(
+            shouldShowSettingsRow(
+                query = "playback equalizer",
+                sectionTitleMatches = false,
+                rowSearchableTexts = listOf("Equalizer", "equalizer eq bass"),
+                sectionSearchableTexts = playbackSection,
+            ),
+        )
+        assertFalse(
+            shouldShowSettingsRow(
+                query = "playback equalizer",
+                sectionTitleMatches = false,
+                rowSearchableTexts = listOf("Crossfade", "crossfade fade"),
+                sectionSearchableTexts = playbackSection,
+            ),
+        )
+
+        val lyricsSection = listOf("Lirik", "lyrics lirik")
+        assertTrue(
+            shouldShowSettingsRow(
+                query = "lirik musixmatch",
+                sectionTitleMatches = false,
+                rowSearchableTexts = listOf("Musixmatch", "lyrics provider"),
+                sectionSearchableTexts = lyricsSection,
+            ),
+        )
+        assertFalse(
+            shouldShowSettingsRow(
+                query = "lirik musixmatch",
+                sectionTitleMatches = false,
+                rowSearchableTexts = listOf("LRCLIB", "lyrics provider"),
+                sectionSearchableTexts = lyricsSection,
+            ),
+        )
+    }
 }

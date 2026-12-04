@@ -9,7 +9,6 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.music.musica.core.model.Song
-import com.music.musica.data.backup.ParsedBackup
 import com.music.musica.ui.components.BrowseActionTarget
 import com.music.musica.ui.components.HeldMenuHostState
 import com.music.musica.ui.player.LyricsShareLine
@@ -60,7 +59,6 @@ internal class MusicaOverlayState(
     var showClearHistoryConfirm by mutableStateOf(initialShowClearHistoryConfirm)
     var detailSortMenu by mutableStateOf<DetailSortMenuRequest?>(null)
     var lyricsShareRequest by mutableStateOf<LyricsShareRequest?>(null)
-    var pendingBackupImport by mutableStateOf<ParsedBackup.FullV2?>(null)
     val heldMenu = HeldMenuHostState()
 
     fun openSongActions(song: Song, fromPlayer: Boolean) {
@@ -73,7 +71,11 @@ internal class MusicaOverlayState(
         actionMenuFromPlayer = false
     }
 
-    fun hasModalOverlay(showUpdateDialog: Boolean, hasAvailableUpdate: Boolean): Boolean =
+    fun hasModalOverlay(
+        showUpdateDialog: Boolean,
+        hasAvailableUpdate: Boolean,
+        hasPendingBackupImport: Boolean = false,
+    ): Boolean =
         actionMenuSong != null ||
             browseActionTarget != null ||
             playlistPickerSong != null ||
@@ -88,7 +90,7 @@ internal class MusicaOverlayState(
             showClearHistoryConfirm ||
             detailSortMenu != null ||
             lyricsShareRequest != null ||
-            pendingBackupImport != null ||
+            hasPendingBackupImport ||
             heldMenu.isOverlayVisible ||
             (showUpdateDialog && hasAvailableUpdate)
 

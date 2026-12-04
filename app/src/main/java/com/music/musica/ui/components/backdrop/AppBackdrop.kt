@@ -52,7 +52,7 @@ fun rememberAppBackdropLayer(): AppBackdropLayer {
 /** Root page backdrop provided by MusicaAppRoot for optical Liquid Glass surfaces. */
 val LocalAppBackdrop = staticCompositionLocalOf<AppBackdropLayer?> { null }
 
-/** User preference disabling AGSL refraction shaders in favor of lighter 0.25x frosted blur. */
+/** User preference disabling live backdrop capture & AGSL refraction shaders in favor of zero-blur lightweight glass. */
 val LocalGlassPerformanceMode = staticCompositionLocalOf { false }
 
 /**

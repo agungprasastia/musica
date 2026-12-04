@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +45,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -86,6 +89,7 @@ fun HomeScreen(
     recentlyPlayed: List<Song>,
     profile: AccountProfile?,
     isSignedIn: Boolean,
+    authLoaded: Boolean = true,
     activeVideoId: String?,
     isPlaying: Boolean = false,
     downloadedIds: Set<String>,
@@ -113,6 +117,8 @@ fun HomeScreen(
     signInBannerDismissed: Boolean = false,
     onDismissSignInBanner: (() -> Unit)? = null,
     isOffline: Boolean = false,
+    isLoadingMore: Boolean = false,
+    loadMoreError: String? = null,
 ) {
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -135,7 +141,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         MusicaBrandEmblem(
-                            color = MusicaAccentRed,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(34.dp),
                         )
 
@@ -189,6 +195,7 @@ fun HomeScreen(
                                     .size(48.dp)
                                     .clip(CircleShape)
                                     .clickable(role = Role.Button) {
+                                        if (!authLoaded) return@clickable
                                         if (!isSignedIn) onOpenLogin() else onOpenSettings()
                                     },
                                 contentAlignment = Alignment.Center,
@@ -222,7 +229,7 @@ fun HomeScreen(
                     }
                 }
 
-                if (!isSignedIn && !signInBannerDismissed) {
+                if (authLoaded && !isSignedIn && !signInBannerDismissed) {
                     item(key = "home_signin_banner") {
                         AnimatedSignInBanner(
                             title = stringResource(R.string.onboarding_connect_title),
@@ -329,10 +336,58 @@ fun HomeScreen(
                                 )
                             }
                             item(key = "load_more_trigger") {
-                                LaunchedEffect(state.data.size) {
-                                    onLoadMore()
+                                LaunchedEffect(state.data.size, loadMoreError, isLoadingMore) {
+                                    if (loadMoreError == null && !isLoadingMore) {
+                                        onLoadMore()
+                                    }
                                 }
-                                Spacer(Modifier.height(6.dp))
+                                if (loadMoreError != null && !isLoadingMore) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(
+                                            text = loadMoreError.ifBlank {
+                                                stringResource(R.string.pagination_load_more_failed)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .lightweightGlass(RoundedCornerShape(percent = 50))
+                                                .clickable(onClick = onLoadMore)
+                                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.action_retry),
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MusicaAccentRed,
+                                            )
+                                        }
+                                    }
+                                } else if (isLoadingMore) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 18.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = MusicaAccentRed,
+                                            strokeWidth = 2.5.dp,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                    }
+                                } else {
+                                    Spacer(Modifier.height(6.dp))
+                                }
                             }
                         }
                     }

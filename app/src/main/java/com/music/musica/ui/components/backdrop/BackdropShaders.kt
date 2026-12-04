@@ -41,45 +41,6 @@ float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
 }"""
 
     @Language("AGSL")
-    const val ROUNDED_RECT_REFRACTION_AGSL = """
-uniform shader content;
-
-uniform float2 size;
-uniform float2 offset;
-uniform float4 cornerRadii;
-uniform float refractionHeight;
-uniform float refractionAmount;
-uniform float depthEffect;
-
-$ROUNDED_RECT_SDF
-
-float circleMap(float x) {
-    float c = clamp(x, 0.0, 1.0);
-    return 1.0 - sqrt(max(0.0, 1.0 - c * c));
-}
-
-half4 main(float2 coord) {
-    float2 halfSize = max(size * 0.5, float2(1.0));
-    float2 centeredCoord = (coord + offset) - halfSize;
-    float radius = radiusAt(centeredCoord, cornerRadii);
-
-    float sd = sdRoundedRect(centeredCoord, halfSize, radius);
-    if (refractionHeight <= 0.5 || -sd >= refractionHeight) {
-        return content.eval(coord);
-    }
-    sd = min(sd, 0.0);
-
-    float d = circleMap(1.0 - (-sd / refractionHeight)) * refractionAmount;
-    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    float2 centerDir = centeredCoord / max(length(centeredCoord), 1e-4);
-    float2 rawGrad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * centerDir;
-    float2 grad = rawGrad / max(length(rawGrad), 1e-4);
-
-    float2 refractedCoord = coord + d * grad;
-    return content.eval(refractedCoord);
-}"""
-
-    @Language("AGSL")
     const val ROUNDED_RECT_DISPERSION_AGSL = """
 uniform shader content;
 

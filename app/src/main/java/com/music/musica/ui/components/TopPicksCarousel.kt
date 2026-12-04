@@ -708,9 +708,10 @@ private fun rememberLoopPhase(
     motionEnabled: Boolean,
     isScrollingProvider: () -> Boolean,
 ): State<Float> {
+    val activeMotion = motionEnabled && !LocalBackgroundContentOccluded.current
     val phase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(motionEnabled, periodMs, isScrollingProvider) {
-        if (!motionEnabled) return@LaunchedEffect
+    LaunchedEffect(activeMotion, periodMs, isScrollingProvider) {
+        if (!activeMotion) return@LaunchedEffect
         var lastNanos = Long.MIN_VALUE
         while (true) {
             if (isScrollingProvider()) {

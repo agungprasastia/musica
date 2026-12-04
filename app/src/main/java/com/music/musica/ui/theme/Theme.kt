@@ -9,7 +9,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -86,11 +86,12 @@ fun MusicaTheme(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as? Activity)?.window ?: return@SideEffect
-            val insets = WindowCompat.getInsetsController(window, view)
-            insets.isAppearanceLightStatusBars = !isDark
-            insets.isAppearanceLightNavigationBars = !isDark
+        DisposableEffect(view, isDark) {
+            val window = (view.context as? Activity)?.window
+            val insets = window?.let { WindowCompat.getInsetsController(it, view) }
+            insets?.isAppearanceLightStatusBars = !isDark
+            insets?.isAppearanceLightNavigationBars = !isDark
+            onDispose {}
         }
     }
 
@@ -125,12 +126,16 @@ fun DarkStatusBarEffect(enabled: Boolean) {
     val view = LocalView.current
     val isDark = MaterialTheme.colorScheme.background == DarkBackground
     if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as? Activity)?.window ?: return@SideEffect
-            val insets = WindowCompat.getInsetsController(window, view)
+        DisposableEffect(view, enabled, isDark) {
+            val window = (view.context as? Activity)?.window
+            val insets = window?.let { WindowCompat.getInsetsController(it, view) }
             val useLightIcons = if (enabled) false else !isDark
-            insets.isAppearanceLightStatusBars = useLightIcons
-            insets.isAppearanceLightNavigationBars = useLightIcons
+            insets?.isAppearanceLightStatusBars = useLightIcons
+            insets?.isAppearanceLightNavigationBars = useLightIcons
+            onDispose {
+                insets?.isAppearanceLightStatusBars = !isDark
+                insets?.isAppearanceLightNavigationBars = !isDark
+            }
         }
     }
 }

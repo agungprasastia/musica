@@ -65,7 +65,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -105,7 +104,7 @@ import com.music.musica.ui.components.LiquidGlassDialog
 import com.music.musica.ui.components.LiquidGlassMenuRow
 import com.music.musica.ui.components.PillSegmentedControl
 import com.music.musica.ui.components.ThinSlider
-import com.music.musica.ui.components.backdrop.isOpticalGlassSupported
+import com.music.musica.ui.components.backdrop.isRenderEffectGlassSupported
 import com.music.musica.ui.components.glassCard
 import com.music.musica.ui.components.glassContentColor
 import com.music.musica.ui.components.lightweightGlass
@@ -142,14 +141,11 @@ fun SettingsScreen(
     bottomPadding: Dp,
     onBack: () -> Unit,
     onSignIn: () -> Unit,
-    onSignOut: () -> Unit,
     onSetSyncYtmHistory: (Boolean) -> Unit = {},
     onSetCrossfade: (Int) -> Unit,
     onSetSkipSilence: (Boolean) -> Unit,
     onSetAutoplay: (Boolean) -> Unit,
     onOpenEqualizer: () -> Unit,
-    onSetWifiQuality: (AudioQuality) -> Unit,
-    onSetCellularQuality: (AudioQuality) -> Unit,
     onSetDownloadQuality: (AudioQuality) -> Unit = {},
     onSetWifiOnlyDownloads: (Boolean) -> Unit = {},
     onSetTheme: (ThemeMode) -> Unit,
@@ -164,7 +160,6 @@ fun SettingsScreen(
     onSetPreferWordLyrics: (Boolean) -> Unit,
     onSetBlurUnfocusedLyrics: (Boolean) -> Unit,
     onSetShowLyricsPreview: (Boolean) -> Unit,
-    onSetTranslationLanguage: (String) -> Unit = {},
     onToggleLyricsSource: (LyricsSourceId, Boolean) -> Unit,
     onMoveLyricsSourceUp: (LyricsSourceId) -> Unit,
     onSetAudioCacheLimitMb: (Int) -> Unit,
@@ -183,113 +178,339 @@ fun SettingsScreen(
     val searchQuery = searchState.text.toString()
     fun openModal(req: SettingsModalRequest) = onOpenModal(req)
 
-    val showAccount = matchesSettingsQuery(
+    val secAccountTitle = stringResource(R.string.settings_section_account)
+    val secPlaybackTitle = stringResource(R.string.settings_section_playback)
+    val secQualityTitle = stringResource(R.string.settings_section_audio_quality)
+    val secAppearanceTitle = stringResource(R.string.settings_section_appearance)
+    val secLyricsTitle = stringResource(R.string.settings_section_lyrics)
+    val secStorageTitle = stringResource(R.string.settings_section_storage)
+    val secDataTitle = stringResource(R.string.settings_section_data)
+    val secLanguageTitle = stringResource(R.string.settings_section_language)
+    val secAboutTitle = stringResource(R.string.settings_section_about)
+
+    val secAccountKeys = listOf(secAccountTitle, "account akun")
+    val secAccountTitleMatch = searchQuery.isNotBlank() && matchesSettingsQuery(searchQuery, secAccountKeys)
+    val rowAccountSession = shouldShowSettingsRow(
         searchQuery,
+        secAccountTitleMatch,
         listOf(
-            stringResource(R.string.settings_section_account),
             stringResource(R.string.auth_guest_mode),
             stringResource(R.string.auth_sign_in),
             stringResource(R.string.auth_sign_out),
+            "account akun sign in sign out keluar masuk google guest tamu login",
+        ),
+        secAccountKeys,
+    )
+    val rowAccountSyncHistory = isSignedIn && shouldShowSettingsRow(
+        searchQuery,
+        secAccountTitleMatch,
+        listOf(
             stringResource(R.string.settings_sync_ytm_history),
             stringResource(R.string.settings_sync_ytm_history_desc),
-            "account akun sign in sign out keluar masuk google guest tamu login history riwayat sync sinkron privacy privasi",
+            "history riwayat sync sinkron privacy privasi youtube",
         ),
+        secAccountKeys,
     )
-    val showPlayback = matchesSettingsQuery(
+    val showAccount = rowAccountSession || rowAccountSyncHistory
+
+    val secPlaybackKeys = listOf(secPlaybackTitle, "playback pemutaran")
+    val secPlaybackTitleMatch = searchQuery.isNotBlank() && matchesSettingsQuery(searchQuery, secPlaybackKeys)
+    val rowCrossfade = shouldShowSettingsRow(
         searchQuery,
+        secPlaybackTitleMatch,
+        listOf(stringResource(R.string.settings_crossfade), "crossfade fade transisi"),
+        secPlaybackKeys,
+    )
+    val rowSkipSilence = shouldShowSettingsRow(
+        searchQuery,
+        secPlaybackTitleMatch,
         listOf(
-            stringResource(R.string.settings_section_playback),
-            stringResource(R.string.settings_crossfade),
             stringResource(R.string.settings_skip_silence),
             stringResource(R.string.settings_skip_silence_desc),
+            "skip silence lewati hening",
+        ),
+        secPlaybackKeys,
+    )
+    val rowAutoplay = shouldShowSettingsRow(
+        searchQuery,
+        secPlaybackTitleMatch,
+        listOf(
             stringResource(R.string.settings_autoplay),
             stringResource(R.string.settings_autoplay_desc),
-            stringResource(R.string.equalizer_title),
-            "playback pemutaran crossfade skip silence lewati hening autoplay putar otomatis equalizer eq bass treble tone balance preset",
+            "autoplay putar otomatis antrean queue",
         ),
+        secPlaybackKeys,
     )
-    val showQuality = matchesSettingsQuery(
+    val rowEqualizer = shouldShowSettingsRow(
         searchQuery,
-        listOf(
-            stringResource(R.string.settings_section_audio_quality),
-            stringResource(R.string.settings_wifi_quality),
-            stringResource(R.string.settings_cellular_quality),
-            "audio quality kualitas audio wifi wi-fi mobile data cellular seluler bitrate kbps streaming",
-        ),
+        secPlaybackTitleMatch,
+        listOf(stringResource(R.string.equalizer_title), "equalizer eq bass treble tone balance preset"),
+        secPlaybackKeys,
     )
-    val showAppearance = matchesSettingsQuery(
+    val showPlayback = rowCrossfade || rowSkipSilence || rowAutoplay || rowEqualizer
+
+    val secQualityKeys = listOf(secQualityTitle, "audio quality kualitas audio bitrate kbps streaming")
+    val secQualityTitleMatch = searchQuery.isNotBlank() && matchesSettingsQuery(searchQuery, secQualityKeys)
+    val rowWifiQuality = shouldShowSettingsRow(
         searchQuery,
+        secQualityTitleMatch,
+        listOf(stringResource(R.string.settings_wifi_quality), "wifi wi-fi audio quality kualitas bitrate kbps"),
+        secQualityKeys,
+    )
+    val rowCellularQuality = shouldShowSettingsRow(
+        searchQuery,
+        secQualityTitleMatch,
+        listOf(stringResource(R.string.settings_cellular_quality), "mobile data cellular seluler audio quality kualitas bitrate kbps"),
+        secQualityKeys,
+    )
+    val showQuality = rowWifiQuality || rowCellularQuality
+
+    val secAppearanceKeys = listOf(secAppearanceTitle, "appearance tampilan")
+    val secAppearanceTitleMatch = searchQuery.isNotBlank() && matchesSettingsQuery(searchQuery, secAppearanceKeys)
+    val rowTheme = shouldShowSettingsRow(
+        searchQuery,
+        secAppearanceTitleMatch,
         listOf(
-            stringResource(R.string.settings_section_appearance),
             stringResource(R.string.settings_theme),
             stringResource(R.string.theme_system),
             stringResource(R.string.theme_light),
             stringResource(R.string.theme_dark),
+            "theme tema dark gelap light terang system sistem",
+        ),
+        secAppearanceKeys,
+    )
+    val rowPlayerTheme = shouldShowSettingsRow(
+        searchQuery,
+        secAppearanceTitleMatch,
+        listOf(
             stringResource(R.string.settings_player_theme),
+            stringResource(R.string.player_theme_default),
+            stringResource(R.string.player_theme_legacy),
+            stringResource(R.string.player_theme_simple),
+            "player backdrop latar mesh blur sampul",
+        ),
+        secAppearanceKeys,
+    )
+    val rowFullBleedCover = shouldShowSettingsRow(
+        searchQuery,
+        secAppearanceTitleMatch,
+        listOf(
             stringResource(R.string.settings_full_bleed_cover),
+            stringResource(R.string.settings_full_bleed_cover_desc),
+            "full bleed cover sampul layar penuh",
+        ),
+        secAppearanceKeys,
+    )
+    val rowShowVolume = shouldShowSettingsRow(
+        searchQuery,
+        secAppearanceTitleMatch,
+        listOf(
             stringResource(R.string.settings_show_volume),
+            stringResource(R.string.settings_show_volume_desc),
+            "volume slider bar pemutar",
+        ),
+        secAppearanceKeys,
+    )
+    val rowShowRemaining = shouldShowSettingsRow(
+        searchQuery,
+        secAppearanceTitleMatch,
+        listOf(
             stringResource(R.string.settings_show_remaining),
+            stringResource(R.string.settings_show_remaining_desc),
+            "remaining time sisa waktu durasi countdown",
+        ),
+        secAppearanceKeys,
+    )
+    val rowFrostedGlass = shouldShowSettingsRow(
+        searchQuery,
+        secAppearanceTitleMatch,
+        listOf(
             stringResource(R.string.settings_frosted_glass),
-            stringResource(R.string.settings_glass_performance),
+            stringResource(R.string.settings_frosted_glass_desc),
+            "frosted glass kaca buram blur liquid",
+        ),
+        secAppearanceKeys,
+    )
+    val rowGlassPerformance = isRenderEffectGlassSupported() &&
+        settings.frostedGlassEnabled &&
+        shouldShowSettingsRow(
+            searchQuery,
+            secAppearanceTitleMatch,
+            listOf(
+                stringResource(R.string.settings_glass_performance),
+                stringResource(R.string.settings_glass_performance_desc),
+                "glass performance performa kaca refraction refraksi ringan",
+            ),
+            secAppearanceKeys,
+        )
+    val rowReduceAnimation = shouldShowSettingsRow(
+        searchQuery,
+        secAppearanceTitleMatch,
+        listOf(
             stringResource(R.string.settings_reduce_animation),
+            stringResource(R.string.settings_reduce_animation_desc),
+            "reduce animation kurangi animasi motion mesh transisi",
+        ),
+        secAppearanceKeys,
+    )
+    val rowHideTopPicks = shouldShowSettingsRow(
+        searchQuery,
+        secAppearanceTitleMatch,
+        listOf(
             stringResource(R.string.settings_hide_top_picks),
-            "appearance tampilan theme tema dark gelap light terang system sistem player backdrop latar blur frosted glass kaca buram performance performa refraction refraksi cover sampul volume remaining sisa waktu animation animasi mesh top picks pilihan utama home beranda",
+            stringResource(R.string.settings_hide_top_picks_desc),
+            "hide top picks sembunyikan pilihan utama home beranda carousel",
         ),
+        secAppearanceKeys,
     )
-    val showLyrics = matchesSettingsQuery(
+    val showAppearance = rowTheme || rowPlayerTheme || rowFullBleedCover || rowShowVolume ||
+        rowShowRemaining || rowFrostedGlass || rowGlassPerformance || rowReduceAnimation || rowHideTopPicks
+
+    val secLyricsKeys = listOf(secLyricsTitle, "lyrics lirik")
+    val secLyricsTitleMatch = searchQuery.isNotBlank() && matchesSettingsQuery(searchQuery, secLyricsKeys)
+    val rowPreferWordLyrics = shouldShowSettingsRow(
         searchQuery,
+        secLyricsTitleMatch,
         listOf(
-            stringResource(R.string.settings_section_lyrics),
             stringResource(R.string.settings_lyrics_prefer_word),
+            stringResource(R.string.settings_lyrics_prefer_word_desc),
+            "lyrics lirik word kata syllable suku kata",
+        ),
+        secLyricsKeys,
+    )
+    val rowBlurLyrics = shouldShowSettingsRow(
+        searchQuery,
+        secLyricsTitleMatch,
+        listOf(
             stringResource(R.string.settings_blur_lyrics),
+            stringResource(R.string.settings_blur_lyrics_desc),
+            "blur unfocused lyrics lirik tidak aktif kedalaman",
+        ),
+        secLyricsKeys,
+    )
+    val rowLyricsPreview = shouldShowSettingsRow(
+        searchQuery,
+        secLyricsTitleMatch,
+        listOf(
             stringResource(R.string.settings_lyrics_preview),
+            stringResource(R.string.settings_lyrics_preview_desc),
+            "lyrics preview pratinjau lirik scrubber pemutar",
+        ),
+        secLyricsKeys,
+    )
+    val rowTranslationLanguage = shouldShowSettingsRow(
+        searchQuery,
+        secLyricsTitleMatch,
+        listOf(
             stringResource(R.string.settings_translation_language),
-            LyricsSourceId.entries.joinToString(" ") { it.displayName },
-            "lyrics lirik word kata blur preview pratinjau translate terjemah romanize provider penyedia source sumber",
+            "translate translation language bahasa terjemahan romanize",
         ),
+        secLyricsKeys,
     )
-    val showStorage = matchesSettingsQuery(
+    val matchingLyricsSources = settings.lyricsSourceOrder.filter { source ->
+        shouldShowSettingsRow(
+            searchQuery,
+            secLyricsTitleMatch,
+            listOf(source.displayName, "lyrics provider penyedia source sumber"),
+            secLyricsKeys,
+        )
+    }
+    val showLyrics = rowPreferWordLyrics || rowBlurLyrics || rowLyricsPreview ||
+        rowTranslationLanguage || matchingLyricsSources.isNotEmpty()
+
+    val secStorageKeys = listOf(secStorageTitle, "storage penyimpanan")
+    val secStorageTitleMatch = searchQuery.isNotBlank() && matchesSettingsQuery(searchQuery, secStorageKeys)
+    val rowDownloads = shouldShowSettingsRow(
         searchQuery,
+        secStorageTitleMatch,
+        listOf(stringResource(R.string.downloads_title), "download unduhan offline"),
+        secStorageKeys,
+    )
+    val rowDownloadQuality = shouldShowSettingsRow(
+        searchQuery,
+        secStorageTitleMatch,
+        listOf(stringResource(R.string.settings_download_quality), "download quality kualitas unduhan bitrate"),
+        secStorageKeys,
+    )
+    val rowWifiOnlyDownloads = shouldShowSettingsRow(
+        searchQuery,
+        secStorageTitleMatch,
         listOf(
-            stringResource(R.string.settings_section_storage),
-            stringResource(R.string.downloads_title),
-            stringResource(R.string.settings_download_quality),
             stringResource(R.string.settings_wifi_only_downloads),
-            stringResource(R.string.settings_cache_limit),
-            stringResource(R.string.settings_clear_audio_cache),
-            stringResource(R.string.settings_clear_image_cache),
-            "storage penyimpanan download unduhan offline cache limit batas clear bersihkan hapus audio image gambar wifi quality kualitas",
+            stringResource(R.string.settings_wifi_only_downloads_desc),
+            "wifi wi-fi only download unduh seluler",
         ),
+        secStorageKeys,
     )
-    val showData = matchesSettingsQuery(
+    val rowCacheLimit = shouldShowSettingsRow(
         searchQuery,
+        secStorageTitleMatch,
+        listOf(stringResource(R.string.settings_cache_limit), "audio cache limit batas penyimpanan"),
+        secStorageKeys,
+    )
+    val rowClearAudioCache = shouldShowSettingsRow(
+        searchQuery,
+        secStorageTitleMatch,
+        listOf(stringResource(R.string.settings_clear_audio_cache), "clear bersihkan hapus audio cache"),
+        secStorageKeys,
+    )
+    val rowClearImageCache = shouldShowSettingsRow(
+        searchQuery,
+        secStorageTitleMatch,
+        listOf(stringResource(R.string.settings_clear_image_cache), "clear bersihkan hapus image gambar cache"),
+        secStorageKeys,
+    )
+    val showStorage = rowDownloads || rowDownloadQuality || rowWifiOnlyDownloads ||
+        rowCacheLimit || rowClearAudioCache || rowClearImageCache
+
+    val secDataKeys = listOf(secDataTitle, "data backup cadangan json")
+    val secDataTitleMatch = searchQuery.isNotBlank() && matchesSettingsQuery(searchQuery, secDataKeys)
+    val rowExportBackup = shouldShowSettingsRow(
+        searchQuery,
+        secDataTitleMatch,
         listOf(
-            stringResource(R.string.settings_section_data),
             stringResource(R.string.settings_export_backup),
             stringResource(R.string.settings_export_backup_desc),
+            "export ekspor backup cadangan json",
+        ),
+        secDataKeys,
+    )
+    val rowImportBackup = shouldShowSettingsRow(
+        searchQuery,
+        secDataTitleMatch,
+        listOf(
             stringResource(R.string.settings_import_backup),
             stringResource(R.string.settings_import_backup_desc),
-            "data backup cadangan export ekspor import impor restore pulihkan json",
+            "import impor restore pulihkan backup cadangan json",
         ),
+        secDataKeys,
     )
+    val showData = rowExportBackup || rowImportBackup
+
     val showLanguage = matchesSettingsQuery(
         searchQuery,
         listOf(
-            stringResource(R.string.settings_section_language),
+            secLanguageTitle,
             stringResource(R.string.settings_app_language),
             stringResource(R.string.language_english),
             "app language bahasa aplikasi english inggris indonesia sistem system",
         ),
     )
-    val showAbout = matchesSettingsQuery(
+    val secAboutKeys = listOf(secAboutTitle, "about tentang musica")
+    val secAboutTitleMatch = searchQuery.isNotBlank() && matchesSettingsQuery(searchQuery, secAboutKeys)
+    val rowUpdateCheck = shouldShowSettingsRow(
         searchQuery,
-        listOf(
-            stringResource(R.string.settings_section_about),
-            stringResource(R.string.app_name),
-            stringResource(R.string.update_check_title),
-            "about tentang version versi musica update pembaruan cek check github release",
-        ),
+        secAboutTitleMatch,
+        listOf(stringResource(R.string.update_check_title), "update pembaruan cek check github release version versi"),
+        secAboutKeys,
     )
+    val rowAboutInfo = shouldShowSettingsRow(
+        searchQuery,
+        secAboutTitleMatch,
+        listOf(stringResource(R.string.app_name), "about tentang version versi musica"),
+        secAboutKeys,
+    )
+    val showAbout = rowUpdateCheck || rowAboutInfo
     val hasAnySection = showAccount || showPlayback || showQuality || showAppearance ||
         showLyrics || showStorage || showData || showLanguage || showAbout
 
@@ -375,20 +596,24 @@ fun SettingsScreen(
             // 1. Account
             if (showAccount) {
                 item(key = "sec_account") {
-                    SettingsGroup(title = stringResource(R.string.settings_section_account)) {
-                        SettingsValueRow(
-                            icon = Icons.Rounded.Person,
-                            title = if (isSignedIn) {
-                                stringResource(R.string.auth_signed_in_as, profile?.name ?: "YouTube Music")
-                            } else {
-                                stringResource(R.string.auth_guest_mode)
-                            },
-                            value = stringResource(if (isSignedIn) R.string.auth_sign_out else R.string.auth_sign_in),
-                            destructive = isSignedIn,
-                            onClick = { if (isSignedIn) openModal(SettingsModalRequest.ConfirmSignOut) else onSignIn() },
-                        )
-                        if (isSignedIn) {
-                            GroupDivider()
+                    SettingsGroup(title = secAccountTitle) {
+                        var hasPrev = false
+                        if (rowAccountSession) {
+                            SettingsValueRow(
+                                icon = Icons.Rounded.Person,
+                                title = if (isSignedIn) {
+                                    stringResource(R.string.auth_signed_in_as, profile?.name ?: "YouTube Music")
+                                } else {
+                                    stringResource(R.string.auth_guest_mode)
+                                },
+                                value = stringResource(if (isSignedIn) R.string.auth_sign_out else R.string.auth_sign_in),
+                                destructive = isSignedIn,
+                                onClick = { if (isSignedIn) openModal(SettingsModalRequest.ConfirmSignOut) else onSignIn() },
+                            )
+                            hasPrev = true
+                        }
+                        if (rowAccountSyncHistory) {
+                            if (hasPrev) GroupDivider()
                             SettingsSwitchRow(
                                 icon = Icons.Rounded.History,
                                 title = stringResource(R.string.settings_sync_ytm_history),
@@ -404,93 +629,105 @@ fun SettingsScreen(
             // 2. Playback
             if (showPlayback) {
                 item(key = "sec_playback") {
-                    SettingsGroup(title = stringResource(R.string.settings_section_playback)) {
-                        var draftCrossfade by remember(settings.crossfadeSeconds) {
-                            mutableIntStateOf(settings.crossfadeSeconds)
-                        }
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                    SettingsGroup(title = secPlaybackTitle) {
+                        var hasPrev = false
+                        if (rowCrossfade) {
+                            var draftCrossfade by remember(settings.crossfadeSeconds) {
+                                mutableIntStateOf(settings.crossfadeSeconds)
+                            }
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.GraphicEq,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                    Spacer(Modifier.width(14.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GraphicEq,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                        Spacer(Modifier.width(14.dp))
+                                        Text(
+                                            text = stringResource(R.string.settings_crossfade),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
                                     Text(
-                                        text = stringResource(R.string.settings_crossfade),
-                                        style = MaterialTheme.typography.bodyLarge,
+                                        text = if (draftCrossfade == 0) {
+                                            stringResource(R.string.settings_crossfade_off)
+                                        } else {
+                                            stringResource(R.string.settings_crossfade_seconds, draftCrossfade)
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = if (draftCrossfade == 0) {
-                                        stringResource(R.string.settings_crossfade_off)
-                                    } else {
-                                        stringResource(R.string.settings_crossfade_seconds, draftCrossfade)
+                                Spacer(Modifier.height(6.dp))
+                                val crossfadeStateLabel = if (draftCrossfade == 0) {
+                                    stringResource(R.string.settings_crossfade_off)
+                                } else {
+                                    stringResource(R.string.settings_crossfade_seconds, draftCrossfade)
+                                }
+                                ThinSlider(
+                                    value = draftCrossfade.toFloat(),
+                                    onValueChange = { draftCrossfade = it.roundToInt().coerceIn(0, 12) },
+                                    onValueChangeFinished = {
+                                        if (draftCrossfade != settings.crossfadeSeconds) {
+                                            onSetCrossfade(draftCrossfade)
+                                        }
                                     },
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
+                                    valueRange = 0f..12f,
+                                    activeColor = MaterialTheme.colorScheme.primary,
+                                    inactiveColor = MaterialTheme.colorScheme.outline,
+                                    contentDescription = stringResource(R.string.settings_crossfade),
+                                    stateDescription = crossfadeStateLabel,
+                                    steps = 11,
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
-                            val crossfadeStateLabel = if (draftCrossfade == 0) {
-                                stringResource(R.string.settings_crossfade_off)
-                            } else {
-                                stringResource(R.string.settings_crossfade_seconds, draftCrossfade)
-                            }
-                            ThinSlider(
-                                value = draftCrossfade.toFloat(),
-                                onValueChange = { draftCrossfade = it.roundToInt().coerceIn(0, 12) },
-                                onValueChangeFinished = {
-                                    if (draftCrossfade != settings.crossfadeSeconds) {
-                                        onSetCrossfade(draftCrossfade)
-                                    }
-                                },
-                                valueRange = 0f..12f,
-                                activeColor = MaterialTheme.colorScheme.primary,
-                                inactiveColor = MaterialTheme.colorScheme.outline,
-                                contentDescription = stringResource(R.string.settings_crossfade),
-                                stateDescription = crossfadeStateLabel,
-                                steps = 11,
+                            hasPrev = true
+                        }
+                        if (rowSkipSilence) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.FastForward,
+                                title = stringResource(R.string.settings_skip_silence),
+                                subtitle = stringResource(R.string.settings_skip_silence_desc),
+                                checked = settings.skipSilence,
+                                onCheckedChange = onSetSkipSilence,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowAutoplay) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.AllInclusive,
+                                title = stringResource(R.string.settings_autoplay),
+                                subtitle = stringResource(R.string.settings_autoplay_desc),
+                                checked = settings.autoplayEnabled,
+                                onCheckedChange = onSetAutoplay,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowEqualizer) {
+                            if (hasPrev) GroupDivider()
+                            SettingsValueRow(
+                                icon = Icons.Rounded.Equalizer,
+                                title = stringResource(R.string.equalizer_title),
+                                subtitle = equalizerSummarySubtitle(settings),
+                                value = "",
+                                showChevron = true,
+                                onClick = onOpenEqualizer,
                             )
                         }
-                        GroupDivider()
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.FastForward,
-                            title = stringResource(R.string.settings_skip_silence),
-                            subtitle = stringResource(R.string.settings_skip_silence_desc),
-                            checked = settings.skipSilence,
-                            onCheckedChange = onSetSkipSilence,
-                        )
-                        GroupDivider()
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.AllInclusive,
-                            title = stringResource(R.string.settings_autoplay),
-                            subtitle = stringResource(R.string.settings_autoplay_desc),
-                            checked = settings.autoplayEnabled,
-                            onCheckedChange = onSetAutoplay,
-                        )
-                        GroupDivider()
-                        SettingsValueRow(
-                            icon = Icons.Rounded.Equalizer,
-                            title = stringResource(R.string.equalizer_title),
-                            subtitle = equalizerSummarySubtitle(settings),
-                            value = "",
-                            showChevron = true,
-                            onClick = onOpenEqualizer,
-                        )
                     }
                 }
             }
@@ -498,26 +735,32 @@ fun SettingsScreen(
             // 3. Audio Quality with live IN USE badge
             if (showQuality) {
                 item(key = "sec_quality") {
-                    SettingsGroup(title = stringResource(R.string.settings_section_audio_quality)) {
-                        SettingsValueRow(
-                            icon = Icons.Rounded.Wifi,
-                            title = stringResource(R.string.settings_wifi_quality),
-                            subtitle = qualityLabel(settings.wifiQuality),
-                            badge = if (networkType == NetworkType.WIFI) stringResource(R.string.settings_in_use) else null,
-                            value = "",
-                            showChevron = true,
-                            onClick = { openModal(SettingsModalRequest.WifiQuality) },
-                        )
-                        GroupDivider()
-                        SettingsValueRow(
-                            icon = Icons.Rounded.SignalCellularAlt,
-                            title = stringResource(R.string.settings_cellular_quality),
-                            subtitle = qualityLabel(settings.cellularQuality),
-                            badge = if (networkType == NetworkType.CELLULAR) stringResource(R.string.settings_in_use) else null,
-                            value = "",
-                            showChevron = true,
-                            onClick = { openModal(SettingsModalRequest.CellularQuality) },
-                        )
+                    SettingsGroup(title = secQualityTitle) {
+                        var hasPrev = false
+                        if (rowWifiQuality) {
+                            SettingsValueRow(
+                                icon = Icons.Rounded.Wifi,
+                                title = stringResource(R.string.settings_wifi_quality),
+                                subtitle = qualityLabel(settings.wifiQuality),
+                                badge = if (networkType == NetworkType.WIFI) stringResource(R.string.settings_in_use) else null,
+                                value = "",
+                                showChevron = true,
+                                onClick = { openModal(SettingsModalRequest.WifiQuality) },
+                            )
+                            hasPrev = true
+                        }
+                        if (rowCellularQuality) {
+                            if (hasPrev) GroupDivider()
+                            SettingsValueRow(
+                                icon = Icons.Rounded.SignalCellularAlt,
+                                title = stringResource(R.string.settings_cellular_quality),
+                                subtitle = qualityLabel(settings.cellularQuality),
+                                badge = if (networkType == NetworkType.CELLULAR) stringResource(R.string.settings_in_use) else null,
+                                value = "",
+                                showChevron = true,
+                                onClick = { openModal(SettingsModalRequest.CellularQuality) },
+                            )
+                        }
                     }
                 }
             }
@@ -525,64 +768,83 @@ fun SettingsScreen(
             // 4. Appearance & Player Craft (inline PillSegmentedControls!)
             if (showAppearance) {
                 item(key = "sec_appearance") {
-                    SettingsGroup(title = stringResource(R.string.settings_section_appearance)) {
-                        SettingsSegmentedRow(
-                            icon = Icons.Rounded.Palette,
-                            title = stringResource(R.string.settings_theme),
-                            options = listOf(
-                                stringResource(R.string.theme_system),
-                                stringResource(R.string.theme_light),
-                                stringResource(R.string.theme_dark),
-                            ),
-                            selectedIndex = ThemeMode.entries.indexOf(settings.themeMode),
-                            onSelect = { onSetTheme(ThemeMode.entries[it]) },
-                        )
-                        GroupDivider()
-                        SettingsSegmentedRow(
-                            icon = Icons.Rounded.BlurOn,
-                            title = stringResource(R.string.settings_player_theme),
-                            options = listOf(
-                                stringResource(R.string.player_theme_default),
-                                stringResource(R.string.player_theme_legacy),
-                                stringResource(R.string.player_theme_simple),
-                            ),
-                            selectedIndex = PlayerTheme.entries.indexOf(settings.playerTheme),
-                            onSelect = { onSetPlayerTheme(PlayerTheme.entries[it]) },
-                        )
-                        GroupDivider()
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Fullscreen,
-                            title = stringResource(R.string.settings_full_bleed_cover),
-                            subtitle = stringResource(R.string.settings_full_bleed_cover_desc),
-                            checked = settings.fullBleedCoverArt,
-                            onCheckedChange = onSetFullBleedCover,
-                        )
-                        GroupDivider()
-                        SettingsSwitchRow(
-                            icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                            title = stringResource(R.string.settings_show_volume),
-                            subtitle = stringResource(R.string.settings_show_volume_desc),
-                            checked = settings.showVolumeSlider,
-                            onCheckedChange = onSetShowVolumeSlider,
-                        )
-                        GroupDivider()
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Timer,
-                            title = stringResource(R.string.settings_show_remaining),
-                            subtitle = stringResource(R.string.settings_show_remaining_desc),
-                            checked = settings.showRemainingTime,
-                            onCheckedChange = onSetShowRemainingTime,
-                        )
-                        GroupDivider()
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.BlurOn,
-                            title = stringResource(R.string.settings_frosted_glass),
-                            subtitle = stringResource(R.string.settings_frosted_glass_desc),
-                            checked = settings.frostedGlassEnabled,
-                            onCheckedChange = onSetFrostedGlass,
-                        )
-                        if (isOpticalGlassSupported() && settings.frostedGlassEnabled) {
-                            GroupDivider()
+                    SettingsGroup(title = secAppearanceTitle) {
+                        var hasPrev = false
+                        if (rowTheme) {
+                            SettingsSegmentedRow(
+                                icon = Icons.Rounded.Palette,
+                                title = stringResource(R.string.settings_theme),
+                                options = listOf(
+                                    stringResource(R.string.theme_system),
+                                    stringResource(R.string.theme_light),
+                                    stringResource(R.string.theme_dark),
+                                ),
+                                selectedIndex = ThemeMode.entries.indexOf(settings.themeMode),
+                                onSelect = { onSetTheme(ThemeMode.entries[it]) },
+                            )
+                            hasPrev = true
+                        }
+                        if (rowPlayerTheme) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSegmentedRow(
+                                icon = Icons.Rounded.BlurOn,
+                                title = stringResource(R.string.settings_player_theme),
+                                options = listOf(
+                                    stringResource(R.string.player_theme_default),
+                                    stringResource(R.string.player_theme_legacy),
+                                    stringResource(R.string.player_theme_simple),
+                                ),
+                                selectedIndex = PlayerTheme.entries.indexOf(settings.playerTheme),
+                                onSelect = { onSetPlayerTheme(PlayerTheme.entries[it]) },
+                            )
+                            hasPrev = true
+                        }
+                        if (rowFullBleedCover) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.Fullscreen,
+                                title = stringResource(R.string.settings_full_bleed_cover),
+                                subtitle = stringResource(R.string.settings_full_bleed_cover_desc),
+                                checked = settings.fullBleedCoverArt,
+                                onCheckedChange = onSetFullBleedCover,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowShowVolume) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSwitchRow(
+                                icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                                title = stringResource(R.string.settings_show_volume),
+                                subtitle = stringResource(R.string.settings_show_volume_desc),
+                                checked = settings.showVolumeSlider,
+                                onCheckedChange = onSetShowVolumeSlider,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowShowRemaining) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.Timer,
+                                title = stringResource(R.string.settings_show_remaining),
+                                subtitle = stringResource(R.string.settings_show_remaining_desc),
+                                checked = settings.showRemainingTime,
+                                onCheckedChange = onSetShowRemainingTime,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowFrostedGlass) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.BlurOn,
+                                title = stringResource(R.string.settings_frosted_glass),
+                                subtitle = stringResource(R.string.settings_frosted_glass_desc),
+                                checked = settings.frostedGlassEnabled,
+                                onCheckedChange = onSetFrostedGlass,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowGlassPerformance) {
+                            if (hasPrev) GroupDivider()
                             SettingsSwitchRow(
                                 icon = Icons.Rounded.Speed,
                                 title = stringResource(R.string.settings_glass_performance),
@@ -590,23 +852,29 @@ fun SettingsScreen(
                                 checked = settings.glassPerformanceMode,
                                 onCheckedChange = onSetGlassPerformanceMode,
                             )
+                            hasPrev = true
                         }
-                        GroupDivider()
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Animation,
-                            title = stringResource(R.string.settings_reduce_animation),
-                            subtitle = stringResource(R.string.settings_reduce_animation_desc),
-                            checked = settings.reduceAnimation,
-                            onCheckedChange = onSetReduceAnimation,
-                        )
-                        GroupDivider()
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.VisibilityOff,
-                            title = stringResource(R.string.settings_hide_top_picks),
-                            subtitle = stringResource(R.string.settings_hide_top_picks_desc),
-                            checked = settings.hideTopPicks,
-                            onCheckedChange = onSetHideTopPicks,
-                        )
+                        if (rowReduceAnimation) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.Animation,
+                                title = stringResource(R.string.settings_reduce_animation),
+                                subtitle = stringResource(R.string.settings_reduce_animation_desc),
+                                checked = settings.reduceAnimation,
+                                onCheckedChange = onSetReduceAnimation,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowHideTopPicks) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.VisibilityOff,
+                                title = stringResource(R.string.settings_hide_top_picks),
+                                subtitle = stringResource(R.string.settings_hide_top_picks_desc),
+                                checked = settings.hideTopPicks,
+                                onCheckedChange = onSetHideTopPicks,
+                            )
+                        }
                     }
                 }
             }
@@ -614,51 +882,66 @@ fun SettingsScreen(
             // 5. Lyrics
             if (showLyrics) {
                 item(key = "sec_lyrics") {
-                    SettingsGroup(title = stringResource(R.string.settings_section_lyrics)) {
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Lyrics,
-                            title = stringResource(R.string.settings_lyrics_prefer_word),
-                            subtitle = stringResource(R.string.settings_lyrics_prefer_word_desc),
-                            checked = settings.preferWordSyncedLyrics,
-                            onCheckedChange = onSetPreferWordLyrics,
-                        )
-                        GroupDivider()
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.BlurOn,
-                            title = stringResource(R.string.settings_blur_lyrics),
-                            subtitle = stringResource(R.string.settings_blur_lyrics_desc),
-                            checked = settings.blurUnfocusedLyrics,
-                            onCheckedChange = onSetBlurUnfocusedLyrics,
-                        )
-                        GroupDivider()
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Subtitles,
-                            title = stringResource(R.string.settings_lyrics_preview),
-                            subtitle = stringResource(R.string.settings_lyrics_preview_desc),
-                            checked = settings.showLyricsPreviewStrip,
-                            onCheckedChange = onSetShowLyricsPreview,
-                        )
-                        GroupDivider()
-                        val selectedTranslationLabel = remember(settings.translationLanguage) {
-                            if (settings.translationLanguage.isBlank()) {
-                                null
-                            } else {
-                                LyricsTranslationEngine.LANGUAGES
-                                    .firstOrNull { it.code.equals(settings.translationLanguage, ignoreCase = true) }
-                                    ?.displayName()
-                                    ?: settings.translationLanguage
-                            }
-                        } ?: stringResource(R.string.settings_translation_auto)
-                        SettingsValueRow(
-                            icon = Icons.Rounded.Translate,
-                            title = stringResource(R.string.settings_translation_language),
-                            subtitle = selectedTranslationLabel,
-                            value = "",
-                            showChevron = true,
-                            onClick = { openModal(SettingsModalRequest.TranslationLanguage) },
-                        )
-                        settings.lyricsSourceOrder.forEachIndexed { idx, source ->
-                            GroupDivider()
+                    SettingsGroup(title = secLyricsTitle) {
+                        var hasPrev = false
+                        if (rowPreferWordLyrics) {
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.Lyrics,
+                                title = stringResource(R.string.settings_lyrics_prefer_word),
+                                subtitle = stringResource(R.string.settings_lyrics_prefer_word_desc),
+                                checked = settings.preferWordSyncedLyrics,
+                                onCheckedChange = onSetPreferWordLyrics,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowBlurLyrics) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.BlurOn,
+                                title = stringResource(R.string.settings_blur_lyrics),
+                                subtitle = stringResource(R.string.settings_blur_lyrics_desc),
+                                checked = settings.blurUnfocusedLyrics,
+                                onCheckedChange = onSetBlurUnfocusedLyrics,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowLyricsPreview) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.Subtitles,
+                                title = stringResource(R.string.settings_lyrics_preview),
+                                subtitle = stringResource(R.string.settings_lyrics_preview_desc),
+                                checked = settings.showLyricsPreviewStrip,
+                                onCheckedChange = onSetShowLyricsPreview,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowTranslationLanguage) {
+                            if (hasPrev) GroupDivider()
+                            val selectedTranslationLabel = remember(settings.translationLanguage) {
+                                if (settings.translationLanguage.isBlank()) {
+                                    null
+                                } else {
+                                    LyricsTranslationEngine.LANGUAGES
+                                        .firstOrNull { it.code.equals(settings.translationLanguage, ignoreCase = true) }
+                                        ?.displayName()
+                                        ?: settings.translationLanguage
+                                }
+                            } ?: stringResource(R.string.settings_translation_auto)
+                            SettingsValueRow(
+                                icon = Icons.Rounded.Translate,
+                                title = stringResource(R.string.settings_translation_language),
+                                subtitle = selectedTranslationLabel,
+                                value = "",
+                                showChevron = true,
+                                onClick = { openModal(SettingsModalRequest.TranslationLanguage) },
+                            )
+                            hasPrev = true
+                        }
+                        matchingLyricsSources.forEach { source ->
+                            val idx = settings.lyricsSourceOrder.indexOf(source)
+                            if (hasPrev) GroupDivider()
+                            hasPrev = true
                             val isEnabled = source in settings.enabledLyricsSources
                             Row(
                                 modifier = Modifier
@@ -701,120 +984,138 @@ fun SettingsScreen(
             // 6. Storage & Downloads
             if (showStorage) {
                 item(key = "sec_storage") {
-                    SettingsGroup(title = stringResource(R.string.settings_section_storage)) {
-                        val downloadsSizeLabel = when {
-                            downloadCacheBytes >= 1024L * 1024L * 1024L ->
-                                "%.2f GB".format(downloadCacheBytes / (1024.0 * 1024.0 * 1024.0))
-                            downloadCacheBytes > 0L ->
-                                "%.1f MB".format(downloadCacheBytes / (1024.0 * 1024.0))
-                            else -> ""
+                    SettingsGroup(title = secStorageTitle) {
+                        var hasPrev = false
+                        if (rowDownloads) {
+                            val downloadsSizeLabel = when {
+                                downloadCacheBytes >= 1024L * 1024L * 1024L ->
+                                    "%.2f GB".format(downloadCacheBytes / (1024.0 * 1024.0 * 1024.0))
+                                downloadCacheBytes > 0L ->
+                                    "%.1f MB".format(downloadCacheBytes / (1024.0 * 1024.0))
+                                else -> ""
+                            }
+                            SettingsValueRow(
+                                icon = Icons.Rounded.DownloadDone,
+                                title = stringResource(R.string.downloads_title),
+                                value = downloadsSizeLabel,
+                                showChevron = true,
+                                onClick = onOpenDownloads,
+                            )
+                            hasPrev = true
                         }
-                        SettingsValueRow(
-                            icon = Icons.Rounded.DownloadDone,
-                            title = stringResource(R.string.downloads_title),
-                            value = downloadsSizeLabel,
-                            showChevron = true,
-                            onClick = onOpenDownloads,
-                        )
-                        GroupDivider()
-                        SettingsSegmentedRow(
-                            icon = Icons.Rounded.HighQuality,
-                            title = stringResource(R.string.settings_download_quality),
-                            options = listOf(
-                                stringResource(R.string.quality_short_low),
-                                stringResource(R.string.quality_short_medium),
-                                stringResource(R.string.quality_short_high),
-                                stringResource(R.string.quality_short_max),
-                            ),
-                            selectedIndex = AudioQuality.entries.indexOf(settings.downloadQuality),
-                            onSelect = { onSetDownloadQuality(AudioQuality.entries[it]) },
-                        )
-                        GroupDivider()
-                        SettingsSwitchRow(
-                            icon = Icons.Rounded.Wifi,
-                            title = stringResource(R.string.settings_wifi_only_downloads),
-                            subtitle = stringResource(R.string.settings_wifi_only_downloads_desc),
-                            checked = settings.wifiOnlyDownloads,
-                            onCheckedChange = onSetWifiOnlyDownloads,
-                        )
-                        GroupDivider()
-                        var draftCacheLimitMb by remember(settings.audioCacheLimitMb) {
-                            mutableIntStateOf(settings.audioCacheLimitMb)
+                        if (rowDownloadQuality) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSegmentedRow(
+                                icon = Icons.Rounded.HighQuality,
+                                title = stringResource(R.string.settings_download_quality),
+                                options = listOf(
+                                    stringResource(R.string.quality_short_low),
+                                    stringResource(R.string.quality_short_medium),
+                                    stringResource(R.string.quality_short_high),
+                                    stringResource(R.string.quality_short_max),
+                                ),
+                                selectedIndex = AudioQuality.entries.indexOf(settings.downloadQuality),
+                                onSelect = { onSetDownloadQuality(AudioQuality.entries[it]) },
+                            )
+                            hasPrev = true
                         }
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                        if (rowWifiOnlyDownloads) {
+                            if (hasPrev) GroupDivider()
+                            SettingsSwitchRow(
+                                icon = Icons.Rounded.Wifi,
+                                title = stringResource(R.string.settings_wifi_only_downloads),
+                                subtitle = stringResource(R.string.settings_wifi_only_downloads_desc),
+                                checked = settings.wifiOnlyDownloads,
+                                onCheckedChange = onSetWifiOnlyDownloads,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowCacheLimit) {
+                            if (hasPrev) GroupDivider()
+                            var draftCacheLimitMb by remember(settings.audioCacheLimitMb) {
+                                mutableIntStateOf(settings.audioCacheLimitMb)
+                            }
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Storage,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                    Spacer(Modifier.width(14.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Storage,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                        Spacer(Modifier.width(14.dp))
+                                        Text(
+                                            text = stringResource(R.string.settings_cache_limit),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
                                     Text(
-                                        text = stringResource(R.string.settings_cache_limit),
-                                        style = MaterialTheme.typography.bodyLarge,
+                                        text = if (draftCacheLimitMb >= 1024) {
+                                            "%.1f GB".format(draftCacheLimitMb / 1024f)
+                                        } else {
+                                            "$draftCacheLimitMb MB"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = if (draftCacheLimitMb >= 1024) {
-                                        "%.1f GB".format(draftCacheLimitMb / 1024f)
-                                    } else {
-                                        "$draftCacheLimitMb MB"
+                                Spacer(Modifier.height(6.dp))
+                                val cacheLimitLabel = if (draftCacheLimitMb >= 1024) {
+                                    "%.1f GB".format(draftCacheLimitMb / 1024f)
+                                } else {
+                                    "$draftCacheLimitMb MB"
+                                }
+                                ThinSlider(
+                                    value = draftCacheLimitMb.toFloat(),
+                                    onValueChange = { raw ->
+                                        draftCacheLimitMb = ((raw / 128f).roundToInt() * 128).coerceIn(128, 4096)
                                     },
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
+                                    onValueChangeFinished = {
+                                        if (draftCacheLimitMb != settings.audioCacheLimitMb) {
+                                            onSetAudioCacheLimitMb(draftCacheLimitMb)
+                                        }
+                                    },
+                                    valueRange = 128f..4096f,
+                                    activeColor = MaterialTheme.colorScheme.primary,
+                                    inactiveColor = MaterialTheme.colorScheme.outline,
+                                    contentDescription = stringResource(R.string.settings_cache_limit),
+                                    stateDescription = cacheLimitLabel,
+                                    steps = 30,
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
-                            val cacheLimitLabel = if (draftCacheLimitMb >= 1024) {
-                                "%.1f GB".format(draftCacheLimitMb / 1024f)
-                            } else {
-                                "$draftCacheLimitMb MB"
-                            }
-                            ThinSlider(
-                                value = draftCacheLimitMb.toFloat(),
-                                onValueChange = { raw ->
-                                    draftCacheLimitMb = ((raw / 128f).roundToInt() * 128).coerceIn(128, 4096)
-                                },
-                                onValueChangeFinished = {
-                                    if (draftCacheLimitMb != settings.audioCacheLimitMb) {
-                                        onSetAudioCacheLimitMb(draftCacheLimitMb)
-                                    }
-                                },
-                                valueRange = 128f..4096f,
-                                activeColor = MaterialTheme.colorScheme.primary,
-                                inactiveColor = MaterialTheme.colorScheme.outline,
-                                contentDescription = stringResource(R.string.settings_cache_limit),
-                                stateDescription = cacheLimitLabel,
-                                steps = 30,
+                            hasPrev = true
+                        }
+                        if (rowClearAudioCache) {
+                            if (hasPrev) GroupDivider()
+                            SettingsValueRow(
+                                icon = Icons.Rounded.DeleteSweep,
+                                title = stringResource(R.string.settings_clear_audio_cache),
+                                value = "%.1f MB".format(audioCacheBytes / (1024.0 * 1024.0)),
+                                onClick = onClearAudioCache,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowClearImageCache) {
+                            if (hasPrev) GroupDivider()
+                            SettingsValueRow(
+                                icon = Icons.Rounded.Image,
+                                title = stringResource(R.string.settings_clear_image_cache),
+                                value = stringResource(R.string.action_clear),
+                                onClick = onClearImageCache,
                             )
                         }
-                        GroupDivider()
-                        SettingsValueRow(
-                            icon = Icons.Rounded.DeleteSweep,
-                            title = stringResource(R.string.settings_clear_audio_cache),
-                            value = "%.1f MB".format(audioCacheBytes / (1024.0 * 1024.0)),
-                            onClick = onClearAudioCache,
-                        )
-                        GroupDivider()
-                        SettingsValueRow(
-                            icon = Icons.Rounded.Image,
-                            title = stringResource(R.string.settings_clear_image_cache),
-                            value = stringResource(R.string.action_clear),
-                            onClick = onClearImageCache,
-                        )
                     }
                 }
             }
@@ -822,31 +1123,40 @@ fun SettingsScreen(
             // 7. Your Data (Local JSON Export/Import Backup)
             if (showData) {
                 item(key = "sec_data") {
-                    SettingsGroup(title = stringResource(R.string.settings_section_data)) {
-                        SettingsValueRow(
-                            icon = Icons.Rounded.FileUpload,
-                            title = stringResource(R.string.settings_export_backup),
-                            subtitle = stringResource(R.string.settings_export_backup_desc),
-                            value = "",
-                            showChevron = true,
-                            onClick = onExportBackup,
-                        )
-                        GroupDivider()
-                        SettingsValueRow(
-                            icon = Icons.Rounded.FileDownload,
-                            title = stringResource(R.string.settings_import_backup),
-                            subtitle = stringResource(R.string.settings_import_backup_desc),
-                            value = "",
-                            showChevron = true,
-                            onClick = onImportBackup,
-                        )
-                        GroupDivider()
-                        Text(
-                            text = stringResource(R.string.settings_backup_scope_note),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
+                    SettingsGroup(title = secDataTitle) {
+                        var hasPrev = false
+                        if (rowExportBackup) {
+                            SettingsValueRow(
+                                icon = Icons.Rounded.FileUpload,
+                                title = stringResource(R.string.settings_export_backup),
+                                subtitle = stringResource(R.string.settings_export_backup_desc),
+                                value = "",
+                                showChevron = true,
+                                onClick = onExportBackup,
+                            )
+                            hasPrev = true
+                        }
+                        if (rowImportBackup) {
+                            if (hasPrev) GroupDivider()
+                            SettingsValueRow(
+                                icon = Icons.Rounded.FileDownload,
+                                title = stringResource(R.string.settings_import_backup),
+                                subtitle = stringResource(R.string.settings_import_backup_desc),
+                                value = "",
+                                showChevron = true,
+                                onClick = onImportBackup,
+                            )
+                            hasPrev = true
+                        }
+                        if (searchQuery.isBlank() || secDataTitleMatch) {
+                            if (hasPrev) GroupDivider()
+                            Text(
+                                text = stringResource(R.string.settings_backup_scope_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -854,7 +1164,7 @@ fun SettingsScreen(
             // 8. Language (inline PillSegmentedControl!)
             if (showLanguage) {
                 item(key = "sec_language") {
-                    SettingsGroup(title = stringResource(R.string.settings_section_language)) {
+                    SettingsGroup(title = secLanguageTitle) {
                         SettingsSegmentedRow(
                             icon = Icons.Rounded.Language,
                             title = stringResource(R.string.settings_app_language),
@@ -873,36 +1183,42 @@ fun SettingsScreen(
             // 9. About
             if (showAbout) {
                 item(key = "sec_about") {
-                    SettingsGroup(title = stringResource(R.string.settings_section_about)) {
-                        val updateTrailing = when {
-                            checkingUpdate -> stringResource(R.string.update_checking)
-                            !availableUpdateVersion.isNullOrBlank() -> "v$availableUpdateVersion"
-                            else -> "v${BuildConfig.VERSION_NAME}"
+                    SettingsGroup(title = secAboutTitle) {
+                        var hasPrev = false
+                        if (rowUpdateCheck) {
+                            val updateTrailing = when {
+                                checkingUpdate -> stringResource(R.string.update_checking)
+                                !availableUpdateVersion.isNullOrBlank() -> "v$availableUpdateVersion"
+                                else -> "v${BuildConfig.VERSION_NAME}"
+                            }
+                            SettingsValueRow(
+                                icon = Icons.Rounded.SystemUpdateAlt,
+                                title = stringResource(R.string.update_check_title),
+                                value = updateTrailing,
+                                showChevron = !checkingUpdate,
+                                onClick = onCheckUpdates,
+                            )
+                            hasPrev = true
                         }
-                        SettingsValueRow(
-                            icon = Icons.Rounded.SystemUpdateAlt,
-                            title = stringResource(R.string.update_check_title),
-                            value = updateTrailing,
-                            showChevron = !checkingUpdate,
-                            onClick = onCheckUpdates,
-                        )
-                        GroupDivider()
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text(
-                                text = stringResource(R.string.app_name),
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = stringResource(R.string.settings_version, BuildConfig.VERSION_NAME),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = stringResource(R.string.settings_about_disclaimer),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        if (rowAboutInfo) {
+                            if (hasPrev) GroupDivider()
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text(
+                                    text = stringResource(R.string.app_name),
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_version, BuildConfig.VERSION_NAME),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = stringResource(R.string.settings_about_disclaimer),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -950,11 +1266,20 @@ internal fun matchesSettingsQuery(query: String, searchableTexts: List<String>):
     return tokens.all { token -> haystack.contains(token) }
 }
 
+internal fun shouldShowSettingsRow(
+    query: String,
+    sectionTitleMatches: Boolean,
+    rowSearchableTexts: List<String>,
+    sectionSearchableTexts: List<String> = emptyList(),
+): Boolean = query.isBlank() ||
+    sectionTitleMatches ||
+    matchesSettingsQuery(query, rowSearchableTexts + sectionSearchableTexts)
+
 @Composable
 internal fun SettingsModalOverlay(
     request: SettingsModalRequest,
     settings: UserSettings,
-    hazeState: HazeState,
+    hazeState: HazeState?,
     onSignOut: () -> Unit,
     onSetWifiQuality: (AudioQuality) -> Unit,
     onSetCellularQuality: (AudioQuality) -> Unit,
@@ -1023,7 +1348,7 @@ internal fun SettingsModalOverlay(
 @Composable
 private fun TranslationLanguagePickerSheet(
     selectedCode: String,
-    hazeState: HazeState,
+    hazeState: HazeState?,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1318,7 +1643,7 @@ private fun SettingsValueRow(
 @Composable
 private fun <T> ChoiceDialog(
     title: String,
-    hazeState: HazeState,
+    hazeState: HazeState?,
     items: List<Pair<T, String>>,
     selected: T,
     onSelect: (T) -> Unit,

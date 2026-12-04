@@ -85,7 +85,7 @@ internal fun MusicaModalSheetsHost(
     updateDownloadState: UpdateDownloadState,
     showUpdateDialog: Boolean,
     audioOutputSnapshot: AudioOutputSnapshot,
-    activeOverlayHazeState: HazeState,
+    activeOverlayHazeState: HazeState?,
     onCollapseNowPlaying: () -> Unit,
     onRequestNotificationsOnce: () -> Unit,
     onPlayNextWithToast: (Song) -> Unit,
@@ -446,22 +446,23 @@ internal fun MusicaModalSheetsHost(
         }
     }
 
-    overlay.pendingBackupImport?.let { pending ->
+    val pendingBackupImport by vm.pendingBackupImport.collectAsStateWithLifecycle()
+    pendingBackupImport?.let { pending ->
         val preview = pending.data
         LiquidGlassDialog(
             hazeState = activeOverlayHazeState,
-            onDismiss = { overlay.pendingBackupImport = null },
+            onDismiss = vm::clearPendingBackupImport,
             title = stringResource(R.string.backup_import_dialog_title),
             actions = {
                 GlassDialogButton(
                     text = stringResource(R.string.action_cancel),
-                    onClick = { overlay.pendingBackupImport = null },
+                    onClick = vm::clearPendingBackupImport,
                 )
                 GlassDialogButton(
                     text = stringResource(R.string.backup_import_mode_replace),
                     destructive = true,
                     onClick = {
-                        overlay.pendingBackupImport = null
+                        vm.clearPendingBackupImport()
                         onExecuteBackupImport(pending, BackupImportMode.REPLACE)
                     },
                 )
@@ -469,7 +470,7 @@ internal fun MusicaModalSheetsHost(
                     text = stringResource(R.string.backup_import_mode_merge),
                     primary = true,
                     onClick = {
-                        overlay.pendingBackupImport = null
+                        vm.clearPendingBackupImport()
                         onExecuteBackupImport(pending, BackupImportMode.MERGE)
                     },
                 )
