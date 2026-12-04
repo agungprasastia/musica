@@ -1,0 +1,360 @@
+---
+/**
+ * Original Musica Hero Canopy Backdrop:
+ * Refractive Liquid Glass Caustics + Sculpted Acoustic Harmonic Ribbons + Fluted Glass Horizon.
+ * Zero WebGL dependencies, 30 fps VSync-paced 2D canvas, auto-paused off-screen,
+ * static sculpted frame under prefers-reduced-motion, and adapts live to Dark/Light theme,
+ * active sample track palette, and live Web Audio DSP state.
+ */
+---
+
+<div class="mc-canopy-bg" aria-hidden="true">
+  <div class="mc-canopy-wash"></div>
+  <canvas id="mc-hero-canvas" class="mc-canopy-canvas"></canvas>
+  <div class="mc-canopy-fluting"></div>
+  <div class="mc-canopy-fade"></div>
+</div>
+
+<script>
+  const canvas = document.getElementById('mc-hero-canvas') as HTMLCanvasElement | null;
+  const canopy = canvas?.closest<HTMLElement>('.mc-stage-canopy');
+
+  if (canvas && canopy) {
+    const ctx = canvas.getContext('2d', { alpha: true });
+    if (ctx) {
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      interface Palette {
+        a: [number, number, number];
+        b: [number, number, number];
+        c: [number, number, number];
+      }
+
+      const DARK_PALETTES: Palette[] = [
+        // Track 0 (Default / Afterglow): Musica Crimson + Warm Amber + Rose Gold
+        { a: [250, 45, 72], b: [255, 122, 69], c: [255, 168, 186] },
+        // Track 1 (Velvet Frequency): Magenta Rose + Deep Violet + Soft Coral
+        { a: [232, 54, 128], b: [142, 74, 245], c: [255, 152, 204] },
+        // Track 2 (Deep Tide Pulse): Electric Cyan + Deep Cobalt + Crimson Whisper
+        { a: [53, 198, 255], b: [92, 108, 255], c: [250, 96, 128] },
+      ];
+
+      const LIGHT_PALETTES: Palette[] = [
+        { a: [201, 24, 52], b: [232, 104, 58], c: [184, 34, 72] },
+        { a: [186, 36, 104], b: [118, 62, 210], c: [201, 48, 120] },
+        { a: [24, 134, 196], b: [76, 86, 208], c: [198, 42, 78] },
+      ];
+
+      let trackIdx = 0;
+      let isLight = document.documentElement.dataset.theme === 'light';
+      let audioBoost = 0;
+      let targetBoost = 0;
+
+      const cur: Palette = {
+        a: [...(isLight ? LIGHT_PALETTES : DARK_PALETTES)[0].a] as [number, number, number],
+        b: [...(isLight ? LIGHT_PALETTES : DARK_PALETTES)[0].b] as [number, number, number],
+        c: [...(isLight ? LIGHT_PALETTES : DARK_PALETTES)[0].c] as [number, number, number],
+      };
+
+      let width = 1280;
+      let height = 920;
+      let dpr = 1;
+      let visible = true;
+      let rafId: number | null = null;
+      let lastFrame = 0;
+      let phase = 0;
+
+      // Subtle spring-damped pointer tilt (normalized -0.5..0.5)
+      let px = 0;
+      let py = 0;
+      let tx = 0;
+      let ty = 0;
+
+      // Deterministic optical bokeh glints (positioned primarily in right/upper-right clearing)
+      const glints = Array.from({ length: 26 }, (_, i) => {
+        const s1 = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+        const s2 = Math.sin(i * 269.5 + 183.3) * 43758.5453;
+        const s3 = Math.sin(i * 419.2 + 71.9) * 43758.5453;
+        const r1 = s1 - Math.floor(s1);
+        const r2 = s2 - Math.floor(s2);
+        const r3 = s3 - Math.floor(s3);
+        return {
+          x: 0.14 + r1 * 0.84,
+          y: 0.06 + r2 * 0.72,
+          r: 1.1 + r3 * 2.4,
+          speed: 0.25 + (i % 5) * 0.14,
+          offset: r1 * Math.PI * 2,
+          tone: i % 3,
+        };
+      });
+
+      function rgba(rgb: [number, number, number], alpha: number): string {
+        return `rgba(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])}, ${alpha.toFixed(4)})`;
+      }
+
+      function lerpPalette() {
+        const set = isLight ? LIGHT_PALETTES : DARK_PALETTES;
+        const target = set[trackIdx % set.length];
+        const k = reduced ? 1 : 0.06;
+        for (const key of ['a', 'b', 'c'] as const) {
+          for (let i = 0; i < 3; i++) {
+            cur[key][i] += (target[key][i] - cur[key][i]) * k;
+          }
+        }
+      }
+
+      function resize() {
+        const rect = canopy.getBoundingClientRect();
+        width = Math.max(320, Math.round(rect.width));
+        height = Math.max(560, Math.round(rect.height));
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        draw(phase);
+      }
+
+      function draw(t: number) {
+        lerpPalette();
+        px += (tx - px) * 0.05;
+        py += (ty - py) * 0.05;
+        audioBoost += (targetBoost - audioBoost) * 0.08;
+
+        ctx.clearRect(0, 0, width, height);
+
+        const lightMul = isLight ? 0.58 : 1;
+        const ampScale = 1 + audioBoost * 0.52;
+
+        // 1. Two slow-drifting refractive liquid-glass caustics (anchored right-of-headline for clean contrast)
+        const orb1X = width * (0.76 + Math.sin(t * 0.28) * 0.045 + px * 0.05);
+        const orb1Y = height * (0.2 + Math.cos(t * 0.22) * 0.03 + py * 0.04);
+        const orb1R = Math.max(width * 0.44, 340);
+        const g1 = ctx.createRadialGradient(orb1X, orb1Y, 0, orb1X, orb1Y, orb1R);
+        g1.addColorStop(0, rgba(cur.a, 0.24 * lightMul));
+        g1.addColorStop(0.45, rgba(cur.b, 0.09 * lightMul));
+        g1.addColorStop(1, rgba(cur.a, 0));
+        ctx.fillStyle = g1;
+        ctx.fillRect(0, 0, width, height);
+
+        const orb2X = width * (0.34 + Math.cos(t * 0.19) * 0.05 - px * 0.04);
+        const orb2Y = height * (0.48 + Math.sin(t * 0.25) * 0.035);
+        const orb2R = Math.max(width * 0.4, 300);
+        const g2 = ctx.createRadialGradient(orb2X, orb2Y, 0, orb2X, orb2Y, orb2R);
+        g2.addColorStop(0, rgba(cur.b, 0.14 * lightMul));
+        g2.addColorStop(0.55, rgba(cur.a, 0.05 * lightMul));
+        g2.addColorStop(1, rgba(cur.b, 0));
+        ctx.fillStyle = g2;
+        ctx.fillRect(0, 0, width, height);
+
+        // 2. Architectural Kinetic Wave harmonic bars (faint sculpted glass stems on far right)
+        const barCount = width < 640 ? 9 : 15;
+        const barAreaW = Math.min(width * 0.34, 380);
+        const barStartX = width - barAreaW - Math.max(20, width * 0.04);
+        const barBaseY = height * 0.38;
+        const stepX = barAreaW / Math.max(1, barCount - 1);
+
+        ctx.save();
+        for (let i = 0; i < barCount; i++) {
+          const norm = i / (barCount - 1);
+          const bell = Math.sin(norm * Math.PI);
+          const wave = 0.55 + 0.45 * Math.sin(t * 0.9 + i * 0.58);
+          const h = (38 + bell * 128 * wave) * ampScale;
+          const bx = barStartX + i * stepX + px * 10;
+          const by = barBaseY - h * 0.5 + py * 8;
+
+          const grad = ctx.createLinearGradient(bx, by, bx, by + h);
+          grad.addColorStop(0, rgba(cur.c, 0));
+          grad.addColorStop(0.35, rgba(i % 2 === 0 ? cur.a : cur.c, (0.09 + bell * 0.1) * lightMul));
+          grad.addColorStop(0.65, rgba(cur.b, (0.07 + bell * 0.08) * lightMul));
+          grad.addColorStop(1, rgba(cur.a, 0));
+
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = width < 640 ? 2 : 3;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(bx, by + h);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // 3. Sculpted Translucent Liquid-Glass Acoustic Ribbons (5 sweeping harmonic layers)
+        const ribbons = [
+          { yFrac: 0.25, amp: 34, freq: 1.55, speed: 0.52, col: cur.a, fillA: 0.11, strokeA: 0.42, width: 1.35 },
+          { yFrac: 0.31, amp: 44, freq: 1.18, speed: -0.4, col: cur.b, fillA: 0.085, strokeA: 0.3, width: 1.15 },
+          { yFrac: 0.38, amp: 30, freq: 2.05, speed: 0.68, col: cur.c, fillA: 0.06, strokeA: 0.26, width: 1.0 },
+          { yFrac: 0.54, amp: 48, freq: 0.95, speed: 0.34, col: cur.a, fillA: 0.07, strokeA: 0.22, width: 1.05 },
+          { yFrac: 0.62, amp: 38, freq: 1.4, speed: -0.48, col: cur.b, fillA: 0.055, strokeA: 0.18, width: 0.95 },
+        ];
+
+        const segs = width < 640 ? 44 : 84;
+        for (let r = 0; r < ribbons.length; r++) {
+          const rib = ribbons[r];
+          const baseY = height * rib.yFrac + py * (14 + r * 5);
+          const pts: Array<[number, number]> = [];
+
+          for (let s = 0; s <= segs; s++) {
+            const u = s / segs;
+            const x = u * width;
+            // Keep left headline side calmer and swell wave elegance smoothly across center-to-right
+            const envelope = 0.32 + 0.68 * Math.pow(Math.sin(u * Math.PI * 0.92 + 0.12), 1.3);
+            const y =
+              baseY +
+              (Math.sin(u * Math.PI * 2 * rib.freq + t * rib.speed + r * 1.15) * rib.amp +
+                Math.cos(u * Math.PI * 3.1 * rib.freq - t * rib.speed * 0.72 + r) * (rib.amp * 0.34)) *
+                envelope *
+                ampScale;
+            pts.push([x, y]);
+          }
+
+          // Translucent vertical glass curtain fill descending from each wave ridge
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let s = 1; s < pts.length; s++) {
+            ctx.lineTo(pts[s][0], pts[s][1]);
+          }
+          ctx.lineTo(width, baseY + 210);
+          ctx.lineTo(0, baseY + 210);
+          ctx.closePath();
+
+          const curtain = ctx.createLinearGradient(0, baseY - rib.amp, 0, baseY + 190);
+          curtain.addColorStop(0, rgba(rib.col, rib.fillA * lightMul));
+          curtain.addColorStop(0.55, rgba(rib.col, rib.fillA * 0.28 * lightMul));
+          curtain.addColorStop(1, rgba(rib.col, 0));
+          ctx.fillStyle = curtain;
+          ctx.fill();
+
+          // Crisp specular refractive rim stroke along the wave ridge
+          const rimGrad = ctx.createLinearGradient(0, 0, width, 0);
+          rimGrad.addColorStop(0, rgba(rib.col, 0.04 * lightMul));
+          rimGrad.addColorStop(0.28, rgba(rib.col, rib.strokeA * 0.55 * lightMul));
+          rimGrad.addColorStop(0.68, rgba(cur.c, rib.strokeA * lightMul));
+          rimGrad.addColorStop(1, rgba(rib.col, 0.08 * lightMul));
+
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let s = 1; s < pts.length; s++) {
+            ctx.lineTo(pts[s][0], pts[s][1]);
+          }
+          ctx.strokeStyle = rimGrad;
+          ctx.lineWidth = rib.width;
+          ctx.stroke();
+        }
+
+        // 4. Soft optical bokeh glints (organic glass refraction dust, NOT blocky pixel squares)
+        for (const g of glints) {
+          const gx = width * g.x + Math.sin(t * g.speed + g.offset) * 14 + px * 16;
+          const gy = height * g.y + Math.cos(t * g.speed * 0.8 + g.offset) * 10 + py * 12;
+          const pulse = 0.45 + 0.55 * Math.sin(t * (0.8 + g.speed) + g.offset);
+          const col = g.tone === 0 ? cur.c : g.tone === 1 ? cur.a : cur.b;
+          const alpha = (0.14 + pulse * 0.34) * lightMul;
+
+          // Soft halo
+          const halo = ctx.createRadialGradient(gx, gy, 0, gx, gy, g.r * 5.2);
+          halo.addColorStop(0, rgba(col, alpha));
+          halo.addColorStop(1, rgba(col, 0));
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(gx, gy, g.r * 5.2, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Specular core
+          ctx.fillStyle = isLight ? rgba(col, alpha * 0.9) : `rgba(255, 255, 255, ${(alpha * 0.95).toFixed(4)})`;
+          ctx.beginPath();
+          ctx.arc(gx, gy, g.r * 0.62, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Pace at 30 fps (33ms) for whisper-quiet GPU budget, matching Musica Android's Now Playing engine
+      function loop(now: number) {
+        if (!visible || document.hidden) {
+          rafId = null;
+          return;
+        }
+        if (now - lastFrame >= 32) {
+          const dt = Math.min(0.08, (now - (lastFrame || now)) / 1000);
+          lastFrame = now;
+          phase += dt * (0.85 + audioBoost * 0.65);
+          draw(phase);
+        }
+        rafId = window.requestAnimationFrame(loop);
+      }
+
+      function start() {
+        if (reduced) {
+          draw(1.35);
+          return;
+        }
+        if (rafId === null && visible && !document.hidden) {
+          lastFrame = performance.now();
+          rafId = window.requestAnimationFrame(loop);
+        }
+      }
+
+      function stop() {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      }
+
+      // Observe canopy visibility and resize cleanly (zero scroll-loop layout thrashing)
+      if ('ResizeObserver' in window) {
+        new ResizeObserver(resize).observe(canopy);
+      } else {
+        window.addEventListener('resize', resize, { passive: true });
+      }
+
+      if ('IntersectionObserver' in window) {
+        new IntersectionObserver(
+          ([entry]) => {
+            visible = entry.isIntersecting;
+            if (visible) start();
+            else stop();
+          },
+          { threshold: 0.01 },
+        ).observe(canopy);
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) stop();
+        else start();
+      });
+
+      if (!reduced) {
+        canopy.addEventListener(
+          'pointermove',
+          (e) => {
+            tx = e.clientX / Math.max(1, window.innerWidth) - 0.5;
+            ty = e.clientY / Math.max(1, window.innerHeight) - 0.5;
+          },
+          { passive: true },
+        );
+      }
+
+      // React dynamically to active sample track, live DSP audio, and Dark/Light theme
+      window.addEventListener('musica:trackchange', (e) => {
+        const idx = (e as CustomEvent<{ trackIdx?: number }>).detail?.trackIdx;
+        if (typeof idx === 'number') {
+          trackIdx = idx;
+          if (reduced) draw(1.35);
+        }
+      });
+
+      window.addEventListener('musica:audiochange', (e) => {
+        const active = Boolean((e as CustomEvent<{ active?: boolean }>).detail?.active);
+        targetBoost = active ? 1 : 0;
+      });
+
+      window.addEventListener('musica:themechange', (e) => {
+        const theme = (e as CustomEvent<{ theme?: string }>).detail?.theme;
+        isLight = theme === 'light';
+        if (reduced) draw(1.35);
+      });
+
+      resize();
+      start();
+    }
+  }
+</script>

@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
 import Header from '../components/Header.astro';
+import HeroBackdrop from '../components/HeroBackdrop.astro';
 import Hero from '../components/Hero.astro';
 import InteractivePlayer from '../components/InteractivePlayer.astro';
 import ArchitectureBento from '../components/ArchitectureBento.astro';
@@ -11,9 +12,12 @@ import DownloadsAndFaq from '../components/DownloadsAndFaq.astro';
 
 <BaseLayout>
   <Header />
-  <main>
-    <Hero />
-    <InteractivePlayer />
+  <main id="main-content" tabindex="-1">
+    <div class="mc-stage-canopy">
+      <HeroBackdrop />
+      <Hero />
+      <InteractivePlayer />
+    </div>
     <ArchitectureBento />
     <FeatureShowcase />
     <Benchmarks />

@@ -1,5 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { APP_TAG, APP_VERSION, DEFAULT_APK_SIZE_LABEL } from '../src/lib/app-meta';
 import { formatMegabytes, resolveMusicaRelease } from '../src/lib/releases';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const gradleFile = path.resolve(__dirname, '..', '..', 'app', 'build.gradle.kts');
 
 describe('Musica GitHub Releases resolver', () => {
   it('resolves valid signed APK and checksums.txt from trusted GitHub release payload', () => {
@@ -42,7 +49,7 @@ describe('Musica GitHub Releases resolver', () => {
       draft: true,
       assets: [],
     });
-    expect(draft.version).toBe('1.1.0');
+    expect(draft.version).toBe(APP_VERSION);
 
     const untrusted = resolveMusicaRelease({
       tag_name: 'v1.2.0',
@@ -55,7 +62,16 @@ describe('Musica GitHub Releases resolver', () => {
       ],
     });
     expect(untrusted.apkUrl).toBe('https://github.com/agungprasastia/musica/releases/latest');
-    expect(formatMegabytes(0)).toBe('~7.2 MB');
+    expect(formatMegabytes(0)).toBe(DEFAULT_APK_SIZE_LABEL);
+  });
+
+  it('keeps generated app-meta.ts in sync with app/build.gradle.kts versionName', () => {
+    const gradleContent = fs.readFileSync(gradleFile, 'utf-8');
+    const match = gradleContent.match(/\bversionName\s*=\s*"([^"]+)"/);
+    expect(match).not.toBeNull();
+    const gradleVersion = match![1].trim().replace(/^v/, '');
+    expect(APP_VERSION).toBe(gradleVersion);
+    expect(APP_TAG).toBe(`v${gradleVersion}`);
   });
 
   it('skips non-uploaded, debug, and x86 assets and prefers universal release musica APK', () => {

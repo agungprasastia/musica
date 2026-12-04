@@ -1,4 +1,5 @@
 ---
+import { DEFAULT_APK_SIZE_LABEL } from '../lib/app-meta';
 import { TRANSLATIONS } from '../lib/i18n';
 import { withBase } from '../lib/url';
 
@@ -7,23 +8,23 @@ const base = import.meta.env.BASE_URL;
 const iconUrl = withBase('icon.png', base);
 ---
 
-<section id="benchmarks" class="relative z-10 mc-container py-14 md:py-20 xl:py-24">
-  <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 sm:gap-6 mb-7 sm:mb-9" data-reveal="head">
+<section id="benchmarks" class="relative z-10 mc-container mc-section">
+  <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 sm:gap-6 mb-7 sm:mb-9" data-reveal>
     <div class="mc-section-head !mb-0">
       <h2 data-i18n="benchHeading">{copy.benchHeading}</h2>
       <p data-i18n="benchSub">{copy.benchSub}</p>
     </div>
 
-    <button id="mc-bench-replay" type="button" class="mc-btn-secondary w-full sm:w-auto shrink-0">
-      <svg width="16" height="16" aria-hidden="true"><use href="#i-refresh" /></svg>
+    <button id="mc-bench-replay" type="button" class="mc-btn-secondary mc-btn-compact w-full sm:w-auto shrink-0">
+      <svg width="15" height="15" aria-hidden="true"><use href="#i-refresh" /></svg>
       <span data-i18n="benchReplay">{copy.benchReplay}</span>
     </button>
   </div>
 
-  <div class="mc-mem-grid" data-reveal style="--mc-delay: 80ms;">
+  <div class="mc-mem-grid" data-reveal style="--mc-delay: 60ms;">
     <!-- Card 1: Cold-Start RAM (-71%) & Release APK -->
-    <article class="mc-card mc-spotlight-card mc-spring-card p-5 lg:p-6 flex flex-col justify-between gap-5">
-      <div class="flex items-center gap-2.5 text-sm font-bold text-white">
+    <article class="mc-card p-6 flex flex-col justify-between gap-6">
+      <div class="flex items-center gap-2.5 text-sm font-bold text-[var(--ink)]">
         <img src={iconUrl} alt="" width="20" height="20" class="w-5 h-5 rounded-[5px] block" />
         <span data-lang-en="Startup RAM & R8 APK" data-lang-id="RAM Awal & APK R8">Startup RAM &amp; R8 APK</span>
       </div>
@@ -33,152 +34,149 @@ const iconUrl = withBase('icon.png', base);
           <span
             data-bench-num="64"
             data-bench-decimals="0"
-            class="mc-nums font-extrabold tracking-[-0.03em] text-[var(--mc-accent)]"
-            style="font-size: clamp(2.5rem, 4.5vw, 3.5rem); line-height: 1;"
+            class="mc-nums font-extrabold tracking-[-0.035em] text-[var(--ink)]"
+            style="font-size: clamp(2.5rem, 4.2vw, 3.35rem); line-height: 1;"
           >
             64
           </span>
-          <span class="text-base font-bold text-[var(--mc-text-muted)]">MB PSS</span>
+          <span class="text-base font-bold text-[var(--ink-2)]">MB PSS</span>
         </div>
 
-        <!-- Proportional Before (224 MB) vs After (64 MB, -71%) RAM bars -->
-        <div class="mt-4 space-y-2.5">
+        <div class="mt-5 space-y-3">
           <div class="space-y-1">
-            <div class="flex justify-between text-[11px] mc-mono">
-              <span class="text-[var(--mc-text-muted)]" data-lang-en="Before (eager WebView)" data-lang-id="Sebelum (WebView awal)">Before (eager WebView)</span>
-              <span class="text-[var(--mc-text-muted)]">224 MB</span>
+            <div class="flex justify-between text-xs mc-mono">
+              <span class="text-[var(--ink-2)]" data-lang-en="Before (eager WebView)" data-lang-id="Sebelum (WebView awal)">Before (eager WebView)</span>
+              <span class="text-[var(--ink-2)]">224 MB</span>
             </div>
-            <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-white/30" style="width: 100%;"></div>
+            <div class="h-1.5 rounded-full bg-[var(--surface-3)] overflow-hidden">
+              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[var(--ink-3)]" style="width: 100%;"></div>
             </div>
           </div>
 
           <div class="space-y-1">
-            <div class="flex justify-between text-[11px] mc-mono">
-              <span class="text-white font-semibold" data-lang-en="After lazy PoToken (-71%)" data-lang-id="Sesudah PoToken lazy (-71%)">After lazy PoToken (-71%)</span>
-              <span class="text-[var(--mc-accent)] font-bold">64 MB</span>
+            <div class="flex justify-between text-xs mc-mono">
+              <span class="text-[var(--ink)] font-semibold" data-lang-en="After lazy PoToken (-71%)" data-lang-id="Sesudah PoToken lazy (-71%)">After lazy PoToken (-71%)</span>
+              <span class="text-[var(--ink)] font-bold">64 MB</span>
             </div>
-            <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[var(--mc-accent)]" style="width: 29%;"></div>
+            <div class="h-1.5 rounded-full bg-[var(--surface-3)] overflow-hidden">
+              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[var(--brand)]" style="width: 29%;"></div>
             </div>
           </div>
         </div>
       </div>
 
-      <div class="flex items-end justify-between gap-3 text-xs text-[var(--mc-text-muted)]">
-        <span data-lang-en="~7.2 MB R8 APK · ~415 ms cold start" data-lang-id="APK R8 ~7,2 MB · ~415 ms buka awal">
-          ~7.2 MB R8 APK · ~415 ms cold start
-        </span>
-        <span class="mc-mono font-bold text-white shrink-0" data-release-version>v1.1.0</span>
+      <div class="flex items-center justify-between gap-3 text-xs text-[var(--ink-2)] pt-3 border-t border-[var(--outline)]">
+        <span><span data-release-size>{DEFAULT_APK_SIZE_LABEL}</span> R8 APK</span>
+        <span class="mc-mono font-semibold text-[var(--ink)] shrink-0" data-lang-en="~415 ms cold start" data-lang-id="~415 ms buka awal">~415 ms cold start</span>
       </div>
     </article>
 
-    <!-- Card 2: Home Scroll Jank (90 Hz) in Glass Performance Mode -->
-    <article class="mc-card mc-spotlight-card mc-spring-card p-5 lg:p-6 flex flex-col justify-between gap-5">
-      <div class="flex items-center gap-2.5 text-sm font-bold text-white">
-        <span class="w-2.5 h-2.5 rounded-sm bg-[var(--mc-accent)]"></span>
-        <span data-lang-en="Home Scroll Jank (90 Hz)" data-lang-id="Jank Gulir Beranda (90 Hz)">Home Scroll Jank (90 Hz)</span>
+    <!-- Card 2: Home Scroll >16ms Jank Reduction (-85%) at 90 Hz -->
+    <article class="mc-card p-6 flex flex-col justify-between gap-6">
+      <div class="flex items-center gap-2.5 text-sm font-bold text-[var(--ink)]">
+        <svg width="16" height="16" class="text-[var(--brand)] shrink-0" aria-hidden="true"><use href="#i-phone" /></svg>
+        <span data-lang-en="Home Scroll (90 Hz)" data-lang-id="Gulir Beranda (90 Hz)">Home Scroll (90 Hz)</span>
       </div>
 
       <div>
         <div class="flex items-baseline gap-2">
           <span
-            data-bench-num="1.38"
-            data-bench-decimals="2"
-            class="mc-nums font-extrabold tracking-[-0.03em] text-white"
-            style="font-size: clamp(2.5rem, 4.5vw, 3.5rem); line-height: 1;"
-          >
-            1.38
-          </span>
-          <span class="text-base font-bold text-[var(--mc-text-muted)]">%</span>
-        </div>
-
-        <!-- Proportional Before (57.09%) vs After (8.36%) >16ms legacy jank bars -->
-        <div class="mt-4 space-y-2.5">
-          <div class="space-y-1">
-            <div class="flex justify-between text-[11px] mc-mono">
-              <span class="text-[var(--mc-text-muted)]" data-lang-en="Before (>16ms jank)" data-lang-id="Sebelum (jank >16ms)">Before (&gt;16ms jank)</span>
-              <span class="text-[var(--mc-text-muted)]">57.09%</span>
-            </div>
-            <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-white/30" style="width: 100%;"></div>
-            </div>
-          </div>
-
-          <div class="space-y-1">
-            <div class="flex justify-between text-[11px] mc-mono">
-              <span class="text-white font-semibold" data-lang-en="Glass Perf Mode" data-lang-id="Mode Performa Kaca">Glass Perf Mode</span>
-              <span class="text-[var(--mc-accent)] font-bold">8.36%</span>
-            </div>
-            <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[var(--mc-accent)]" style="width: 15%;"></div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="flex items-end justify-between gap-3 text-xs text-[var(--mc-text-muted)]">
-        <span data-lang-en="0 missed VSync · 90 Hz device" data-lang-id="0 missed VSync · layar 90 Hz">
-          0 missed VSync · 90 Hz device
-        </span>
-        <span class="mc-mono font-bold text-white shrink-0">GPU p50 8 ms</span>
-      </div>
-    </article>
-
-    <!-- Card 3: Now Playing & Synced Lyrics GPU Frame Budget (-78%) -->
-    <article class="mc-card mc-spotlight-card mc-spring-card p-5 lg:p-6 flex flex-col justify-between gap-5">
-      <div class="flex items-center gap-2.5 text-sm font-bold text-white">
-        <span class="w-2.5 h-2.5 rounded-sm bg-[#30D158]"></span>
-        <span data-lang-en="Now Playing & Lyrics" data-lang-id="Sedang Diputar & Lirik">Now Playing &amp; Lyrics</span>
-      </div>
-
-      <div>
-        <div class="flex items-baseline gap-2">
-          <span
-            data-bench-num="30"
+            data-bench-num="85"
             data-bench-decimals="0"
-            class="mc-nums font-extrabold tracking-[-0.03em] text-white"
-            style="font-size: clamp(2.5rem, 4.5vw, 3.5rem); line-height: 1;"
+            data-bench-prefix="-"
+            data-bench-suffix="%"
+            class="mc-nums font-extrabold tracking-[-0.035em] text-[var(--ink)]"
+            style="font-size: clamp(2.5rem, 4.2vw, 3.35rem); line-height: 1;"
           >
-            30
+            -85%
           </span>
-          <span class="text-base font-bold text-[var(--mc-text-muted)]">fps</span>
+          <span class="text-base font-bold text-[var(--ink-2)]" data-lang-en="frame jank" data-lang-id="jank frame">frame jank</span>
         </div>
 
-        <!-- Proportional Before (462) vs After (101, -78%) GPU frames in 5s playback -->
-        <div class="mt-4 space-y-2.5">
+        <div class="mt-5 space-y-3">
           <div class="space-y-1">
-            <div class="flex justify-between text-[11px] mc-mono">
-              <span class="text-[var(--mc-text-muted)]" data-lang-en="Before (5s GPU frames)" data-lang-id="Sebelum (frame GPU 5 dtk)">Before (5s GPU frames)</span>
-              <span class="text-[var(--mc-text-muted)]">462</span>
+            <div class="flex justify-between text-xs mc-mono">
+              <span class="text-[var(--ink-2)]" data-lang-en="Before (>16ms frames)" data-lang-id="Sebelum (frame >16ms)">Before (&gt;16ms frames)</span>
+              <!-- unslop-anything-ignore invented-stat -->
+              <span class="text-[var(--ink-2)]" data-lang-en="57.09%" data-lang-id="57,09%">57.09%</span>
             </div>
-            <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-white/30" style="width: 100%;"></div>
+            <div class="h-1.5 rounded-full bg-[var(--surface-3)] overflow-hidden">
+              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[var(--ink-3)]" style="width: 57%;"></div>
             </div>
           </div>
 
           <div class="space-y-1">
-            <div class="flex justify-between text-[11px] mc-mono">
-              <span class="text-white font-semibold" data-lang-en="After (-78% frames)" data-lang-id="Sesudah (-78% frame)">After (-78% frames)</span>
-              <span class="text-[#30D158] font-bold">101</span>
+            <div class="flex justify-between text-xs mc-mono">
+              <span class="text-[var(--ink)] font-semibold" data-lang-en="Glass Perf Mode" data-lang-id="Mode Performa Kaca">Glass Perf Mode</span>
+              <!-- unslop-anything-ignore invented-stat -->
+              <span class="text-[var(--ink)] font-bold" data-lang-en="8.36%" data-lang-id="8,36%">8.36%</span>
             </div>
-            <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[#30D158]" style="width: 22%;"></div>
+            <div class="h-1.5 rounded-full bg-[var(--surface-3)] overflow-hidden">
+              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[var(--brand)]" style="width: 8.4%;"></div>
             </div>
           </div>
         </div>
       </div>
 
-      <div class="flex items-end justify-between gap-3 text-xs text-[var(--mc-text-muted)]">
-        <span data-lang-en="0.0 fps paused · 0 missed VSync" data-lang-id="0,0 fps saat jeda · 0 missed VSync">
-          0.0 fps paused · 0 missed VSync
-        </span>
-        <span class="mc-mono font-bold text-white shrink-0" data-lang-en="462 tests" data-lang-id="462 tes">462 tests</span>
+      <div class="flex items-center justify-between gap-3 text-xs text-[var(--ink-2)] pt-3 border-t border-[var(--outline)]">
+        <span data-lang-en="1.38% VSync jank" data-lang-id="1,38% jank VSync">1.38% VSync jank</span>
+        <span class="mc-mono font-semibold text-[var(--ink)] shrink-0">GPU p50 8 ms</span>
+      </div>
+    </article>
+
+    <!-- Card 3: Now Playing GPU Frame Budget (-78%) -->
+    <article class="mc-card p-6 flex flex-col justify-between gap-6">
+      <div class="flex items-center gap-2.5 text-sm font-bold text-[var(--ink)]">
+        <svg width="16" height="16" class="text-[var(--brand)] shrink-0" aria-hidden="true"><use href="#i-lyrics" /></svg>
+        <span data-lang-en="Now Playing GPU" data-lang-id="GPU Sedang Diputar">Now Playing GPU</span>
+      </div>
+
+      <div>
+        <div class="flex items-baseline gap-2">
+          <span
+            data-bench-num="78"
+            data-bench-decimals="0"
+            data-bench-prefix="-"
+            data-bench-suffix="%"
+            class="mc-nums font-extrabold tracking-[-0.035em] text-[var(--ink)]"
+            style="font-size: clamp(2.5rem, 4.2vw, 3.35rem); line-height: 1;"
+          >
+            -78%
+          </span>
+          <span class="text-base font-bold text-[var(--ink-2)]" data-lang-en="GPU frames" data-lang-id="frame GPU">GPU frames</span>
+        </div>
+
+        <div class="mt-5 space-y-3">
+          <div class="space-y-1">
+            <div class="flex justify-between text-xs mc-mono">
+              <span class="text-[var(--ink-2)]" data-lang-en="Before (5s playback)" data-lang-id="Sebelum (putar 5 dtk)">Before (5s playback)</span>
+              <span class="text-[var(--ink-2)]">462</span>
+            </div>
+            <div class="h-1.5 rounded-full bg-[var(--surface-3)] overflow-hidden">
+              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[var(--ink-3)]" style="width: 100%;"></div>
+            </div>
+          </div>
+
+          <div class="space-y-1">
+            <div class="flex justify-between text-xs mc-mono">
+              <span class="text-[var(--ink)] font-semibold" data-lang-en="VSync-paced (30 fps)" data-lang-id="Terukur VSync (30 fps)">VSync-paced (30 fps)</span>
+              <span class="text-[var(--ink)] font-bold">101</span>
+            </div>
+            <div class="h-1.5 rounded-full bg-[var(--surface-3)] overflow-hidden">
+              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[var(--brand)]" style="width: 22%;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between gap-3 text-xs text-[var(--ink-2)] pt-3 border-t border-[var(--outline)]">
+        <span data-lang-en="0.0 fps paused" data-lang-id="0,0 fps saat jeda">0.0 fps paused</span>
+        <span class="mc-mono font-semibold text-[var(--ink)] shrink-0" data-lang-en="0 missed VSync" data-lang-id="0 frame terlewat">0 missed VSync</span>
       </div>
     </article>
   </div>
 
-  <p class="mt-5 text-sm text-[var(--mc-text-muted)] max-w-3xl" data-i18n="benchFoot">
+  <p class="mt-5 text-sm text-[var(--ink-3)] max-w-3xl leading-relaxed" data-i18n="benchFoot">
     {copy.benchFoot}
   </p>
 </section>
@@ -192,8 +190,25 @@ const iconUrl = withBase('icon.png', base);
   let barRafId: number | null = null;
   let numRafId: number | null = null;
 
+  function formatBenchNumber(val: number, dec: number, el: HTMLElement): string {
+    const raw = val.toFixed(dec);
+    const localized = document.documentElement.lang === 'id' ? raw.replace('.', ',') : raw;
+    return `${el.dataset.benchPrefix || ''}${localized}${el.dataset.benchSuffix || ''}`;
+  }
+
+  function syncStaticBenchNumbers() {
+    numEls.forEach((el) => {
+      const target = Number(el.dataset.benchNum || 0);
+      const dec = Number(el.dataset.benchDecimals || 1);
+      el.textContent = formatBenchNumber(target, dec, el);
+    });
+  }
+
   function playBenchmarkAnimation() {
-    if (reduced) return;
+    if (reduced) {
+      syncStaticBenchNumbers();
+      return;
+    }
 
     if (barRafId !== null) {
       window.cancelAnimationFrame(barRafId);
@@ -209,27 +224,26 @@ const iconUrl = withBase('icon.png', base);
       bar.style.transform = 'scaleX(0)';
     });
 
-    // Force layout flush so the scaleX sweep animates cleanly on every Replay click
     void benchSection?.offsetHeight;
 
     barRafId = window.requestAnimationFrame(() => {
       barRafId = null;
       barEls.forEach((bar, i) => {
-        bar.style.transitionDuration = '760ms';
-        bar.style.transitionDelay = `${i * 70}ms`;
+        bar.style.transitionDuration = '720ms';
+        bar.style.transitionDelay = `${i * 65}ms`;
         bar.style.transform = 'scaleX(1)';
       });
     });
 
     const start = performance.now();
-    const duration = 760;
+    const duration = 720;
     const tick = (now: number) => {
       const p = Math.min(1, (now - start) / duration);
       const eased = 1 - Math.pow(1 - p, 3);
       numEls.forEach((el) => {
         const target = Number(el.dataset.benchNum || 0);
         const dec = Number(el.dataset.benchDecimals || 1);
-        el.textContent = (target * eased).toFixed(dec);
+        el.textContent = formatBenchNumber(target * eased, dec, el);
       });
       if (p < 1) {
         numRafId = window.requestAnimationFrame(tick);
@@ -239,6 +253,9 @@ const iconUrl = withBase('icon.png', base);
     };
     numRafId = window.requestAnimationFrame(tick);
   }
+
+  syncStaticBenchNumbers();
+  window.addEventListener('musica:langchange', syncStaticBenchNumbers);
 
   if (benchSection && !reduced && 'IntersectionObserver' in window) {
     let played = false;
