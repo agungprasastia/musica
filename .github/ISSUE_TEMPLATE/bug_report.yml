@@ -38,7 +38,7 @@ body:
     id: device
     attributes:
       label: Device & Android version
-      placeholder: e.g. Pixel 8 / OPPO CPH2631, Android 15
+      placeholder: e.g. Pixel 8 / Galaxy S24, Android 15
     validations:
       required: true
 
