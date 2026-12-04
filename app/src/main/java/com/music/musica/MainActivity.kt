@@ -69,6 +69,7 @@ class MainActivity : AppCompatActivity() {
             var refreshTick by remember { mutableIntStateOf(0) }
             LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                 refreshTick++
+                (application as? MusicaApplication)?.container?.resumeTimedOutDownloadsIfNeeded()
             }
             val systemReduceAnim = rememberSystemReduceAnimation(refreshKey = refreshTick)
             val smoothRateEnabled = !(loadedSettings?.reduceAnimation ?: false) && !systemReduceAnim

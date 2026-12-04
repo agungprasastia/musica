@@ -683,4 +683,121 @@ class LyricsRepositoryTest {
         assertTrue("Slow SharedDocuments fetch must be cancelled when fast winner returns", docCancelled)
         assertEquals("forceRefresh must preserve existing cached offsetMs in returned result", 750L, outcome.result?.offsetMs)
     }
+
+    @Test
+    fun lrcRedAndBiniProviders_normalizeRelativeHttpsUrlsAndRejectCleartextHttp() = runTest {
+        val lrcRedRelative = LrcRedProvider { url ->
+            when {
+                url.contains("/search") ->
+                    """[{"title":"Starlight","artist":"Muse","duration":240,"url":"/s/US123.ttml"}]"""
+                url == "https://lrc.red/s/US123.ttml" ->
+                    """<tt><body><div><p begin="1.0s" end="3.0s">Starlight</p></div></body></tt>"""
+                else -> null
+            }
+        }
+        val relResult = lrcRedRelative.fetch(LyricsQuery("vid1", "Starlight", "Muse", durationMs = 240_000L))
+        assertNotNull("LrcRed must normalize relative /s/... URLs to https://lrc.red", relResult)
+
+        val fetchedUrls = mutableListOf<String>()
+        val lrcRedCleartext = LrcRedProvider { url ->
+            fetchedUrls += url
+            if (url.contains("/search")) {
+                """[{"title":"Starlight","artist":"Muse","duration":240,"url":"http://insecure.example.com/a.ttml"}]"""
+            } else {
+                null
+            }
+        }
+        assertNull("LrcRed must skip http:// candidate URLs", lrcRedCleartext.fetch(LyricsQuery("vid2", "Starlight", "Muse", durationMs = 240_000L)))
+        assertFalse(fetchedUrls.any { it.startsWith("http://") })
+
+        val biniCleartext = BiniLyricsProvider { url ->
+            if (url.contains("lyrics-api.binimum.org")) {
+                """{"results":[{"isrc":"US1234567890","lyricsUrl":"http://insecure.example.com/a.ttml"}]}"""
+            } else {
+                error("Unexpected fetch to cleartext URL: $url")
+            }
+        }
+        assertNull("BiniLyrics must skip http:// lyricsUrl", biniCleartext.identify(LyricsQuery("vid3", "Starlight", "Muse")))
+    }
+
+    @Test
+    fun musixmatchProvider_propagatesCancellationExceptionDuringSecretFetch() = runTest {
+        var fetchCount = 0
+        val provider = MusixmatchProvider(
+            httpFetch = { url, _ ->
+                fetchCount++
+                if (url.contains("musixmatch.com/search")) {
+                    throw kotlinx.coroutines.CancellationException("cancelled")
+                }
+                null
+            },
+        )
+        var propagated = false
+        try {
+            provider.fetch(LyricsQuery("vid1", "Song", "Artist"))
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            propagated = true
+        }
+        assertTrue("CancellationException must not be swallowed in MusixmatchProvider.ensureSecret", propagated)
+        assertEquals("Cancellation during secret scrape must abort before token.get", 1, fetchCount)
+    }
+
+    @Test
+    fun circuitBreaker_staysClosedAfterSingleFailureWhenMonotonicClockIsNegative() = runTest {
+        var now = -50_000L
+        var calls = 0
+        val failingProvider = object : LyricsProvider {
+            override val sourceId = LyricsSourceId.LRCLIB
+            override suspend fun fetch(query: LyricsQuery): LyricsResult? {
+                calls++
+                throw java.io.IOException("transient timeout")
+            }
+        }
+        val repo = LyricsRepository(
+            providers = listOf(failingProvider),
+            clockMs = { now },
+        )
+
+        val query = LyricsQuery("neg_clock_1", "Song", "Artist")
+        repo.fetchLyrics(query, setOf(LyricsSourceId.LRCLIB), listOf(LyricsSourceId.LRCLIB), preferWordSynced = false)
+        assertFalse("1 failure under negative clock must NOT open circuit", repo.isCircuitOpen(LyricsSourceId.LRCLIB, now))
+
+        repo.fetchLyrics(query.copy(videoId = "neg_clock_2"), setOf(LyricsSourceId.LRCLIB), listOf(LyricsSourceId.LRCLIB), preferWordSynced = false)
+        assertFalse("2 failures under negative clock must NOT open circuit", repo.isCircuitOpen(LyricsSourceId.LRCLIB, now))
+
+        repo.fetchLyrics(query.copy(videoId = "neg_clock_3"), setOf(LyricsSourceId.LRCLIB), listOf(LyricsSourceId.LRCLIB), preferWordSynced = false)
+        assertTrue("3 failures must open circuit even under negative clock", repo.isCircuitOpen(LyricsSourceId.LRCLIB, now))
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun persistSelectionAndSaveOffset_propagateCancellationException() = runTest {
+        val repo = LyricsRepository(
+            providers = emptyList(),
+            cacheWrite = { _, _ -> throw kotlinx.coroutines.CancellationException("cancelled write") },
+            offsetWrite = { _, _ -> throw kotlinx.coroutines.CancellationException("cancelled offset") },
+        )
+        val dummy = LyricsResult(
+            source = LyricsSourceId.LRCLIB,
+            lines = listOf(LyricLine(0L, 1000L, "Hello")),
+            isSynced = true,
+            isWordSynced = false,
+        )
+
+        var selectionCancelled = false
+        try {
+            repo.persistSelection("vid1", dummy)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            selectionCancelled = true
+        }
+        assertTrue("persistSelection must propagate CancellationException", selectionCancelled)
+
+        var offsetCancelled = false
+        try {
+            repo.saveOffset("vid1", 250L)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            offsetCancelled = true
+        }
+        assertTrue("saveOffset must propagate CancellationException", offsetCancelled)
+    }
 }

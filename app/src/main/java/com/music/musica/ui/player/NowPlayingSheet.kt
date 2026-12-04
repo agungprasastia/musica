@@ -37,7 +37,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -261,7 +260,14 @@ fun NowPlayingSheet(
         offsetMs = lyricsData?.offsetMs ?: 0L,
         isPlaying = playerState.isPlaying,
         playbackSpeed = playerState.playbackSpeed,
-        active = activeTab != NowPlayingTab.LYRICS && showLyricsPreviewStrip && syncedResult != null,
+        // Only run VSync frame pacing when a word-synced line is sweeping and motion is enabled;
+        // line-synced lyrics and Reduce Animation still advance cleanly on 4Hz player progress ticks.
+        active = activeTab != NowPlayingTab.LYRICS &&
+            showLyricsPreviewStrip &&
+            syncedResult != null &&
+            syncedResult.isWordSynced &&
+            !reduceAnimation,
+        minFrameIntervalNanos = 30_000_000L,
     )
 
     val showDeckInLyrics = activeTab != NowPlayingTab.LYRICS || (lyricsDeckVisible && !lyricsPickingActive)

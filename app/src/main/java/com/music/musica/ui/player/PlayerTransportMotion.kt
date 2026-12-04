@@ -65,10 +65,24 @@ internal fun nextSkipTargetCycles(currentCycles: Float, existingTarget: Float): 
     return if (currentCycles < existingTarget) boundary + 1f else boundary
 }
 
+private val FULL_BLEED_BOTTOM_FADE_BRUSH: Brush = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0f to Color.Black,
+        *Array(16) { idx ->
+            val local = idx / 15f
+            val fadeStart = (1f - FULL_BLEED_FADE_FRACTION).coerceIn(0f, 0.99f)
+            val pos = fadeStart + local * (1f - fadeStart)
+            val alpha = 1f - smootherStepCurve(local)
+            pos to Color.Black.copy(alpha = alpha)
+        },
+    ),
+)
+
 /**
  * 16-stop `smootherStep` `DstIn` alpha fade across the bottom `42%` of full-bleed cover artwork.
  * Tightens seamlessly to zero fade as [collapseProgress] moves `0f -> 1f` so the collapsed 54dp
- * header thumbnail renders completely crisp.
+ * header thumbnail renders completely crisp. Reuses a prebuilt steady-state [Brush] at `fadeAmount == 1f`
+ * so playback frames incur zero per-frame gradient allocations.
  */
 internal fun Modifier.artworkBottomFade(
     enabled: Boolean,
@@ -84,20 +98,25 @@ internal fun Modifier.artworkBottomFade(
             val p = collapseProgress().coerceIn(0f, 1f)
             val fadeAmount = (1f - p * 1.45f).coerceIn(0f, 1f)
             if (fadeAmount <= 0.005f) return@drawWithContent
-            val fadeFraction = FULL_BLEED_FADE_FRACTION * fadeAmount
-            val fadeStart = (1f - fadeFraction).coerceIn(0f, 0.99f)
-            val stops = Array(16) { idx ->
-                val local = idx / 15f
-                val pos = fadeStart + local * (1f - fadeStart)
-                val alpha = 1f - smootherStepCurve(local) * fadeAmount
-                pos to Color.Black.copy(alpha = alpha)
-            }
-            drawRect(
-                brush = Brush.verticalGradient(
+            val brush = if (fadeAmount >= 0.999f) {
+                FULL_BLEED_BOTTOM_FADE_BRUSH
+            } else {
+                val fadeFraction = FULL_BLEED_FADE_FRACTION * fadeAmount
+                val fadeStart = (1f - fadeFraction).coerceIn(0f, 0.99f)
+                val stops = Array(16) { idx ->
+                    val local = idx / 15f
+                    val pos = fadeStart + local * (1f - fadeStart)
+                    val alpha = 1f - smootherStepCurve(local) * fadeAmount
+                    pos to Color.Black.copy(alpha = alpha)
+                }
+                Brush.verticalGradient(
                     colorStops = arrayOf(0f to Color.Black, *stops),
                     startY = 0f,
                     endY = size.height,
-                ),
+                )
+            }
+            drawRect(
+                brush = brush,
                 blendMode = BlendMode.DstIn,
             )
         }

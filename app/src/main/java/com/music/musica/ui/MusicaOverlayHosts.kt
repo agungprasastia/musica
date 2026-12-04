@@ -15,6 +15,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.musica.R
 import com.music.musica.core.auth.GoogleSession
 import com.music.musica.core.model.AppLanguage
+import com.music.musica.core.model.DetailPage
 import com.music.musica.core.model.ShelfItem
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.UiState
@@ -72,14 +73,11 @@ internal fun SettingsOverlayHost(
         bottomPadding = bottomPadding,
         onBack = onBack,
         onSignIn = onSignIn,
-        onSignOut = vm::signOut,
         onSetSyncYtmHistory = vm::setSyncPlaybackHistoryToYtm,
         onSetCrossfade = vm::setCrossfadeSeconds,
         onSetSkipSilence = vm::setSkipSilence,
         onSetAutoplay = vm::setAutoplay,
         onOpenEqualizer = onOpenEqualizer,
-        onSetWifiQuality = vm::setWifiQuality,
-        onSetCellularQuality = vm::setCellularQuality,
         onSetDownloadQuality = vm::setDownloadQuality,
         onSetWifiOnlyDownloads = vm::setWifiOnlyDownloads,
         onSetTheme = vm::setThemeMode,
@@ -94,7 +92,6 @@ internal fun SettingsOverlayHost(
         onSetPreferWordLyrics = vm::setPreferWordLyrics,
         onSetBlurUnfocusedLyrics = vm::setBlurUnfocusedLyrics,
         onSetShowLyricsPreview = vm::setShowLyricsPreviewStrip,
-        onSetTranslationLanguage = vm::setTranslationLanguage,
         onToggleLyricsSource = vm::toggleLyricsSource,
         onMoveLyricsSourceUp = vm::moveLyricsSourceUp,
         onSetAudioCacheLimitMb = vm::setAudioCacheLimitMb,
@@ -182,7 +179,7 @@ internal fun ReplayOverlayHost(
         onSelectPeriod = vm::selectReplayPeriod,
         onBack = onBack,
         onPlayTopSongs = { songs, idx ->
-            vm.playTracks(songs, idx, shuffled = false, sourceLabel = replayLabel)
+            vm.playTracks(songs, idx, shuffled = null, sourceLabel = replayLabel)
         },
         onOpenArtist = { artistId -> vm.openDetail(artistId) },
         onOpenAlbum = { albumId -> vm.openDetail(albumId) },
@@ -211,7 +208,7 @@ internal fun DownloadsOverlayHost(
         bottomPadding = bottomPadding,
         onBack = onBack,
         onPlayTracks = { songs, idx ->
-            vm.playTracks(songs, idx, shuffled = false, sourceLabel = downloadsLabel)
+            vm.playTracks(songs, idx, shuffled = null, sourceLabel = downloadsLabel)
         },
         onRetryDownload = { song ->
             onRequestNotifications()
@@ -352,7 +349,8 @@ internal fun DetailOverlayHost(
     val detailStates by vm.detailStates.collectAsStateWithLifecycle()
     val detailLoadingMore by vm.detailLoadingMore.collectAsStateWithLifecycle()
     val detailLoadMoreError by vm.detailLoadMoreError.collectAsStateWithLifecycle()
-    val detailState = detailStates[route.entryId] ?: UiState.Loading
+    val lastKnown = remember(route.entryId) { arrayOf<UiState<DetailPage>>(UiState.Loading) }
+    val detailState = detailStates[route.entryId]?.also { lastKnown[0] = it } ?: lastKnown[0]
     DetailScreen(
         state = detailState,
         activeVideoId = activeVideoId,

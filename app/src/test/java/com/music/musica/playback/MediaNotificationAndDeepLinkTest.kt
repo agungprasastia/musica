@@ -1,6 +1,7 @@
 package com.music.musica.playback
 
 import androidx.annotation.OptIn
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import com.music.musica.R
@@ -8,7 +9,10 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 @OptIn(UnstableApi::class)
 class MediaNotificationAndDeepLinkTest {
@@ -271,6 +275,104 @@ class MediaNotificationAndDeepLinkTest {
                 isMediaNotificationController = false,
                 uid = 10999,
                 ownUid = ownUid,
+            ),
+        )
+    }
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun mediaButtonReceiver_allowsFgsOnlyWhenSnapshotExistsAndNoPendingAccountClear() {
+        val snapshotFile = File(tempFolder.root, "last_played.json")
+
+        assertFalse(
+            "Missing snapshot must block cold-start FGS launch",
+            MusicaMediaButtonReceiver.hasPlayableResumptionState(snapshotFile, hasPendingAccountClear = false),
+        )
+
+        snapshotFile.writeText("")
+        assertFalse(
+            "Empty snapshot file must block cold-start FGS launch",
+            MusicaMediaButtonReceiver.hasPlayableResumptionState(snapshotFile, hasPendingAccountClear = false),
+        )
+
+        snapshotFile.writeText("""{"queue":[{"videoId":"v1","title":"Song"}]}""")
+        assertFalse(
+            "Pending account clear must block cold-start FGS launch even with snapshot",
+            MusicaMediaButtonReceiver.hasPlayableResumptionState(snapshotFile, hasPendingAccountClear = true),
+        )
+
+        assertTrue(
+            "Non-empty snapshot without pending account clear allows resumption",
+            MusicaMediaButtonReceiver.hasPlayableResumptionState(snapshotFile, hasPendingAccountClear = false),
+        )
+    }
+
+    @Test
+    fun shouldKeepServiceAliveOnTaskRemoved_preservesPlayingBufferingAndTransientFocusLoss() {
+        assertTrue(
+            MusicaPlaybackService.shouldKeepServiceAliveOnTaskRemoved(
+                isPlaybackOngoing = true,
+                isPlaying = true,
+                playWhenReady = true,
+                playbackState = Player.STATE_READY,
+                playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                mediaItemCount = 1,
+            ),
+        )
+        assertTrue(
+            MusicaPlaybackService.shouldKeepServiceAliveOnTaskRemoved(
+                isPlaybackOngoing = true,
+                isPlaying = false,
+                playWhenReady = true,
+                playbackState = Player.STATE_BUFFERING,
+                playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                mediaItemCount = 1,
+            ),
+        )
+        assertTrue(
+            "Transient audio focus loss (call/nav prompt) must keep foreground playback alive on swipe",
+            MusicaPlaybackService.shouldKeepServiceAliveOnTaskRemoved(
+                isPlaybackOngoing = true,
+                isPlaying = false,
+                playWhenReady = true,
+                playbackState = Player.STATE_READY,
+                playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS,
+                mediaItemCount = 1,
+            ),
+        )
+        assertFalse(
+            "Paused playback must stop service on swipe",
+            MusicaPlaybackService.shouldKeepServiceAliveOnTaskRemoved(
+                isPlaybackOngoing = true,
+                isPlaying = false,
+                playWhenReady = false,
+                playbackState = Player.STATE_READY,
+                playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                mediaItemCount = 1,
+            ),
+        )
+        assertFalse(
+            "Non-ongoing service must stop on swipe",
+            MusicaPlaybackService.shouldKeepServiceAliveOnTaskRemoved(
+                isPlaybackOngoing = false,
+                isPlaying = true,
+                playWhenReady = true,
+                playbackState = Player.STATE_READY,
+                playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                mediaItemCount = 1,
+            ),
+        )
+        assertFalse(
+            "Empty queue must stop on swipe",
+            MusicaPlaybackService.shouldKeepServiceAliveOnTaskRemoved(
+                isPlaybackOngoing = true,
+                isPlaying = true,
+                playWhenReady = true,
+                playbackState = Player.STATE_READY,
+                playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                mediaItemCount = 0,
             ),
         )
     }

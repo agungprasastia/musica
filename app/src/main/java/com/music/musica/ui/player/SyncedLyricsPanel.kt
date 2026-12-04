@@ -3,7 +3,6 @@ package com.music.musica.ui.player
 import android.graphics.Bitmap
 import android.widget.Toast
 import kotlinx.coroutines.CancellationException
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -265,7 +264,8 @@ fun SyncedLyricsPanel(
         offsetMs = lyricsData?.offsetMs ?: 0L,
         isPlaying = isPlaying,
         playbackSpeed = playbackSpeed,
-        active = syncedResult != null,
+        active = syncedResult != null && syncedResult.isWordSynced && !reduceAnimation,
+        minFrameIntervalNanos = 14_000_000L,
     )
 
     val subReveal = remember { Animatable(0f) }

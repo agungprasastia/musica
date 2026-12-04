@@ -427,4 +427,43 @@ class PoTokenWebViewProviderTest {
         assertEquals("Only M1 and M2 should be created (no M3 thrash)", 2, created.size)
         assertFalse("Sibling's healthy M2 must remain open", created[1].closed)
     }
+
+    @Test
+    fun concurrentCaller_respectsOuterTimeoutWhileFirstCallerHoldsMutexDuringSlowInit() = runTest {
+        val initGate = CompletableDeferred<Unit>()
+        var now = 1_000L
+        val provider = PoTokenWebViewProvider(
+            minterFactory = {
+                initGate.await()
+                FakePoTokenMinter(1)
+            },
+            idleTimeoutMs = 60_000L,
+            idleScope = backgroundScope,
+            clockMs = { now },
+            outerTimeoutMs = 500L,
+        )
+
+        val caller1 = async { provider.getPoToken(videoId = "v1", visitorData = "vis1", cookie = null) }
+        runCurrent()
+
+        // Caller 2 arrives while Caller 1 still holds mutex inside slow minterFactory();
+        // Caller 2 must NOT hang indefinitely outside withTimeoutOrNull(outerTimeoutMs).
+        val caller2 = async { provider.getPoToken(videoId = "v2", visitorData = "vis1", cookie = null) }
+        advanceTimeBy(600L)
+        now += 600L
+
+        assertNull("Caller 1 must time out", caller1.await())
+        assertNull("Caller 2 must also time out cleanly at outerTimeoutMs", caller2.await())
+        initGate.complete(Unit)
+    }
+
+    @Test
+    fun isWebViewUpdatingError_detectsUpdatingCauseChainAndIgnoresPermanentFailures() {
+        val nestedUpdating = RuntimeException(
+            "WebView init failed",
+            IllegalStateException("Android System WebView is currently being updated"),
+        )
+        assertTrue(PoTokenWebViewProvider.isWebViewUpdatingError(nestedUpdating))
+        assertFalse(PoTokenWebViewProvider.isWebViewUpdatingError(UnsupportedOperationException("No WebView installed")))
+    }
 }

@@ -101,15 +101,19 @@ class GlassSelectionPillTest {
             resolveGlassRenderTier(frostedEnabled = true, performanceMode = false, hasBackdrop = true, sdkInt = 33),
         )
         assertEquals(
-            GlassRenderTier.FROST_RENDER_EFFECT,
+            GlassRenderTier.LIGHTWEIGHT_GLASS,
             resolveGlassRenderTier(frostedEnabled = true, performanceMode = true, hasBackdrop = true, sdkInt = 35),
+        )
+        assertEquals(
+            GlassRenderTier.LIGHTWEIGHT_GLASS,
+            resolveGlassRenderTier(frostedEnabled = true, performanceMode = true, hasBackdrop = false, sdkInt = 31),
         )
         assertEquals(
             GlassRenderTier.FROST_RENDER_EFFECT,
             resolveGlassRenderTier(frostedEnabled = true, performanceMode = false, hasBackdrop = true, sdkInt = 31),
         )
         assertEquals(
-            GlassRenderTier.HAZE_FALLBACK,
+            GlassRenderTier.SOLID,
             resolveGlassRenderTier(frostedEnabled = true, performanceMode = false, hasBackdrop = true, sdkInt = 30),
         )
         assertEquals(
@@ -120,6 +124,15 @@ class GlassSelectionPillTest {
             GlassRenderTier.SOLID,
             resolveGlassRenderTier(frostedEnabled = false, performanceMode = false, hasBackdrop = true, sdkInt = 35),
         )
+    }
+
+    @Test
+    fun isLiveHazeGlassEnabled_disablesEmptySourceHazeOnApi26To30() {
+        assertFalse(isLiveHazeGlassEnabled(enabled = true, sdkInt = 26))
+        assertFalse(isLiveHazeGlassEnabled(enabled = true, sdkInt = 30))
+        assertTrue(isLiveHazeGlassEnabled(enabled = true, sdkInt = 31))
+        assertTrue(isLiveHazeGlassEnabled(enabled = true, sdkInt = 35))
+        assertFalse(isLiveHazeGlassEnabled(enabled = false, sdkInt = 35))
     }
 
     @Test
@@ -160,7 +173,17 @@ class GlassSelectionPillTest {
                 hasActiveSnackbar = false,
             ),
         )
-        assertTrue(
+        assertFalse(
+            shouldActivateRootHazeSource(
+                appHazeSourceActive = true,
+                renderEffectSupported = true,
+                showWideRail = true,
+                hasModalOverlay = false,
+                hasActiveSnackbar = false,
+                performanceMode = true,
+            ),
+        )
+        assertFalse(
             shouldActivateRootHazeSource(
                 appHazeSourceActive = true,
                 renderEffectSupported = false,

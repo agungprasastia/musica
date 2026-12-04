@@ -116,7 +116,7 @@
 
         <!-- Routes hardware/Bluetooth Play-Pause media button intents to MusicaPlaybackService for cold-start resumption. -->
         <receiver
-            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:name=".playback.MusicaMediaButtonReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
@@ -132,6 +132,12 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </service>
+
+        <!-- Required by Media3 PlatformScheduler to reschedule pending downloads on Wi-Fi/connectivity/reboot. -->
+        <service
+            android:name="androidx.media3.exoplayer.scheduler.PlatformScheduler$PlatformSchedulerService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

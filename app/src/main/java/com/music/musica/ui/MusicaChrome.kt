@@ -92,9 +92,7 @@ internal data class BackupLauncherActions(
 @Composable
 internal fun rememberBackupLauncherActions(
     vm: MainViewModel,
-    overlay: MusicaOverlayState,
     onApplyLanguage: (AppLanguage) -> Unit,
-    onShowSnackbar: (String, String?, (() -> Unit)?) -> Unit,
 ): BackupLauncherActions {
     val appContext = LocalContext.current.applicationContext
     val currentResources by rememberUpdatedState(LocalResources.current)
@@ -117,11 +115,11 @@ internal fun rememberBackupLauncherActions(
                 }.getOrDefault(false)
             }
             val msgRes = if (ok) R.string.settings_backup_saved else R.string.settings_backup_failed
-            onShowSnackbar(currentResources.getString(msgRes), null, null)
+            vm.postBackupNotice(currentResources.getString(msgRes))
         }
     }
 
-    val executeBackupImport: (ParsedBackup, BackupImportMode) -> Unit = remember(vm, onApplyLanguage, onShowSnackbar) {
+    val executeBackupImport: (ParsedBackup, BackupImportMode) -> Unit = remember(vm, onApplyLanguage) {
         { parsed, mode ->
             vm.viewModelScope.launch {
                 val result = vm.importParsedBackup(parsed, mode)
@@ -148,7 +146,7 @@ internal fun rememberBackupLauncherActions(
                             }
                             else -> currentResources.getString(R.string.settings_backup_restored)
                         }
-                        onShowSnackbar(msg, null, null)
+                        vm.postBackupNotice(msg)
                     }
                     is BackupImportResult.Failure -> {
                         val msg = when (result.kind) {
@@ -163,7 +161,7 @@ internal fun rememberBackupLauncherActions(
                             )
                             else -> currentResources.getString(R.string.backup_import_failed_detail, result.detail)
                         }
-                        onShowSnackbar(msg, null, null)
+                        vm.postBackupNotice(msg)
                     }
                 }
             }
@@ -186,7 +184,7 @@ internal fun rememberBackupLauncherActions(
             }
             parsedResult.onSuccess { parsed ->
                 when (parsed) {
-                    is ParsedBackup.FullV2 -> overlay.pendingBackupImport = parsed
+                    is ParsedBackup.FullV2 -> vm.setPendingBackupImport(parsed)
                     is ParsedBackup.SettingsOnlyV1 -> executeBackupImport(parsed, BackupImportMode.MERGE)
                 }
             }.onFailure { err ->
@@ -205,7 +203,7 @@ internal fun rememberBackupLauncherActions(
                         err.message ?: currentResources.getString(R.string.settings_backup_failed),
                     )
                 }
-                onShowSnackbar(msg, null, null)
+                vm.postBackupNotice(msg)
             }
         }
     }
@@ -231,7 +229,6 @@ internal fun MusicaOnboardingGate(
     onboardingLoginOpen: Boolean,
     onboardingCompleting: Boolean,
     snackbarHostState: SnackbarHostState,
-    hazeState: HazeState,
     onOpenLogin: () -> Unit,
     onCloseLogin: () -> Unit,
     onContinueGuest: () -> Unit,
@@ -264,7 +261,7 @@ internal fun MusicaOnboardingGate(
             }
             LiquidGlassSnackbarHost(
                 hostState = snackbarHostState,
-                hazeState = hazeState,
+                hazeState = null,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()

@@ -371,7 +371,12 @@ class LyricsTranslationEngine(
                 override fun onResponse(call: Call, response: Response) {
                     val body = try {
                         response.use { resp ->
-                            if (resp.isSuccessful) resp.body.string() else null
+                            if (resp.isSuccessful) {
+                                val source = resp.body.source()
+                                if (source.request(MAX_TRANSLATION_RESPONSE_BYTES + 1L)) null else source.readUtf8()
+                            } else {
+                                null
+                            }
                         }
                     } catch (ce: CancellationException) {
                         throw ce
@@ -520,13 +525,15 @@ class LyricsTranslationEngine(
                 val file = File(dir, "$key.gz")
                 if (!file.exists()) return@withLock null
                 runCatching {
-                    GZIPInputStream(file.inputStream()).bufferedReader(Charsets.UTF_8).use { reader ->
-                        val payload = HttpClients.json.decodeFromString<CachedTranslationPayload>(reader.readText())
-                        if (payload.version == CachedTranslationPayload.CACHE_VERSION) {
-                            file.setLastModified(System.currentTimeMillis())
-                            memoryCache[key] = payload
-                            payload
-                        } else null
+                    file.inputStream().use { fis ->
+                        GZIPInputStream(fis).bufferedReader(Charsets.UTF_8).use { reader ->
+                            val payload = HttpClients.json.decodeFromString<CachedTranslationPayload>(reader.readText())
+                            if (payload.version == CachedTranslationPayload.CACHE_VERSION) {
+                                file.setLastModified(System.currentTimeMillis())
+                                memoryCache[key] = payload
+                                payload
+                            } else null
+                        }
                     }
                 }.getOrNull()
             }
@@ -542,8 +549,10 @@ class LyricsTranslationEngine(
                 runCatching {
                     if (!dir.exists()) dir.mkdirs()
                     val target = File(dir, "$key.gz")
-                    GZIPOutputStream(tmp.outputStream()).bufferedWriter(Charsets.UTF_8).use { writer ->
-                        writer.write(HttpClients.json.encodeToString(payload))
+                    tmp.outputStream().use { fos ->
+                        GZIPOutputStream(fos).bufferedWriter(Charsets.UTF_8).use { writer ->
+                            writer.write(HttpClients.json.encodeToString(payload))
+                        }
                     }
                     if (!tmp.renameTo(target)) {
                         tmp.copyTo(target, overwrite = true)
@@ -582,6 +591,7 @@ class LyricsTranslationEngine(
     companion object {
         private const val MEM_CACHE_ENTRIES = 12
         private const val MAX_DISK_CACHE_BYTES = 2L * 1024L * 1024L
+        private const val MAX_TRANSLATION_RESPONSE_BYTES = 1L * 1024L * 1024L
         private const val DISK_CACHE_DIR_NAME = "lyrics_translation_v1"
         private const val MAX_BATCH_CHARS = 3_500
         private const val MAX_PARALLEL_REQUESTS = 2

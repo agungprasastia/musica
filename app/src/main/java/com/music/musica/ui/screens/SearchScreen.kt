@@ -2,7 +2,6 @@ package com.music.musica.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,7 +46,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,6 +62,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -134,18 +133,23 @@ fun SearchScreen(
     onAddToQueue: (Song) -> Unit,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val currentLoadingMore by rememberUpdatedState(isLoadingMore)
     val currentOnLoadMore by rememberUpdatedState(onLoadMore)
     val queryState = rememberTextFieldState(initialText = query)
     val latestQuery by rememberUpdatedState(query)
     val latestOnQueryChange by rememberUpdatedState(onQueryChange)
+    val dismissSearchKeyboard: () -> Unit = {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
     val submitNormalized: (String) -> Unit = { raw ->
         val trimmed = raw.trim()
         if (trimmed.isNotEmpty()) {
             if (queryState.text.toString() != trimmed) {
                 queryState.setTextAndPlaceCursorAtEnd(trimmed)
             }
-            keyboard?.hide()
+            dismissSearchKeyboard()
             onSubmitQuery(trimmed)
         }
     }
@@ -288,7 +292,7 @@ fun SearchScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            keyboard?.hide()
+                                            dismissSearchKeyboard()
                                             onSubmitQuery(suggestion)
                                         }
                                         .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -340,7 +344,7 @@ fun SearchScreen(
                                         reduceAnimation = reduceAnimation,
                                         showDivider = idx < typeaheadItems.lastIndex,
                                         onClick = {
-                                            keyboard?.hide()
+                                            dismissSearchKeyboard()
                                             onItemClick(item)
                                         },
                                         onLongClick = { onSongMore(item.song) },
@@ -351,7 +355,7 @@ fun SearchScreen(
                                         item = item,
                                         showDivider = idx < typeaheadItems.lastIndex,
                                         onClick = {
-                                            keyboard?.hide()
+                                            dismissSearchKeyboard()
                                             onItemClick(item)
                                         },
                                         onLongClick = onBrowseLongClick?.let { menu -> { menu(item) } },
@@ -388,7 +392,7 @@ fun SearchScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable {
-                                                keyboard?.hide()
+                                                dismissSearchKeyboard()
                                                 onRecentClick(entity)
                                             }
                                             .padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
@@ -435,7 +439,7 @@ fun SearchScreen(
                                     reduceAnimation = reduceAnimation,
                                     showDivider = idx < recentItems.lastIndex,
                                     onClick = {
-                                        keyboard?.hide()
+                                        dismissSearchKeyboard()
                                         onRecentClick(entity)
                                     },
                                     onLongClick = when {

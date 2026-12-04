@@ -81,6 +81,8 @@ class BrowseFeedController(
 
     private val _homeLoadMoreError = MutableStateFlow<String?>(null)
     val homeLoadMoreError: StateFlow<String?> = _homeLoadMoreError.asStateFlow()
+    private val _homeLoadingMore = MutableStateFlow(false)
+    val homeLoadingMore: StateFlow<Boolean> = _homeLoadingMore.asStateFlow()
     private var consecutiveEmptyHomePages = 0
 
     private var exploreLoaded = false
@@ -89,7 +91,11 @@ class BrowseFeedController(
     fun onNetworkRecovered() {
         val homeNeedsRecovery = _homeState.value is UiState.Error ||
             (_homeState.value as? UiState.Success)?.data?.isEmpty() == true
-        if (homeNeedsRecovery) loadHome(isRefresh = false)
+        if (homeNeedsRecovery) {
+            loadHome(isRefresh = false)
+        } else if (_homeLoadMoreError.value != null) {
+            loadMoreHome()
+        }
 
         val exploreNeedsRecovery = exploreLoaded && (
             _exploreState.value is UiState.Error ||
@@ -157,6 +163,7 @@ class BrowseFeedController(
         val token = homeContinuation ?: return
         if (loadingMoreHome) return
         loadingMoreHome = true
+        _homeLoadingMore.value = true
         _homeLoadMoreError.value = null
         homeLoadMoreJob?.cancel()
         homeLoadMoreJob = scope.launch {
@@ -182,6 +189,7 @@ class BrowseFeedController(
                     }
             } finally {
                 loadingMoreHome = false
+                _homeLoadingMore.value = false
             }
         }
     }
@@ -202,10 +210,13 @@ class BrowseFeedController(
 
     fun refreshTopPicksIfStale() {
         if (topPicksJob?.isActive == true) return
+        // Wait for the initial startup loadTopPicks() before ON_RESUME checks staleness,
+        // preventing a cold-start guest rebuild before KeystoreAuthStore finishes loading.
+        if (topPicksSlotShown == null || topPicksIdentityShown == null) return
         val identity = port.authIdentityKey
         val currentSlot = TopPicksCacheStore.hourSlotOf()
-        val staleHour = topPicksSlotShown != null && topPicksSlotShown != currentSlot
-        val identityChanged = topPicksIdentityShown != null && topPicksIdentityShown != identity
+        val staleHour = topPicksSlotShown != currentSlot
+        val identityChanged = topPicksIdentityShown != identity
         if (staleHour || identityChanged || shouldRebuildFallbackPicks()) {
             loadTopPicks(rebuild = identityChanged || shouldRebuildFallbackPicks())
         }
@@ -223,6 +234,7 @@ class BrowseFeedController(
         exploreHydrationJob?.cancel()
         mixesJob?.cancel()
         loadingMoreHome = false
+        _homeLoadingMore.value = false
         homeContinuation = null
         consecutiveEmptyHomePages = 0
         exploreLoaded = false
@@ -253,6 +265,9 @@ class BrowseFeedController(
     ) {
         homeJob?.cancel()
         homeLoadMoreJob?.cancel()
+        loadingMoreHome = false
+        _homeLoadingMore.value = false
+        _homeLoadMoreError.value = null
         topPicksJob?.cancel()
         _homeState.value = UiState.Loading
         _homeRefreshing.value = false
@@ -394,7 +409,7 @@ class BrowseFeedController(
                     player.playQueue(
                         songs = songs,
                         startIndex = 0,
-                        shuffled = false,
+                        shuffled = null,
                         sourceLabel = effectiveLabel,
                         sourceBrowseId = pick.browseId ?: pick.artistBrowseId,
                     )

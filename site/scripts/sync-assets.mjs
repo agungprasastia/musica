@@ -10,7 +10,7 @@ const publicShotsDir = path.join(publicDir, 'screenshots');
 
 fs.mkdirSync(publicShotsDir, { recursive: true });
 
-for (const topAsset of ['icon.png', 'social-preview.png']) {
+for (const topAsset of ['icon.png', 'social-preview.jpg']) {
   const src = path.join(docsDir, topAsset);
   if (fs.existsSync(src)) {
     fs.copyFileSync(src, path.join(publicDir, topAsset));

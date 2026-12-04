@@ -25,9 +25,12 @@ import io.ktor.http.ContentType
 import io.ktor.http.Url
 import io.ktor.http.contentType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicLong
@@ -57,9 +60,10 @@ class MusicaInnertubeClient(
     private val signatureTimestampProvider: suspend (String) -> Int? = { null },
     private val originUrl: String = MUSIC_ORIGIN,
     private val swJsDataUrl: String = YOUTUBE_SW_JS_DATA_URL,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
 
-    suspend fun browseHome(continuation: String? = null): BrowsePage {
+    suspend fun browseHome(continuation: String? = null): BrowsePage = withContext(ioDispatcher) {
         val root = if (continuation == null) {
             postMusicOrThrow("browse") {
                 put("browseId", "FEmusic_home")
@@ -67,50 +71,51 @@ class MusicaInnertubeClient(
         } else {
             postMusicOrThrow("browse", continuation = continuation) {}
         }
-        return InnertubeParsers.parseBrowseHome(root)
+        InnertubeParsers.parseBrowseHome(root)
     }
 
-    suspend fun browseExplore(): BrowsePage {
+    suspend fun browseExplore(): BrowsePage = withContext(ioDispatcher) {
         val root = postMusicOrThrow("browse") {
             put("browseId", "FEmusic_explore")
         }
-        return InnertubeParsers.parseBrowseHome(root)
+        InnertubeParsers.parseBrowseHome(root)
     }
 
-    suspend fun browseMoodsAndGenres(): BrowsePage {
+    suspend fun browseMoodsAndGenres(): BrowsePage = withContext(ioDispatcher) {
         val root = postMusicOrThrow("browse") {
             put("browseId", "FEmusic_moods_and_genres")
         }
-        return InnertubeParsers.parseBrowseHome(root)
+        InnertubeParsers.parseBrowseHome(root)
     }
 
-    suspend fun browseMoodCategory(params: String): List<HomeShelf> {
+    suspend fun browseMoodCategory(params: String): List<HomeShelf> = withContext(ioDispatcher) {
         val root = postMusicOrThrow("browse") {
             put("browseId", TopPickMood.CATEGORY_BROWSE_ID)
             put("params", params)
         }
-        return InnertubeParsers.parseBrowseHome(root).shelves
+        InnertubeParsers.parseBrowseHome(root).shelves
     }
 
-    suspend fun browseHistory(): List<Song> {
-        if (cookieProvider().isNullOrBlank()) return emptyList()
+    suspend fun browseHistory(): List<Song> = withContext(ioDispatcher) {
+        if (cookieProvider().isNullOrBlank()) return@withContext emptyList()
         val root = postMusicOrThrow("browse") {
             put("browseId", "FEmusic_history")
         }
-        return InnertubeParsers.parseHistorySongs(root)
+        InnertubeParsers.parseHistorySongs(root)
     }
 
-    suspend fun browseMixedForYou(languageOverride: String? = null): List<com.music.musica.core.model.ShelfItem> {
-        val root = postMusicOrThrow("browse", languageOverride = languageOverride) {
-            put("browseId", "FEmusic_mixed_for_you")
+    suspend fun browseMixedForYou(languageOverride: String? = null): List<com.music.musica.core.model.ShelfItem> =
+        withContext(ioDispatcher) {
+            val root = postMusicOrThrow("browse", languageOverride = languageOverride) {
+                put("browseId", "FEmusic_mixed_for_you")
+            }
+            InnertubeParsers.parseTwoRowItemsDeep(root)
         }
-        return InnertubeParsers.parseTwoRowItemsDeep(root)
-    }
 
     suspend fun browseLibrary(
         browseId: String = "FEmusic_liked_playlists",
         continuation: String? = null,
-    ): BrowsePage {
+    ): BrowsePage = withContext(ioDispatcher) {
         val root = if (continuation == null) {
             postMusicOrThrow("browse") {
                 put("browseId", browseId)
@@ -118,15 +123,15 @@ class MusicaInnertubeClient(
         } else {
             postMusicOrThrow("browse", continuation = continuation) {}
         }
-        return InnertubeParsers.parseBrowseHome(root)
+        InnertubeParsers.parseBrowseHome(root)
     }
 
-    suspend fun browseDetail(browseId: String, params: String? = null): DetailPage {
+    suspend fun browseDetail(browseId: String, params: String? = null): DetailPage = withContext(ioDispatcher) {
         val root = postMusicOrThrow("browse") {
             put("browseId", browseId)
             if (!params.isNullOrBlank()) put("params", params)
         }
-        return InnertubeParsers.parseDetailPage(browseId, root)
+        InnertubeParsers.parseDetailPage(browseId, root)
     }
 
     suspend fun browseDetailContinuation(
@@ -135,9 +140,9 @@ class MusicaInnertubeClient(
         fallbackCover: String? = null,
         fallbackAlbum: com.music.musica.core.model.AlbumRef? = null,
         fallbackArtist: com.music.musica.core.model.ArtistRef? = null,
-    ): Pair<List<Song>, String?> {
+    ): Pair<List<Song>, String?> = withContext(ioDispatcher) {
         val root = postMusicOrThrow("browse", continuation = continuation) {}
-        return InnertubeParsers.parseDetailContinuation(
+        InnertubeParsers.parseDetailContinuation(
             browseId = browseId,
             root = root,
             fallbackCover = fallbackCover,
@@ -159,31 +164,32 @@ class MusicaInnertubeClient(
         query: String,
         filter: SearchFilter = SearchFilter.ALL,
         continuation: String? = null,
-    ): SearchPage {
+    ): SearchPage = withContext(ioDispatcher) {
         val root = postMusicOrThrow("search", continuation = continuation) {
             if (continuation == null) {
                 put("query", query)
                 filter.innertubeParams?.let { put("params", it) }
             }
         }
-        return InnertubeParsers.parseSearchPage(root)
+        InnertubeParsers.parseSearchPage(root)
     }
 
     /** Anonymous typeahead search so debounced partial keystrokes never pollute YTM search history. */
-    suspend fun searchTypeahead(query: String): SearchPage {
+    suspend fun searchTypeahead(query: String): SearchPage = withContext(ioDispatcher) {
         val root = postMusicOrThrow("search", anonymous = true) {
             put("query", query)
         }
-        return InnertubeParsers.parseSearchPage(root)
+        InnertubeParsers.parseSearchPage(root)
     }
 
-    suspend fun searchSuggestionBundle(query: String): InnertubeParsers.SearchSuggestionBundle {
-        if (query.isBlank()) return InnertubeParsers.SearchSuggestionBundle()
-        val root = postMusic("music/get_search_suggestions") {
-            put("input", query)
-        } ?: return InnertubeParsers.SearchSuggestionBundle()
-        return InnertubeParsers.parseSearchSuggestionBundle(root)
-    }
+    suspend fun searchSuggestionBundle(query: String): InnertubeParsers.SearchSuggestionBundle =
+        withContext(ioDispatcher) {
+            if (query.isBlank()) return@withContext InnertubeParsers.SearchSuggestionBundle()
+            val root = postMusic("music/get_search_suggestions") {
+                put("input", query)
+            } ?: return@withContext InnertubeParsers.SearchSuggestionBundle()
+            InnertubeParsers.parseSearchSuggestionBundle(root)
+        }
 
     suspend fun upNext(videoId: String, playlistId: String? = null): List<Song> =
         nextWatchQueue(
@@ -198,23 +204,23 @@ class MusicaInnertubeClient(
         videoId: String? = null,
         params: String? = null,
         preferAudio: Boolean = false,
-    ): List<Song> {
+    ): List<Song> = withContext(ioDispatcher) {
         val root = postMusic("next") {
             if (!videoId.isNullOrBlank()) put("videoId", videoId)
             put("playlistId", playlistId)
             if (!params.isNullOrBlank()) put("params", params)
             put("isAudioOnly", true)
             put("enablePersistentPlaylistPanel", true)
-        } ?: return emptyList()
-        return InnertubeParsers.parseUpNext(root, preferAudio = preferAudio)
+        } ?: return@withContext emptyList()
+        InnertubeParsers.parseUpNext(root, preferAudio = preferAudio)
     }
 
-    suspend fun fetchYouTubeLyrics(videoId: String): YouTubeLyricsPayload? {
+    suspend fun fetchYouTubeLyrics(videoId: String): YouTubeLyricsPayload? = withContext(ioDispatcher) {
         val nextRoot = postMusic("next") {
             put("videoId", videoId)
             put("isAudioOnly", true)
-        } ?: return null
-        val lyricsBrowseId = InnertubeParsers.parseLyricsBrowseId(nextRoot) ?: return null
+        } ?: return@withContext null
+        val lyricsBrowseId = InnertubeParsers.parseLyricsBrowseId(nextRoot) ?: return@withContext null
 
         // Try ANDROID_MUSIC first for timed lyrics, then fallback to WEB_REMIX plain lyrics.
         val mobileRoot = postAndroidMusic("browse") {
@@ -222,24 +228,25 @@ class MusicaInnertubeClient(
         }
         val timed = mobileRoot?.let { InnertubeParsers.parseTimedLyricsLines(it) }.orEmpty()
         if (timed.isNotEmpty()) {
-            return YouTubeLyricsPayload(timedLines = timed, plainText = null)
+            return@withContext YouTubeLyricsPayload(timedLines = timed, plainText = null)
         }
 
         val webRoot = postMusic("browse") {
             put("browseId", lyricsBrowseId)
         }
         val plain = webRoot?.let { InnertubeParsers.parsePlainLyrics(it) }
-        return if (!plain.isNullOrBlank()) YouTubeLyricsPayload(timedLines = emptyList(), plainText = plain) else null
+        if (!plain.isNullOrBlank()) YouTubeLyricsPayload(timedLines = emptyList(), plainText = plain) else null
     }
 
-    suspend fun fetchYouTubeTranscript(videoId: String): List<InnertubeParsers.TimedLyricCue> {
-        if (videoId.length != 11) return emptyList()
-        val params = encodeTranscriptParams(videoId)
-        val root = postYouTubeWeb("get_transcript") {
-            put("params", params)
-        } ?: return emptyList()
-        return InnertubeParsers.parseTranscriptCues(root)
-    }
+    suspend fun fetchYouTubeTranscript(videoId: String): List<InnertubeParsers.TimedLyricCue> =
+        withContext(ioDispatcher) {
+            if (videoId.length != 11) return@withContext emptyList()
+            val params = encodeTranscriptParams(videoId)
+            val root = postYouTubeWeb("get_transcript") {
+                put("params", params)
+            } ?: return@withContext emptyList()
+            InnertubeParsers.parseTranscriptCues(root)
+        }
 
     private suspend fun postYouTubeWeb(
         endpoint: String,
@@ -269,115 +276,118 @@ class MusicaInnertubeClient(
         return runCatching { HttpClients.json.parseToJsonElement(response.bodyAsText()).jsonObject }.getOrNull()
     }
 
-    suspend fun setLikeStatus(videoId: String, status: LikeStatus): Boolean {
-        if (cookieProvider().isNullOrBlank()) return false
+    suspend fun setLikeStatus(videoId: String, status: LikeStatus): Boolean = withContext(ioDispatcher) {
+        if (cookieProvider().isNullOrBlank()) return@withContext false
         val endpoint = when (status) {
             LikeStatus.LIKE -> "like/like"
             LikeStatus.DISLIKE -> "like/dislike"
             LikeStatus.INDIFFERENT -> "like/removelike"
         }
-        return isMutationSucceeded(
+        isMutationSucceeded(
             postMusic(endpoint) {
                 putJsonObject("target") { put("videoId", videoId) }
             },
         )
     }
 
-    suspend fun getAccountProfile(): AccountProfile? {
-        if (cookieProvider().isNullOrBlank()) return null
+    suspend fun getAccountProfile(): AccountProfile? = withContext(ioDispatcher) {
+        if (cookieProvider().isNullOrBlank()) return@withContext null
         val root = postMusic("account/account_menu") {
             put("deviceTheme", "DEVICE_THEME_SUPPORTED")
-        } ?: return null
-        return InnertubeParsers.parseAccountProfile(root)
+        } ?: return@withContext null
+        InnertubeParsers.parseAccountProfile(root)
     }
 
-    suspend fun createPlaylist(title: String, description: String = ""): String? {
-        if (cookieProvider().isNullOrBlank()) return null
+    suspend fun createPlaylist(title: String, description: String = ""): String? = withContext(ioDispatcher) {
+        if (cookieProvider().isNullOrBlank()) return@withContext null
         val root = postMusic("playlist/create", retryTransient = false) {
             put("title", title)
             put("description", description)
             put("privacyStatus", "PRIVATE")
-        } ?: return null
-        return (root["playlistId"] as? JsonPrimitive)?.contentOrNull
+        } ?: return@withContext null
+        (root["playlistId"] as? JsonPrimitive)?.contentOrNull
     }
 
-    suspend fun addSongToPlaylistWithSetVideoId(playlistId: String, videoId: String): Pair<Boolean, String?> {
-        if (cookieProvider().isNullOrBlank()) return false to null
-        val cleanId = playlistId.removePrefix("VL")
-        val root = postMusic("browse/edit_playlist", retryTransient = false) {
-            put("playlistId", cleanId)
-            putJsonArray("actions") {
-                add(
-                    buildJsonObject {
-                        put("action", "ACTION_ADD_VIDEO")
-                        put("addedVideoId", videoId)
-                    },
-                )
+    suspend fun addSongToPlaylistWithSetVideoId(playlistId: String, videoId: String): Pair<Boolean, String?> =
+        withContext(ioDispatcher) {
+            if (cookieProvider().isNullOrBlank()) return@withContext false to null
+            val cleanId = playlistId.removePrefix("VL")
+            val root = postMusic("browse/edit_playlist", retryTransient = false) {
+                put("playlistId", cleanId)
+                putJsonArray("actions") {
+                    add(
+                        buildJsonObject {
+                            put("action", "ACTION_ADD_VIDEO")
+                            put("addedVideoId", videoId)
+                        },
+                    )
+                }
             }
+            if (!isMutationSucceeded(root)) return@withContext false to null
+            true to root?.let { InnertubeParsers.parseAddedSetVideoId(it) }
         }
-        if (!isMutationSucceeded(root)) return false to null
-        return true to root?.let { InnertubeParsers.parseAddedSetVideoId(it) }
-    }
 
-    suspend fun deletePlaylist(playlistId: String): Boolean {
-        if (cookieProvider().isNullOrBlank()) return false
+    suspend fun deletePlaylist(playlistId: String): Boolean = withContext(ioDispatcher) {
+        if (cookieProvider().isNullOrBlank()) return@withContext false
         val cleanId = playlistId.removePrefix("VL")
-        return isMutationSucceeded(
+        isMutationSucceeded(
             postMusic("playlist/delete", retryTransient = false) {
                 put("playlistId", cleanId)
             },
         )
     }
 
-    suspend fun renamePlaylist(playlistId: String, title: String, description: String = ""): Boolean {
-        if (cookieProvider().isNullOrBlank()) return false
-        val cleanId = playlistId.removePrefix("VL")
-        return isMutationSucceeded(
-            postMusic("browse/edit_playlist", retryTransient = false) {
-                put("playlistId", cleanId)
-                putJsonArray("actions") {
-                    add(
-                        buildJsonObject {
-                            put("action", "ACTION_SET_PLAYLIST_NAME")
-                            put("playlistName", title.trim())
-                        },
-                    )
-                    if (description.isNotBlank()) {
+    suspend fun renamePlaylist(playlistId: String, title: String, description: String = ""): Boolean =
+        withContext(ioDispatcher) {
+            if (cookieProvider().isNullOrBlank()) return@withContext false
+            val cleanId = playlistId.removePrefix("VL")
+            isMutationSucceeded(
+                postMusic("browse/edit_playlist", retryTransient = false) {
+                    put("playlistId", cleanId)
+                    putJsonArray("actions") {
                         add(
                             buildJsonObject {
-                                put("action", "ACTION_SET_PLAYLIST_DESCRIPTION")
-                                put("playlistDescription", description.trim())
+                                put("action", "ACTION_SET_PLAYLIST_NAME")
+                                put("playlistName", title.trim())
+                            },
+                        )
+                        if (description.isNotBlank()) {
+                            add(
+                                buildJsonObject {
+                                    put("action", "ACTION_SET_PLAYLIST_DESCRIPTION")
+                                    put("playlistDescription", description.trim())
+                                },
+                            )
+                        }
+                    }
+                },
+            )
+        }
+
+    suspend fun removeSongFromPlaylist(playlistId: String, videoId: String, setVideoId: String?): Boolean =
+        withContext(ioDispatcher) {
+            if (cookieProvider().isNullOrBlank()) return@withContext false
+            val cleanId = playlistId.removePrefix("VL")
+            isMutationSucceeded(
+                postMusic("browse/edit_playlist", retryTransient = false) {
+                    put("playlistId", cleanId)
+                    putJsonArray("actions") {
+                        add(
+                            buildJsonObject {
+                                put("action", "ACTION_REMOVE_VIDEO")
+                                put("removedVideoId", videoId)
+                                if (!setVideoId.isNullOrBlank()) put("setVideoId", setVideoId)
                             },
                         )
                     }
-                }
-            },
-        )
-    }
+                },
+            )
+        }
 
-    suspend fun removeSongFromPlaylist(playlistId: String, videoId: String, setVideoId: String?): Boolean {
-        if (cookieProvider().isNullOrBlank()) return false
-        val cleanId = playlistId.removePrefix("VL")
-        return isMutationSucceeded(
-            postMusic("browse/edit_playlist", retryTransient = false) {
-                put("playlistId", cleanId)
-                putJsonArray("actions") {
-                    add(
-                        buildJsonObject {
-                            put("action", "ACTION_REMOVE_VIDEO")
-                            put("removedVideoId", videoId)
-                            if (!setVideoId.isNullOrBlank()) put("setVideoId", setVideoId)
-                        },
-                    )
-                }
-            },
-        )
-    }
-
-    suspend fun setSubscribed(channelId: String, subscribe: Boolean): Boolean {
-        if (cookieProvider().isNullOrBlank()) return false
+    suspend fun setSubscribed(channelId: String, subscribe: Boolean): Boolean = withContext(ioDispatcher) {
+        if (cookieProvider().isNullOrBlank()) return@withContext false
         val endpoint = if (subscribe) "subscription/subscribe" else "subscription/unsubscribe"
-        return isMutationSucceeded(
+        isMutationSucceeded(
             postMusic(endpoint) {
                 putJsonArray("channelIds") {
                     add(JsonPrimitive(channelId))
@@ -386,11 +396,11 @@ class MusicaInnertubeClient(
         )
     }
 
-    suspend fun ratePlaylist(playlistId: String, like: Boolean): Boolean {
-        if (cookieProvider().isNullOrBlank()) return false
+    suspend fun ratePlaylist(playlistId: String, like: Boolean): Boolean = withContext(ioDispatcher) {
+        if (cookieProvider().isNullOrBlank()) return@withContext false
         val cleanId = playlistId.removePrefix("VL")
         val endpoint = if (like) "like/like" else "like/removelike"
-        return isMutationSucceeded(
+        isMutationSucceeded(
             postMusic(endpoint) {
                 putJsonObject("target") {
                     put("playlistId", cleanId)
@@ -399,8 +409,8 @@ class MusicaInnertubeClient(
         )
     }
 
-    suspend fun fetchPlaybackTracking(videoId: String): PlaybackTrackingUrls? {
-        if (cookieProvider().isNullOrBlank()) return null
+    suspend fun fetchPlaybackTracking(videoId: String): PlaybackTrackingUrls? = withContext(ioDispatcher) {
+        if (cookieProvider().isNullOrBlank()) return@withContext null
         val sts = runCatching { signatureTimestampProvider(videoId) }.getOrNull()
         val root = postMusic("player") {
             put("videoId", videoId)
@@ -413,8 +423,8 @@ class MusicaInnertubeClient(
                     sts?.let { put("signatureTimestamp", it) }
                 }
             }
-        } ?: return null
-        return InnertubeParsers.parsePlaybackTracking(root)
+        } ?: return@withContext null
+        InnertubeParsers.parsePlaybackTracking(root)
     }
 
     internal fun isAllowedTrackingUrl(url: String): Boolean {
@@ -435,9 +445,9 @@ class MusicaInnertubeClient(
     suspend fun pingTrackingUrl(
         baseUrl: String,
         queryParams: Map<String, String>,
-    ): Int {
-        val cookie = cookieProvider()?.takeIf { it.isNotBlank() } ?: return 0
-        if (!isAllowedTrackingUrl(baseUrl)) return 0
+    ): Int = withContext(ioDispatcher) {
+        val cookie = cookieProvider()?.takeIf { it.isNotBlank() } ?: return@withContext 0
+        if (!isAllowedTrackingUrl(baseUrl)) return@withContext 0
         val scope = ensureSessionScope(cookie)
         val visitor = scope?.visitorData
             ?: visitorDataProvider()?.takeIf { it.isNotBlank() }
@@ -485,7 +495,7 @@ class MusicaInnertubeClient(
                 header("Authorization", it)
             }
         }
-        return response.status.value
+        response.status.value
     }
 
     private data class SessionScope(
@@ -496,6 +506,7 @@ class MusicaInnertubeClient(
         val authUser: String,
         val clientVersion: String?,
         val visitorData: String?,
+        val adopted: Boolean = false,
     )
 
     @Volatile
@@ -560,6 +571,7 @@ class MusicaInnertubeClient(
                     authUser = normalizedAuthUser,
                     clientVersion = normalizedVersion,
                     visitorData = normalizedVisitor,
+                    adopted = true,
                 )
             }
             nextGen
@@ -583,15 +595,15 @@ class MusicaInnertubeClient(
     internal suspend fun ensureVisitorDataInternal(
         refresh: Boolean = false,
         persistToAuthStore: Boolean = true,
-    ): String? {
+    ): String? = withContext(ioDispatcher) {
         if (!refresh) {
             val existing = sessionScope?.takeIf { it.loggedIn && it.cookie == cookieProvider() }?.visitorData
                 ?: visitorDataProvider()?.takeIf { it.isNotBlank() }
                 ?: bootstrappedVisitorData
-            if (!existing.isNullOrBlank()) return existing
+            if (!existing.isNullOrBlank()) return@withContext existing
         }
-        if (!shouldBootstrapVisitorData()) return bootstrappedVisitorData
-        return visitorBootstrapMutex.withLock {
+        if (!shouldBootstrapVisitorData()) return@withContext bootstrappedVisitorData
+        visitorBootstrapMutex.withLock {
             if (!refresh) {
                 val existing = sessionScope?.takeIf { it.loggedIn && it.cookie == cookieProvider() }?.visitorData
                     ?: visitorDataProvider()?.takeIf { it.isNotBlank() }
@@ -690,13 +702,73 @@ class MusicaInnertubeClient(
         }
     }
 
-    private suspend fun fetchSessionScope(cookie: String): SessionScope? {
+    private suspend fun refreshSessionScopePreservingAdopted(
+        cookie: String,
+        previous: SessionScope?,
+        startGen: Long,
+    ): SessionScope? {
+        if (!shouldFetchSessionShell()) return null
+        return scopeMutex.withLock {
+            if (sessionGen.get() != startGen || cookieProvider()?.takeIf { it.isNotBlank() } != cookie) {
+                return@withLock null
+            }
+            val liveScope = sessionScope?.takeIf { it.cookie == cookie }
+            if (liveScope != null && liveScope !== previous) {
+                return@withLock liveScope
+            }
+            val currentScope = liveScope ?: previous
+            val resolved = try {
+                fetchSessionScope(
+                    cookie = cookie,
+                    authUser = currentScope?.authUser,
+                    pageId = currentScope?.pageId,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            } ?: return@withLock currentScope
+            val preserveAdopted = resolved.loggedIn &&
+                currentScope?.adopted == true &&
+                (currentScope.pageId != null || currentScope.authUser != "0")
+            val merged = if (preserveAdopted) {
+                resolved.copy(
+                    pageId = currentScope.pageId ?: resolved.pageId,
+                    dataSyncId = currentScope.dataSyncId ?: resolved.dataSyncId,
+                    authUser = currentScope.authUser,
+                    adopted = true,
+                )
+            } else {
+                resolved
+            }
+            val committed = synchronized(sessionStateLock) {
+                if (sessionGen.get() == startGen && cookieProvider()?.takeIf { it.isNotBlank() } == cookie) {
+                    sessionScope = merged
+                    merged
+                } else {
+                    null
+                }
+            }
+            if (committed != null && committed.loggedIn && sessionGen.get() == startGen && cookieProvider() == cookie) {
+                committed.visitorData?.let(onVisitorDataUpdated)
+            }
+            committed
+        }
+    }
+
+    private suspend fun fetchSessionScope(
+        cookie: String,
+        authUser: String? = null,
+        pageId: String? = null,
+    ): SessionScope? {
         val hl = normalizeLanguage(languageProvider())
         val shellBase = originUrl.trimEnd('/')
         val response = http.get("$shellBase/") {
             header("User-Agent", WEB_USER_AGENT)
             header("Accept-Language", acceptLanguageHeader(hl))
             header("Cookie", cookie)
+            authUser?.takeIf { it.isNotBlank() }?.let { header("X-Goog-AuthUser", it) }
+            pageId?.takeIf { it.isNotBlank() }?.let { header("X-Goog-PageId", it) }
             SapisidHashSigner.authorizationHeader(cookie, MUSIC_ORIGIN)?.let {
                 header("Authorization", it)
             }
@@ -851,7 +923,9 @@ class MusicaInnertubeClient(
             sendRequest()
         }
 
-        if ((response.status.value == 401 || response.status.value == 403) &&
+        val canRetryAuthStatus = response.status.value == 401 ||
+            (response.status.value == 403 && retryTransient)
+        if (canRetryAuthStatus &&
             !retriedAuth &&
             cookie != null &&
             shouldFetchSessionShell() &&
@@ -859,7 +933,7 @@ class MusicaInnertubeClient(
             sessionGen.get() == startGen &&
             cookieProvider()?.takeIf { it.isNotBlank() } == cookie
         ) {
-            clearSessionScope()
+            refreshSessionScopePreservingAdopted(cookie = cookie, previous = scope, startGen = startGen)
             return postMusic(
                 endpoint = endpoint,
                 continuation = continuation,

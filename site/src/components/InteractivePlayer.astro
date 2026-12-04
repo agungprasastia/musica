@@ -1215,7 +1215,16 @@ const initialReduction = estimateLimiterReduction(initialPreset.gains, true);
 
     eqPreset?.addEventListener('change', () => {
       const found = EQ_PRESETS.find((p) => p.id === eqPreset.value);
-      if (found) animateGainsTo(found.gains);
+      if (!found) return;
+      if (eqMode !== 'manual') {
+        eqMode = 'manual';
+        document.querySelectorAll<HTMLButtonElement>('[data-eq-mode]').forEach((b) => {
+          b.setAttribute('aria-pressed', String(b.dataset.eqMode !== 'dynamic'));
+        });
+        eqManualPane?.classList.remove('hidden');
+        eqDynamicPane?.classList.add('hidden');
+      }
+      animateGainsTo(found.gains);
     });
 
     document.getElementById('mc-eq-reset')?.addEventListener('click', () => {
@@ -1234,6 +1243,10 @@ const initialReduction = estimateLimiterReduction(initialPreset.gains, true);
     });
 
     document.getElementById('mc-dyn-tone')?.addEventListener('input', (e) => {
+      if (morphRaf !== null) {
+        window.cancelAnimationFrame(morphRaf);
+        morphRaf = null;
+      }
       dynTone = Number((e.target as HTMLInputElement).value);
       const out = document.getElementById('mc-dyn-tone-val');
       if (out) out.textContent = `${dynTone > 0 ? '+' : ''}${dynTone} dB`;
@@ -1242,6 +1255,10 @@ const initialReduction = estimateLimiterReduction(initialPreset.gains, true);
     });
 
     document.getElementById('mc-dyn-mid')?.addEventListener('input', (e) => {
+      if (morphRaf !== null) {
+        window.cancelAnimationFrame(morphRaf);
+        morphRaf = null;
+      }
       dynMid = Number((e.target as HTMLInputElement).value);
       const out = document.getElementById('mc-dyn-mid-val');
       if (out) out.textContent = `${dynMid > 0 ? '+' : ''}${dynMid} dB`;

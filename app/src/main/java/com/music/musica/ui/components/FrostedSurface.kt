@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -61,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +89,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.isTraversalGroup
@@ -102,6 +103,7 @@ import androidx.compose.ui.unit.dp
 import com.music.musica.R
 import com.music.musica.ui.components.backdrop.LocalAppBackdrop
 import com.music.musica.ui.components.backdrop.LocalGlassPerformanceMode
+import com.music.musica.ui.components.backdrop.isRenderEffectGlassSupported
 import com.music.musica.ui.theme.MusicaAccentRed
 import com.music.musica.ui.theme.MusicaAccentRedLight
 import dev.chrisbanes.haze.ExperimentalHazeApi
@@ -130,6 +132,12 @@ val LocalLiquidGlassEnabled = staticCompositionLocalOf { true }
  * `ANIMATOR_DURATION_SCALE == 0f` ("Remove animations") preference.
  */
 val LocalReduceAnimation = staticCompositionLocalOf { false }
+
+/**
+ * True for root/feed content while an opaque fullscreen overlay (e.g. expanded Now Playing)
+ * completely covers the viewport, allowing hidden infinite animations to pause with 0 VSync cost.
+ */
+val LocalBackgroundContentOccluded = compositionLocalOf { false }
 
 /**
  * Bottom inset shared by floating bars and bottom fade scrim:
@@ -205,13 +213,16 @@ fun Modifier.lightweightGlass(
     shape: Shape,
     enabled: Boolean = LocalLiquidGlassEnabled.current,
     onDarkBackdrop: Boolean = false,
+    floatingChrome: Boolean = false,
 ): Modifier {
     val isDark = onDarkBackdrop || MaterialTheme.colorScheme.background.luminance() < 0.5f
     val rim = rememberGlassRimBrush(isDark)
-    val sheen = rememberGlassSheenBrush(isDark, subtle = false)
+    val sheen = rememberGlassSheenBrush(isDark, subtle = floatingChrome)
     val base = this.clip(shape)
     return if (enabled) {
         val fill = when {
+            floatingChrome && isDark -> Color(0xFF14141A).copy(alpha = 0.86f)
+            floatingChrome -> Color(0xFFF6F6FA).copy(alpha = 0.90f)
             onDarkBackdrop -> Color.White.copy(alpha = 0.14f)
             isDark -> Color(0xFF18181D).copy(alpha = 0.72f)
             else -> Color(0xFFF6F6FA).copy(alpha = 0.84f)
@@ -269,6 +280,16 @@ fun Modifier.glassCard(
 }
 
 /**
+ * Live Haze blur requires an active root/player [HazeSource], which is intentionally disabled on
+ * API 26–30 to prevent per-frame software blur jank. Falling back to translucent solid fills on
+ * API 26–30 ensures Haze 1.7.3 never skips drawing the surface background when `areas.isEmpty()`.
+ */
+internal fun isLiveHazeGlassEnabled(
+    enabled: Boolean,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): Boolean = enabled && isRenderEffectGlassSupported(sdkInt)
+
+/**
  * Tier 1A — Live Refractive Liquid Glass backed by downscaled Haze blur (`0.25x` scale):
  * used on persistent floating chrome (Bottom Nav Bar, MiniPlayer, Detail floating top buttons/title).
  */
@@ -286,7 +307,7 @@ fun Modifier.frostedGlass(
     val topSheen = rememberGlassSheenBrush(isDark, subtle = false)
 
     val base = this.clip(shape)
-    return if (enabled) {
+    return if (isLiveHazeGlassEnabled(enabled)) {
         val style = remember(isDark, onDarkBackdrop) {
             if (isDark) {
                 HazeStyle(
@@ -339,7 +360,7 @@ fun Modifier.frostedOverlayPanel(
     val topSheen = rememberGlassSheenBrush(isDark, subtle = false)
 
     val base = this.clip(shape)
-    return if (enabled && hazeState != null) {
+    return if (isLiveHazeGlassEnabled(enabled) && hazeState != null) {
         val style = remember(isDark) {
             if (isDark) {
                 HazeStyle(
@@ -446,7 +467,7 @@ fun LiquidGlassSheet(
         }
     }
 
-    BackHandler(enabled = !dismissing) { requestDismiss(0f) }
+    BackHandler(enabled = true) { if (!dismissing) requestDismiss(0f) }
 
     val shape = remember { ContinuousCornerShape(28.dp) }
     val grabberColor = glassContentColor().copy(alpha = 0.28f)
@@ -471,14 +492,18 @@ fun LiquidGlassSheet(
             ),
         contentAlignment = Alignment.BottomCenter,
     ) {
+        val windowHeightDp = with(LocalDensity.current) {
+            LocalWindowInfo.current.containerSize.height.toDp()
+        }
+        val sheetTopClearance = if (windowHeightDp < 480.dp) 12.dp else 36.dp
         Column(
             modifier = modifier
                 .fillMaxWidth()
                 .widthIn(max = 520.dp)
                 .statusBarsPadding()
-                .navigationBarsPadding()
+                .windowInsetsPadding(floatingBarInsets)
                 .imePadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .padding(start = 12.dp, end = 12.dp, top = sheetTopClearance, bottom = 8.dp)
                 .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height.toFloat() }
                 .graphicsLayer {
                     val activeDrag = if (isDragging) dragOffsetPx else settleDrag.value
@@ -622,7 +647,7 @@ fun LiquidGlassDialog(
         }
     }
 
-    BackHandler(enabled = dismissible && !dismissing) { requestDismiss() }
+    BackHandler(enabled = true) { if (currentDismissible && !dismissing) requestDismiss() }
 
     val shape = remember { ContinuousCornerShape(28.dp) }
     val fg = glassContentColor()
@@ -788,7 +813,7 @@ fun LiquidGlassPopoverMenu(
         }
     }
 
-    BackHandler(enabled = !dismissing) { requestDismiss() }
+    BackHandler(enabled = true) { if (!dismissing) requestDismiss() }
 
     val shape = remember { ContinuousCornerShape(22.dp) }
     val closeLabel = stringResource(R.string.action_close)

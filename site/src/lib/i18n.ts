@@ -199,8 +199,8 @@ export const APP_SPECS: AppSpecItem[] = [
   {
     labelEn: 'Liquid Glass renderer',
     labelId: 'Mesin Liquid Glass',
-    valueEn: 'Haze 1.6.10 (3-tier)',
-    valueId: 'Haze 1.6.10 (3 tingkat)',
+    valueEn: 'Haze 1.7.3 (3-tier)',
+    valueId: 'Haze 1.7.3 (3 tingkat)',
   },
   {
     labelEn: 'Playback & DSP audio',
@@ -257,8 +257,8 @@ export const FAQ_ITEMS: FaqItem[] = [
   {
     qEn: 'Which Android versions and refresh rates are supported?',
     qId: 'Versi Android dan refresh rate apa saja yang didukung?',
-    aEn: 'Musica supports Android 8.0 (API 26) through Android SDK 37. The R8-minified release APK weighs around 6.7 MB with ~475 ms cold start and is tuned for fluid 90 Hz+ scrolling (~2.03% Home jank with Frosted Glass ON).',
-    aId: 'Musica mendukung Android 8.0 (API 26) hingga Android SDK 37. APK rilis minifikasi R8 berukuran sekitar 6,7 MB dengan cold start ~475 ms dan dioptimalkan untuk guliran 90 Hz+ yang halus (~2,03% jank Beranda saat Frosted Glass aktif).',
+    aEn: 'Musica supports Android 8.0 (API 26) through Android SDK 37. The R8-minified release APK weighs around 7.2 MB with ~475 ms cold start and is tuned for fluid 90 Hz+ scrolling (~2.03% Home jank with Frosted Glass ON).',
+    aId: 'Musica mendukung Android 8.0 (API 26) hingga Android SDK 37. APK rilis minifikasi R8 berukuran sekitar 7,2 MB dengan cold start ~475 ms dan dioptimalkan untuk guliran 90 Hz+ yang halus (~2,03% jank Beranda saat Frosted Glass aktif).',
   },
   {
     qEn: 'How does the built-in GitHub Releases Auto-Updater work?',
@@ -341,7 +341,7 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
       'Pick a track, toggle word-synced Romaji and Translation, test the 7-band Media3 DSP equalizer with live audio preview, or explore Liquid Glass Home.',
     archHeading: 'Native Kotlin. Tuned for 90 Hz Android.',
     archSub:
-      'Built on Kotlin 2.4, Jetpack Compose, AndroidX Media3 1.11, and Haze 1.6.10. Conditional GPU layers keep Liquid Glass fluid on everyday phones.',
+      'Built on Kotlin 2.4, Jetpack Compose, AndroidX Media3 1.11, and Haze 1.7.3. Conditional GPU layers keep Liquid Glass fluid on everyday phones.',
     archTile1Title: '12-provider word-synced lyrics',
     archTile1Desc:
       'Word and syllable highlighting renders at 60 fps with progressive depth blur, timing offset controls, live romanization and translation, and long-press PNG lyric share cards.',
@@ -353,7 +353,7 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
       'Dual ExoPlayer decks blend tracks smoothly without gaps, paired with skip silence, 0.5x to 2.0x playback speed, drag-to-reorder queue, and fade-out sleep timer.',
     archTile4Title: 'Conditional GPU Liquid Glass at 90 Hz',
     archTile4Desc:
-      'Haze backdrop captures attach only while visible and mesh gradients stay blur-free via smootherstep radial math, shipping in a ~6.7 MB R8-minified APK verified by 332 automated tests.',
+      'Haze backdrop captures attach only while visible, Glass Performance Mode offers a zero-blur smoked glass fast path, and the ~7.2 MB R8 APK is verified by 462 automated JVM unit tests.',
     archTile5Title: 'Encrypted 2-way YouTube Music sync',
     archTile5Desc:
       'Optional Google sign-in runs inside a FLAG_SECURE WebView with Android Keystore AES-256-GCM credentials, 4-card Listening Pass Replay stats, Saved Albums, and Subscribed Artists.',
@@ -367,10 +367,10 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
     featuresClose: 'Close',
     benchHeading: 'Fluid at 90 Hz without the bloat.',
     benchSub:
-      'Verified on mid-range 90 Hz Android release hardware after gating root Haze captures and replacing full-res mesh blurs with smootherstep math.',
+      'Measured on mid-range Snapdragon 680 / Android 16 (90 Hz) release hardware with lazy PoToken loading, zero-blur Glass Performance Mode, and VSync-paced Now Playing.',
     benchReplay: 'Replay comparison',
     benchFoot:
-      'Measured on signed R8 Full Mode release APK (v1.1.0) with 278 JVM unit tests, 54 Android instrumentation tests, and zero Kotlin or actionable Android Lint warnings.',
+      'Measured on signed R8 Full Mode release APK (v1.1.0) with 462 JVM unit tests, 55 on-device Android instrumentation tests, and zero Kotlin or actionable Android Lint warnings.',
     downloadHeading: 'Get Musica for your Android phone.',
     downloadSub:
       'Signed release APKs published directly on GitHub Releases with SHA-256 verification and built-in in-app Auto-Updater.',
@@ -405,7 +405,7 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
       'Pilih lagu, nyalakan Romanisasi dan Terjemahan pada lirik sinkron, uji equalizer DSP 7-band Media3 lengkap dengan audio langsung, atau jelajahi Beranda Liquid Glass.',
     archHeading: 'Kotlin native. Dioptimalkan untuk Android 90 Hz.',
     archSub:
-      'Dibangun di atas Kotlin 2.4, Jetpack Compose, AndroidX Media3 1.11, dan Haze 1.6.10. Lapisan GPU bersyarat menjaga Liquid Glass tetap mulus di ponsel harian.',
+      'Dibangun di atas Kotlin 2.4, Jetpack Compose, AndroidX Media3 1.11, dan Haze 1.7.3. Lapisan GPU bersyarat menjaga Liquid Glass tetap mulus di ponsel harian.',
     archTile1Title: 'Lirik sinkron 12 penyedia per kata',
     archTile1Desc:
       'Sorotan per kata dan suku kata berjalan 60 fps dengan blur kedalaman progresif, pengatur offset waktu, romanisasi serta terjemahan langsung, dan ekspor kartu lirik PNG.',
@@ -417,7 +417,7 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
       'Dua dek ExoPlayer menyambung lagu mulus tanpa jeda, lengkap dengan lewati hening, kecepatan 0,5x hingga 2,0x, antrean seret-urut, dan timer tidur fade-out.',
     archTile4Title: 'Liquid Glass GPU bersyarat di 90 Hz',
     archTile4Desc:
-      'Tangkapan latar Haze hanya aktif saat terlihat dan gradien mesh bebas blur memakai matematika smootherstep, dikemas dalam APK R8 ~6,7 MB dengan 332 tes otomatis.',
+      'Tangkapan latar Haze hanya aktif saat terlihat, Mode Performa Kaca memberi jalur cepat kaca asap tanpa blur, dan APK R8 ~7,2 MB terverifikasi oleh 462 tes unit JVM otomatis.',
     archTile5Title: 'Sinkronisasi dua arah YouTube Music terenkripsi',
     archTile5Desc:
       'Login Google opsional berjalan di WebView FLAG_SECURE dengan kredensial Android Keystore AES-256-GCM, kartu statistik Listening Pass, Album Tersimpan, dan Artis Diikuti.',
@@ -431,10 +431,10 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
     featuresClose: 'Tutup',
     benchHeading: 'Halus di 90 Hz tanpa beban berlebih.',
     benchSub:
-      'Terverifikasi pada perangkat Android 90 Hz kelas menengah setelah membatasi tangkapan Haze dan mengganti blur mesh penuh dengan matematika smootherstep.',
+      'Diukur pada perangkat rilis Android 16 kelas menengah Snapdragon 680 (90 Hz) dengan PoToken lazy, Mode Performa Kaca bebas blur, dan Now Playing terukur VSync.',
     benchReplay: 'Ulangi perbandingan',
     benchFoot:
-      'Diukur pada APK rilis bertanda tangan R8 Full Mode (v1.1.0) dengan 278 tes unit JVM, 54 tes instrumentasi Android, dan nol peringatan Kotlin maupun Android Lint.',
+      'Diukur pada APK rilis bertanda tangan R8 Full Mode (v1.1.0) dengan 462 tes unit JVM, 55 tes instrumentasi Android di perangkat fisik, dan nol peringatan Kotlin maupun Android Lint.',
     downloadHeading: 'Pasang Musica di ponsel Android Anda.',
     downloadSub:
       'APK rilis bertanda tangan langsung dari GitHub Releases lengkap dengan verifikasi SHA-256 dan Auto-Updater bawaan di dalam aplikasi.',

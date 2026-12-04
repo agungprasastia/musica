@@ -5,7 +5,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -300,7 +299,8 @@ fun AnimatedPlayingBars(
     reduceAnimation: Boolean = LocalReduceAnimation.current,
     color: Color = Color.White,
 ) {
-    val phaseState = if (isPlaying && !reduceAnimation) {
+    val occluded = LocalBackgroundContentOccluded.current
+    val phaseState = if (isPlaying && !reduceAnimation && !occluded) {
         val transition = rememberInfiniteTransition(label = "playing_bars")
         transition.animateFloat(
             initialValue = 0f,
@@ -366,7 +366,7 @@ fun ShimmerBox(
         Color.White.copy(alpha = 0.65f)
     }
 
-    if (reduceAnimation) {
+    if (reduceAnimation || LocalBackgroundContentOccluded.current) {
         Box(modifier = modifier.clip(shape).background(baseColor))
         return
     }

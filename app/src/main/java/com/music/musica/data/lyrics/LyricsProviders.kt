@@ -30,6 +30,7 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.TextNode
 import java.io.IOException
@@ -128,6 +129,13 @@ class SharedDocuments(
 
 internal object LyricsHttp {
     private const val MUSICA_UA = "Musica/1.0 (+https://github.com/agungprasastia/musica)"
+    private const val MAX_LYRICS_RESPONSE_BYTES = 2L * 1024L * 1024L
+
+    private fun readBoundedUtf8(body: ResponseBody, maxBytes: Long): String? {
+        val source = body.source()
+        if (source.request(maxBytes + 1L)) return null
+        return source.readUtf8()
+    }
 
     val standard: OkHttpClient = HttpClients.okHttp.newBuilder()
         .callTimeout(6, TimeUnit.SECONDS)
@@ -163,7 +171,7 @@ internal object LyricsHttp {
                         response.use { resp ->
                             when {
                                 resp.isSuccessful -> {
-                                    val body = resp.body.string()
+                                    val body = readBoundedUtf8(resp.body, MAX_LYRICS_RESPONSE_BYTES)
                                     if (cont.isActive) cont.resume(body)
                                 }
                                 resp.code >= 500 || resp.code == 429 || resp.code == 408 -> {
@@ -233,7 +241,9 @@ class LrcRedProvider(
             val artist = obj.str("artist") ?: obj.str("artist_name").orEmpty()
             val durMs = (obj.dbl("duration")?.times(1000.0))?.toLong() ?: 0L
             val hitIsrc = obj.str("isrc")?.trim()?.uppercase(Locale.ROOT)?.takeIf { ISRC_REGEX.matches(it) }
-            val url = obj.str("url") ?: obj.str("lyricsUrl") ?: hitIsrc?.let { "https://lrc.red/s/$it.ttml" }
+            val rawUrl = obj.str("url") ?: obj.str("lyricsUrl") ?: hitIsrc?.let { "https://lrc.red/s/$it.ttml" }
+            val url = rawUrl?.let { if (it.startsWith("/")) "https://lrc.red$it" else it }
+                ?.takeIf { it.startsWith("https://") }
                 ?: return@mapNotNull null
             if (!SyncedLyricsParser.matchesCatalogCandidate(query.title, query.artist, query.durationMs, title, artist, durMs)) {
                 return@mapNotNull null
@@ -281,7 +291,7 @@ class BiniLyricsProvider(
 
         val best = results.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
-            val lyricsUrl = obj.str("lyricsUrl")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+            val lyricsUrl = obj.str("lyricsUrl")?.takeIf { it.startsWith("https://") } ?: return@mapNotNull null
             val hitIsrc = obj.str("isrc")?.uppercase(Locale.ROOT)?.takeIf { ISRC_REGEX.matches(it) }
             if (isrc != null) {
                 return@mapNotNull 0L to Hit(hitIsrc ?: isrc, lyricsUrl)
@@ -937,13 +947,17 @@ class MusixmatchProvider(
 
     private suspend fun ensureSecret(): String {
         cachedSecret.get()?.let { return it }
-        val scraped = runCatching {
-            val html = httpFetch("https://www.musixmatch.com/search", emptyMap()) ?: return@runCatching null
-            val appChunk = MXM_APP_CHUNK_REGEX.find(html)?.value ?: return@runCatching null
-            val js = httpFetch(appChunk, emptyMap()) ?: return@runCatching null
-            val match = MXM_SECRET_REGEX.find(js)?.groupValues?.get(1) ?: return@runCatching null
-            String(Base64.getDecoder().decode(match.reversed()), Charsets.UTF_8)
-        }.getOrNull()?.takeIf { it.isNotBlank() }
+        val scraped = try {
+            val html = httpFetch("https://www.musixmatch.com/search", emptyMap())
+            val appChunk = html?.let { MXM_APP_CHUNK_REGEX.find(it)?.value }
+            val js = appChunk?.let { httpFetch(it, emptyMap()) }
+            val match = js?.let { MXM_SECRET_REGEX.find(it)?.groupValues?.get(1) }
+            match?.let { String(Base64.getDecoder().decode(it.reversed()), Charsets.UTF_8) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }?.takeIf { it.isNotBlank() }
         val secret = scraped ?: FALLBACK_SECRET
         cachedSecret.set(secret)
         return secret

@@ -15,6 +15,8 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.music.musica.core.network.HttpClients
 import com.music.musica.data.stream.ChunkedDataSource
 import java.io.File
+import java.nio.file.AccessDeniedException
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Provides two isolated Media3 SimpleCaches under `noBackupFilesDir` (so Android Auto Backup's
@@ -56,20 +58,35 @@ class AudioCacheProvider(
             label = "download",
             onWiped = { syncCompletedIds(emptyList()) },
         ) { dir ->
-            SimpleCache(dir, NoOpCacheEvictor(), databaseProvider)
+            val cache = SimpleCache(dir, NoOpCacheEvictor(), databaseProvider)
+            try {
+                cache.checkInitialization()
+                cache
+            } catch (t: Throwable) {
+                runCatching { cache.release() }
+                throw t
+            }
         }
     }
 
     private val streamCacheEvictor = DynamicLruCacheEvictor(DEFAULT_STREAM_CACHE_BYTES)
 
-    val streamCache: SimpleCache by lazy {
+    private val streamCacheLazy = lazy {
         openCacheDirSafely(
             dir = streamCacheDir,
             label = "stream",
         ) { dir ->
-            SimpleCache(dir, streamCacheEvictor, databaseProvider)
+            val cache = SimpleCache(dir, streamCacheEvictor, databaseProvider)
+            try {
+                cache.checkInitialization()
+                cache
+            } catch (t: Throwable) {
+                runCatching { cache.release() }
+                throw t
+            }
         }
     }
+    val streamCache: SimpleCache by streamCacheLazy
 
     fun updateStreamCacheLimitMb(limitMb: Int) {
         val clampedBytes = limitMb.coerceIn(128, 4096).toLong() * 1024L * 1024L
@@ -95,17 +112,48 @@ class AudioCacheProvider(
         )
     }
 
+    /**
+     * Returns a lazy [DataSource.Factory] so [streamCache] and [downloadCache] initialize on
+     * ExoPlayer's background loader thread rather than blocking [MusicaPlaybackService.onCreate]
+     * on the Main thread. If cache initialization fails (e.g., disk full), falls back directly to
+     * [upstream] so online streaming never crashes playback startup.
+     */
     fun buildPlaybackDataSourceFactory(upstream: DataSource.Factory): DataSource.Factory {
-        val streamCached = CacheDataSource.Factory()
-            .setCache(streamCache)
-            .setUpstreamDataSourceFactory(upstream)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val cachedFactory = AtomicReference<DataSource.Factory?>(null)
+        val initLock = Any()
+        return DataSource.Factory {
+            val factory = cachedFactory.get() ?: synchronized(initLock) {
+                cachedFactory.get() ?: run {
+                    var bothReady = true
+                    val withStreamCache: DataSource.Factory = runCatching {
+                        CacheDataSource.Factory()
+                            .setCache(streamCache)
+                            .setUpstreamDataSourceFactory(upstream)
+                            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    }.onFailure { err ->
+                        bothReady = false
+                        Log.w(TAG, "Stream cache unavailable; continuing without stream cache: ${err.message}")
+                    }.getOrDefault(upstream)
 
-        return CacheDataSource.Factory()
-            .setCache(downloadCache)
-            .setUpstreamDataSourceFactory(streamCached)
-            .setCacheWriteDataSinkFactory(null)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    val resolved: DataSource.Factory = runCatching {
+                        CacheDataSource.Factory()
+                            .setCache(downloadCache)
+                            .setUpstreamDataSourceFactory(withStreamCache)
+                            .setCacheWriteDataSinkFactory(null)
+                            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                    }.onFailure { err ->
+                        bothReady = false
+                        Log.w(TAG, "Download cache unavailable; falling back without offline cache: ${err.message}")
+                    }.getOrDefault(withStreamCache)
+
+                    if (bothReady) {
+                        cachedFactory.set(resolved)
+                    }
+                    resolved
+                }
+            }
+            factory.createDataSource()
+        }
     }
 
     @Synchronized
@@ -175,7 +223,8 @@ class AudioCacheProvider(
         }.getOrDefault(0)
 
     fun isStreamCached(videoId: String): Boolean =
-        runCatching { streamCache.getCachedSpans(videoId).isNotEmpty() }.getOrDefault(false)
+        if (!streamCacheLazy.isInitialized()) false
+        else runCatching { streamCache.getCachedSpans(videoId).isNotEmpty() }.getOrDefault(false)
 
     fun evictStreamTrack(videoId: String) {
         runCatching { streamCache.removeResource(videoId) }
@@ -209,6 +258,55 @@ class AudioCacheProvider(
         internal const val DEFAULT_HTTP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 
+        /**
+         * Returns `false` for environmental/transient errors (lock conflict, disk full, read-only
+         * filesystem, permission denied, SQLite lock) so permanent offline downloads are never
+         * wiped when storage is temporarily unavailable.
+         */
+        internal fun shouldWipeCacheOnInitFailure(err: Throwable): Boolean {
+            val chain = generateSequence(err) { it.cause }.take(12)
+            for (t in chain) {
+                if (t is Error || t is SecurityException || t is AccessDeniedException) return false
+                val className = t.javaClass.name
+                if (
+                    className.contains("SQLiteFull", ignoreCase = true) ||
+                    className.contains("SQLiteDiskIO", ignoreCase = true) ||
+                    className.contains("SQLiteOutOfMemory", ignoreCase = true) ||
+                    className.contains("SQLiteBusy", ignoreCase = true) ||
+                    className.contains("SQLiteDatabaseLocked", ignoreCase = true) ||
+                    className.contains("SQLiteTableLocked", ignoreCase = true) ||
+                    className.contains("SQLiteCantOpen", ignoreCase = true) ||
+                    className.contains("SQLiteReadOnly", ignoreCase = true) ||
+                    className.contains("SQLiteAccessPerm", ignoreCase = true)
+                ) {
+                    return false
+                }
+                val msg = t.message.orEmpty()
+                if (
+                    msg.contains("Another SimpleCache instance", ignoreCase = true) ||
+                    msg.contains("ENOSPC", ignoreCase = true) ||
+                    msg.contains("No space left", ignoreCase = true) ||
+                    msg.contains("disk is full", ignoreCase = true) ||
+                    msg.contains("disk I/O error", ignoreCase = true) ||
+                    msg.contains("SQLITE_IOERR", ignoreCase = true) ||
+                    msg.contains("SQLITE_BUSY", ignoreCase = true) ||
+                    msg.contains("SQLITE_FULL", ignoreCase = true) ||
+                    msg.contains("database is locked", ignoreCase = true) ||
+                    msg.contains("Read-only file system", ignoreCase = true) ||
+                    msg.contains("EROFS", ignoreCase = true) ||
+                    msg.contains("Permission denied", ignoreCase = true) ||
+                    msg.contains("EACCES", ignoreCase = true) ||
+                    msg.contains("Too many open files", ignoreCase = true) ||
+                    msg.contains("EMFILE", ignoreCase = true) ||
+                    msg.contains("Failed to list cache directory", ignoreCase = true) ||
+                    msg.contains("Failed to create cache directory", ignoreCase = true)
+                ) {
+                    return false
+                }
+            }
+            return true
+        }
+
         internal fun <T> openCacheDirSafely(
             dir: File,
             label: String,
@@ -219,8 +317,7 @@ class AudioCacheProvider(
             return try {
                 open(dir)
             } catch (err: Throwable) {
-                val isLockConflict = err.message?.contains("Another SimpleCache instance", ignoreCase = true) == true
-                if (isLockConflict) throw err
+                if (!shouldWipeCacheOnInitFailure(err)) throw err
                 Log.w(TAG, "SimpleCache($label) init failed (${err.message}); wiping corrupt cache dir and retrying")
                 runCatching {
                     dir.listFiles()?.forEach { it.deleteRecursively() }

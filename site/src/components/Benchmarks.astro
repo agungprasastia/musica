@@ -21,59 +21,59 @@ const iconUrl = withBase('icon.png', base);
   </div>
 
   <div class="mc-mem-grid" data-reveal style="--mc-delay: 80ms;">
-    <!-- Card 1: Release APK Size & Cold Start -->
+    <!-- Card 1: Cold-Start RAM (-71%) & Release APK -->
     <article class="mc-card mc-spotlight-card mc-spring-card p-5 lg:p-6 flex flex-col justify-between gap-5">
       <div class="flex items-center gap-2.5 text-sm font-bold text-white">
         <img src={iconUrl} alt="" width="20" height="20" class="w-5 h-5 rounded-[5px] block" />
-        <span data-lang-en="Release APK & Cold Start" data-lang-id="APK Rilis & Cold Start">Release APK &amp; Cold Start</span>
+        <span data-lang-en="Startup RAM & R8 APK" data-lang-id="RAM Awal & APK R8">Startup RAM &amp; R8 APK</span>
       </div>
 
       <div>
         <div class="flex items-baseline gap-2">
           <span
-            data-bench-num="6.7"
-            data-bench-decimals="1"
+            data-bench-num="64"
+            data-bench-decimals="0"
             class="mc-nums font-extrabold tracking-[-0.03em] text-[var(--mc-accent)]"
             style="font-size: clamp(2.5rem, 4.5vw, 3.5rem); line-height: 1;"
           >
-            6.7
+            64
           </span>
-          <span class="text-base font-bold text-[var(--mc-text-muted)]">MB</span>
+          <span class="text-base font-bold text-[var(--mc-text-muted)]">MB PSS</span>
         </div>
 
-        <!-- Real telemetry bars: Release APK footprint & Cold Startup -->
+        <!-- Proportional Before (224 MB) vs After (64 MB, -71%) RAM bars -->
         <div class="mt-4 space-y-2.5">
           <div class="space-y-1">
             <div class="flex justify-between text-[11px] mc-mono">
-              <span class="text-[var(--mc-text-muted)]" data-lang-en="R8 Full Mode APK" data-lang-id="APK R8 Full Mode">R8 Full Mode APK</span>
-              <span class="text-white font-bold">~6.7 MB</span>
+              <span class="text-[var(--mc-text-muted)]" data-lang-en="Before (eager WebView)" data-lang-id="Sebelum (WebView awal)">Before (eager WebView)</span>
+              <span class="text-[var(--mc-text-muted)]">224 MB</span>
             </div>
             <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[var(--mc-accent)]" style="width: 24%;"></div>
+              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-white/30" style="width: 100%;"></div>
             </div>
           </div>
 
           <div class="space-y-1">
             <div class="flex justify-between text-[11px] mc-mono">
-              <span class="text-[var(--mc-text-muted)]" data-lang-en="Cold startup" data-lang-id="Waktu buka awal">Cold startup</span>
-              <span class="text-white font-bold">~475 ms</span>
+              <span class="text-white font-semibold" data-lang-en="After lazy PoToken (-71%)" data-lang-id="Sesudah PoToken lazy (-71%)">After lazy PoToken (-71%)</span>
+              <span class="text-[var(--mc-accent)] font-bold">64 MB</span>
             </div>
             <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-white/75" style="width: 48%;"></div>
+              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[var(--mc-accent)]" style="width: 29%;"></div>
             </div>
           </div>
         </div>
       </div>
 
       <div class="flex items-end justify-between gap-3 text-xs text-[var(--mc-text-muted)]">
-        <span data-lang-en="R8 Full Mode + Resource Shrinking" data-lang-id="R8 Full Mode + Pengurangan Resource">
-          R8 Full Mode + Resource Shrinking
+        <span data-lang-en="~7.2 MB R8 APK · ~415 ms cold start" data-lang-id="APK R8 ~7,2 MB · ~415 ms buka awal">
+          ~7.2 MB R8 APK · ~415 ms cold start
         </span>
-        <span class="mc-mono font-bold text-white shrink-0" data-lang-en="v1.1.0" data-lang-id="v1.1.0">v1.1.0</span>
+        <span class="mc-mono font-bold text-white shrink-0" data-release-version>v1.1.0</span>
       </div>
     </article>
 
-    <!-- Card 2: Home Scroll Jank (90 Hz), Before (4.59%) vs After (2.03%) Comparison -->
+    <!-- Card 2: Home Scroll Jank (90 Hz) in Glass Performance Mode -->
     <article class="mc-card mc-spotlight-card mc-spring-card p-5 lg:p-6 flex flex-col justify-between gap-5">
       <div class="flex items-center gap-2.5 text-sm font-bold text-white">
         <span class="w-2.5 h-2.5 rounded-sm bg-[var(--mc-accent)]"></span>
@@ -83,22 +83,22 @@ const iconUrl = withBase('icon.png', base);
       <div>
         <div class="flex items-baseline gap-2">
           <span
-            data-bench-num="2.03"
+            data-bench-num="1.38"
             data-bench-decimals="2"
             class="mc-nums font-extrabold tracking-[-0.03em] text-white"
             style="font-size: clamp(2.5rem, 4.5vw, 3.5rem); line-height: 1;"
           >
-            2.03
+            1.38
           </span>
           <span class="text-base font-bold text-[var(--mc-text-muted)]">%</span>
         </div>
 
-        <!-- Proportional Before vs After bars (2.03 / 4.59 = 44%) -->
+        <!-- Proportional Before (57.09%) vs After (8.36%) >16ms legacy jank bars -->
         <div class="mt-4 space-y-2.5">
           <div class="space-y-1">
             <div class="flex justify-between text-[11px] mc-mono">
-              <span class="text-[var(--mc-text-muted)]" data-lang-en="Before optimization" data-lang-id="Sebelum optimasi">Before optimization</span>
-              <span class="text-[var(--mc-text-muted)]">4.59%</span>
+              <span class="text-[var(--mc-text-muted)]" data-lang-en="Before (>16ms jank)" data-lang-id="Sebelum (jank >16ms)">Before (&gt;16ms jank)</span>
+              <span class="text-[var(--mc-text-muted)]">57.09%</span>
             </div>
             <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
               <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-white/30" style="width: 100%;"></div>
@@ -107,25 +107,25 @@ const iconUrl = withBase('icon.png', base);
 
           <div class="space-y-1">
             <div class="flex justify-between text-[11px] mc-mono">
-              <span class="text-white font-semibold" data-lang-en="After conditional Haze" data-lang-id="Sesudah Haze bersyarat">After conditional Haze</span>
-              <span class="text-[var(--mc-accent)] font-bold">2.03%</span>
+              <span class="text-white font-semibold" data-lang-en="Glass Perf Mode" data-lang-id="Mode Performa Kaca">Glass Perf Mode</span>
+              <span class="text-[var(--mc-accent)] font-bold">8.36%</span>
             </div>
             <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[var(--mc-accent)]" style="width: 44%;"></div>
+              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[var(--mc-accent)]" style="width: 15%;"></div>
             </div>
           </div>
         </div>
       </div>
 
       <div class="flex items-end justify-between gap-3 text-xs text-[var(--mc-text-muted)]">
-        <span data-lang-en="Frosted Glass ON · 90 Hz device" data-lang-id="Frosted Glass aktif · layar 90 Hz">
-          Frosted Glass ON · 90 Hz device
+        <span data-lang-en="0 missed VSync · 90 Hz device" data-lang-id="0 missed VSync · layar 90 Hz">
+          0 missed VSync · 90 Hz device
         </span>
-        <span class="mc-mono font-bold text-white shrink-0">p95 19 ms</span>
+        <span class="mc-mono font-bold text-white shrink-0">GPU p50 8 ms</span>
       </div>
     </article>
 
-    <!-- Card 3: Now Playing & Synced Lyrics, Legacy Jank Before (43.19%) vs After (8.32%) -->
+    <!-- Card 3: Now Playing & Synced Lyrics GPU Frame Budget (-78%) -->
     <article class="mc-card mc-spotlight-card mc-spring-card p-5 lg:p-6 flex flex-col justify-between gap-5">
       <div class="flex items-center gap-2.5 text-sm font-bold text-white">
         <span class="w-2.5 h-2.5 rounded-sm bg-[#30D158]"></span>
@@ -135,22 +135,22 @@ const iconUrl = withBase('icon.png', base);
       <div>
         <div class="flex items-baseline gap-2">
           <span
-            data-bench-num="1.13"
-            data-bench-decimals="2"
+            data-bench-num="30"
+            data-bench-decimals="0"
             class="mc-nums font-extrabold tracking-[-0.03em] text-white"
             style="font-size: clamp(2.5rem, 4.5vw, 3.5rem); line-height: 1;"
           >
-            1.13
+            30
           </span>
-          <span class="text-base font-bold text-[var(--mc-text-muted)]">%</span>
+          <span class="text-base font-bold text-[var(--mc-text-muted)]">fps</span>
         </div>
 
-        <!-- Proportional Before vs After legacy jank bars (8.32 / 43.19 = 19%) -->
+        <!-- Proportional Before (462) vs After (101, -78%) GPU frames in 5s playback -->
         <div class="mt-4 space-y-2.5">
           <div class="space-y-1">
             <div class="flex justify-between text-[11px] mc-mono">
-              <span class="text-[var(--mc-text-muted)]" data-lang-en="Before (legacy jank)" data-lang-id="Sebelum (legacy jank)">Before (legacy jank)</span>
-              <span class="text-[var(--mc-text-muted)]">43.19%</span>
+              <span class="text-[var(--mc-text-muted)]" data-lang-en="Before (5s GPU frames)" data-lang-id="Sebelum (frame GPU 5 dtk)">Before (5s GPU frames)</span>
+              <span class="text-[var(--mc-text-muted)]">462</span>
             </div>
             <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
               <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-white/30" style="width: 100%;"></div>
@@ -159,21 +159,21 @@ const iconUrl = withBase('icon.png', base);
 
           <div class="space-y-1">
             <div class="flex justify-between text-[11px] mc-mono">
-              <span class="text-white font-semibold" data-lang-en="After (legacy jank)" data-lang-id="Sesudah (legacy jank)">After (legacy jank)</span>
-              <span class="text-[#30D158] font-bold">8.32%</span>
+              <span class="text-white font-semibold" data-lang-en="After (-78% frames)" data-lang-id="Sesudah (-78% frame)">After (-78% frames)</span>
+              <span class="text-[#30D158] font-bold">101</span>
             </div>
             <div class="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[#30D158]" style="width: 19%;"></div>
+              <div data-bench-bar class="mc-bar-fill h-full rounded-full bg-[#30D158]" style="width: 22%;"></div>
             </div>
           </div>
         </div>
       </div>
 
       <div class="flex items-end justify-between gap-3 text-xs text-[var(--mc-text-muted)]">
-        <span data-lang-en="Blur-free smootherstep radial mesh" data-lang-id="Mesh radial smootherstep bebas blur">
-          Blur-free smootherstep radial mesh
+        <span data-lang-en="0.0 fps paused · 0 missed VSync" data-lang-id="0,0 fps saat jeda · 0 missed VSync">
+          0.0 fps paused · 0 missed VSync
         </span>
-        <span class="mc-mono font-bold text-white shrink-0" data-lang-en="332 tests" data-lang-id="332 tes">332 tests</span>
+        <span class="mc-mono font-bold text-white shrink-0" data-lang-en="462 tests" data-lang-id="462 tes">462 tests</span>
       </div>
     </article>
   </div>

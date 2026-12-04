@@ -50,6 +50,7 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.Continuation
@@ -114,7 +115,7 @@ class PoTokenWebViewProvider internal constructor(
     private var activeSessionId: String? = null
     private var sessionStreamingToken: String? = null
     private var minter: PoTokenMinter? = null
-    private var inFlightRequests: Int = 0
+    private val inFlightRequests = AtomicInteger(0)
     private var idleEvictJob: Job? = null
 
     override val capabilities: TokenProviderCapabilities = TokenProviderCapabilities(
@@ -133,11 +134,7 @@ class PoTokenWebViewProvider internal constructor(
 
         val startedGen = sessionGeneration.get()
         val touchedMinter = AtomicReference<PoTokenMinter?>(null)
-        mutex.withLock {
-            inFlightRequests++
-            idleEvictJob?.cancel()
-            idleEvictJob = null
-        }
+        inFlightRequests.incrementAndGet()
         return try {
             val result = withTimeoutOrNull(outerTimeoutMs) {
                 mintTokenPair(
@@ -153,11 +150,14 @@ class PoTokenWebViewProvider internal constructor(
                 if (sessionGeneration.get() == startedGen) {
                     failureCooldownUntilMs = clockMs() + FAILURE_COOLDOWN_MS
                 }
-                withContext(NonCancellable) {
-                    clearMinterOnTimeout(
-                        timedOutMinter = touchedMinter.get(),
-                        startedGen = startedGen,
-                    )
+                val timedOut = touchedMinter.get()
+                if (timedOut != null) {
+                    withContext(NonCancellable) {
+                        clearMinterOnTimeout(
+                            timedOutMinter = timedOut,
+                            startedGen = startedGen,
+                        )
+                    }
                 }
             }
             result
@@ -175,12 +175,14 @@ class PoTokenWebViewProvider internal constructor(
             }
             null
         } finally {
-            withContext(NonCancellable) {
-                mutex.withLock {
-                    inFlightRequests = (inFlightRequests - 1).coerceAtLeast(0)
-                    val active = minter
-                    if (inFlightRequests == 0 && active != null) {
-                        scheduleIdleEvictionLocked(active)
+            val remaining = inFlightRequests.updateAndGet { (it - 1).coerceAtLeast(0) }
+            if (remaining == 0) {
+                withContext(NonCancellable) {
+                    mutex.withLock {
+                        val active = minter
+                        if (inFlightRequests.get() == 0 && active != null) {
+                            scheduleIdleEvictionLocked(active)
+                        }
                     }
                 }
             }
@@ -194,7 +196,7 @@ class PoTokenWebViewProvider internal constructor(
     fun evictIfIdle() {
         evictionScope.launch {
             mutex.withLock {
-                if (inFlightRequests == 0 && minter != null) {
+                if (inFlightRequests.get() == 0 && minter != null) {
                     Log.d(TAG, "Evicting idle BotGuard WebView on memory trim")
                     clearMinterLocked()
                 }
@@ -272,7 +274,7 @@ class PoTokenWebViewProvider internal constructor(
         idleEvictJob = evictionScope.launch {
             delay(idleTimeoutMs)
             mutex.withLock {
-                if (inFlightRequests == 0 && minter === target) {
+                if (inFlightRequests.get() == 0 && minter === target) {
                     Log.d(TAG, "Evicting idle BotGuard WebView after ${idleTimeoutMs}ms")
                     clearMinterLocked()
                 }
@@ -288,6 +290,8 @@ class PoTokenWebViewProvider internal constructor(
         touchedMinter: AtomicReference<PoTokenMinter?>,
     ): PoTokenResult {
         val (activeMinter, streamingPot, wasRecreated) = mutex.withLock {
+            idleEvictJob?.cancel()
+            idleEvictJob = null
             if (closed) {
                 throw BotGuardException("PoTokenWebViewProvider is closed")
             }
@@ -696,6 +700,9 @@ class PoTokenWebViewProvider internal constructor(
                                 val minter = try {
                                     BotGuardWebViewMinter(context, httpClient, cont)
                                 } catch (err: Throwable) {
+                                    if (isWebViewUpdatingError(err)) {
+                                        throw BotGuardException("WebView is currently being updated: ${err.message}", err)
+                                    }
                                     throw UnusableWebViewException("WebView creation failed: ${err.message}")
                                 }
                                 instance = minter
@@ -719,5 +726,9 @@ class PoTokenWebViewProvider internal constructor(
         private const val OUTER_TIMEOUT_MS = 15_000L
         private const val FAILURE_COOLDOWN_MS = 15_000L
         const val DEFAULT_IDLE_TIMEOUT_MS = 180_000L
+        internal fun isWebViewUpdatingError(err: Throwable): Boolean =
+            generateSequence(err) { it.cause }
+                .take(12)
+                .any { it.message?.contains("being updated", ignoreCase = true) == true }
     }
 }

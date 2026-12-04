@@ -265,9 +265,10 @@ internal class DownloadStateEngine(
         if (corruptRemovalPending.remove(videoId)) return
         if (activeDownloadEpoch.containsKey(videoId)) return
         collectionMeta.remove(videoId)
-        cache.removeDownload(videoId)
+        cache.unmarkCompleted(videoId)
         ioScope.launch {
             if (activeDownloadEpoch.containsKey(videoId)) return@launch
+            cache.removeDownload(videoId)
             runCatching { store.delete(videoId) }
                 .onFailure { err -> onWarn("Failed to delete removed download row $videoId: ${err.message}") }
         }
@@ -357,7 +358,12 @@ internal class DownloadStateEngine(
             DownloadState.NOT_DOWNLOADED -> {
                 activeDownloadEpoch.remove(videoId, observedEpoch)
                 collectionMeta.remove(videoId)
-                cache.removeDownload(videoId)
+                cache.unmarkCompleted(videoId)
+                ioScope.launch {
+                    if (!activeDownloadEpoch.containsKey(videoId)) {
+                        cache.removeDownload(videoId)
+                    }
+                }
                 return
             }
         }

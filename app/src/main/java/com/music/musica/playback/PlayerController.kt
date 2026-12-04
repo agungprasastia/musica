@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Bundle
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.music.musica.core.model.Song
@@ -82,38 +83,26 @@ class PlayerController(
             }
 
             val command = SessionCommand(action, Bundle.EMPTY)
-            if (future.isDone && !future.isCancelled) {
-                val controller = runCatching { future.get() }.getOrNull()
-                if (controller != null && controller.isConnected) {
-                    val sent = runCatching { controller.sendCustomCommand(command, args) }.isSuccess
-                    if (!sent) onAbandoned?.invoke()
-                    return@launch
-                }
-                evictControllerFutureIfSame(future)
-                if (!connectIfNeeded) {
-                    onAbandoned?.invoke()
-                    return@launch
-                }
-                val freshFuture = ensureControllerFuture()
-                val fresh = runCatching { freshFuture.await() }.getOrNull()
-                if (fresh != null && fresh.isConnected) {
-                    val sent = runCatching { fresh.sendCustomCommand(command, args) }.isSuccess
-                    if (!sent) onAbandoned?.invoke()
-                } else {
-                    evictControllerFutureIfSame(freshFuture)
-                    onAbandoned?.invoke()
-                }
-                return@launch
+
+            suspend fun sendAndVerify(controller: MediaController): Boolean {
+                val result = runCatching { controller.sendCustomCommand(command, args).await() }.getOrNull()
+                return result?.resultCode == SessionResult.RESULT_SUCCESS
             }
 
             val controller = runCatching { future.await() }.getOrNull()
-            if (controller != null && controller.isConnected) {
-                val sent = runCatching { controller.sendCustomCommand(command, args) }.isSuccess
-                if (!sent) onAbandoned?.invoke()
-            } else {
-                evictControllerFutureIfSame(future)
-                onAbandoned?.invoke()
+            if (controller != null && controller.isConnected && sendAndVerify(controller)) {
+                return@launch
             }
+            evictControllerFutureIfSame(future)
+            if (connectIfNeeded) {
+                val retryFuture = ensureControllerFuture()
+                val retry = runCatching { retryFuture.await() }.getOrNull()
+                if (retry != null && retry.isConnected && sendAndVerify(retry)) {
+                    return@launch
+                }
+                evictControllerFutureIfSame(retryFuture)
+            }
+            onAbandoned?.invoke()
         }
     }
 

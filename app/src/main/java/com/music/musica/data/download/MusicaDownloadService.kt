@@ -1,13 +1,17 @@
 package com.music.musica.data.download
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -59,9 +63,50 @@ class MusicaDownloadService : DownloadService(
     override fun getDownloadManager(): DownloadManager =
         (application as MusicaApplication).container.downloadManager
 
-    override fun getScheduler(): Scheduler? = runCatching {
-        PlatformScheduler(this, DOWNLOAD_SCHEDULER_JOB_ID)
-    }.getOrNull()
+    override fun getScheduler(): Scheduler? {
+        // Media3 1.11.1 DownloadService only calls getScheduler() on API < 31 where background FGS is allowed.
+        return runCatching {
+            PlatformScheduler(this, DOWNLOAD_SCHEDULER_JOB_ID)
+        }.getOrNull()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        return try {
+            val result = super.onStartCommand(intent, flags, startId)
+            val startedForeground = intent?.getBooleanExtra(KEY_FOREGROUND, false) == true ||
+                intent?.action == ACTION_DOWNLOAD_RESTART
+            if (startedForeground) {
+                dataSyncTimedOut = false
+            }
+            result
+        } catch (err: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && err is ForegroundServiceStartNotAllowedException) {
+                Log.w(TAG, "dataSync FGS start not allowed (action=${intent?.action})", err)
+                val wasTimedOut = dataSyncTimedOut
+                dataSyncTimedOut = true
+                runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+                if (shouldKeepDownloadsRunningOnFgsDenied(intent?.action, wasTimedOut)) {
+                    // User-initiated foreground add/resume or Media3 ACTION_RESTART during
+                    // foreground in-process fallback: keep downloads running instead of re-pausing.
+                    runCatching { getDownloadManager().resumeDownloads() }
+                } else {
+                    runCatching { getDownloadManager().pauseDownloads() }
+                }
+                stopSelf()
+                START_NOT_STICKY
+            } else {
+                throw err
+            }
+        }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "dataSync foreground service timeout reached (fgsType=$fgsType); pausing downloads")
+        dataSyncTimedOut = true
+        runCatching { getDownloadManager().pauseDownloads() }
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+        super.onTimeout(startId, fgsType)
+    }
 
     override fun getForegroundNotification(
         downloads: MutableList<Download>,
@@ -118,10 +163,32 @@ class MusicaDownloadService : DownloadService(
     }
 
     companion object {
+        private const val TAG = "MusicaDownloadService"
         private const val FOREGROUND_NOTIFICATION_ID = 2042
         private const val DOWNLOAD_SCHEDULER_JOB_ID = 2043
         private const val CHANNEL_ID = "musica_downloads_channel"
+        private const val ACTION_DOWNLOAD_RESTART = "androidx.media3.exoplayer.downloadService.action.RESTART"
         private const val MAX_PARALLEL_DOWNLOADS = 2
+
+        @Volatile
+        private var dataSyncTimedOut: Boolean = false
+
+        internal fun shouldKeepDownloadsRunningOnFgsDenied(
+            action: String?,
+            wasAlreadyTimedOut: Boolean,
+        ): Boolean = action == ACTION_RESUME_DOWNLOADS ||
+            action == ACTION_ADD_DOWNLOAD ||
+            (wasAlreadyTimedOut && action == ACTION_DOWNLOAD_RESTART)
+
+        fun isDataSyncTimedOut(): Boolean = dataSyncTimedOut
+
+        fun clearDataSyncTimedOut() {
+            dataSyncTimedOut = false
+        }
+
+        internal fun setDataSyncTimedOutForTesting(timedOut: Boolean) {
+            dataSyncTimedOut = timedOut
+        }
 
         internal data class DownloadRendition(
             val contentLength: Long?,
@@ -212,21 +279,6 @@ class MusicaDownloadService : DownloadService(
 
         fun requirementsForWifiOnly(wifiOnly: Boolean): Requirements =
             Requirements(if (wifiOnly) Requirements.NETWORK_UNMETERED else Requirements.NETWORK)
-
-        /**
-         * Pushes the updated [Requirements] to [MusicaDownloadService] via Media3's `sendSetRequirements`.
-         * Persistence of the synchronous SharedPreferences mirror is owned exclusively by [SettingsStore].
-         */
-        fun applyWifiOnlyRequirement(context: Context, wifiOnly: Boolean) {
-            runCatching {
-                DownloadService.sendSetRequirements(
-                    context.applicationContext,
-                    MusicaDownloadService::class.java,
-                    requirementsForWifiOnly(wifiOnly),
-                    /* foreground = */ false,
-                )
-            }
-        }
 
         fun createDownloadManager(
             context: Context,

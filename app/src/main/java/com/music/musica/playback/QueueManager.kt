@@ -46,6 +46,8 @@ class QueueManager(
     var currentIndex: Int = -1
         private set
 
+    private var pendingWrapConsume: Boolean = false
+
     val currentItem: QueueItem?
         get() = _items.getOrNull(currentIndex)
 
@@ -92,6 +94,7 @@ class QueueManager(
         clearCanonicalContext()
         originalOrderKeys = emptyList()
         clearAutoplayStash()
+        pendingWrapConsume = false
 
         if (shuffled != null) {
             shuffleEnabled = shuffled
@@ -197,6 +200,7 @@ class QueueManager(
         this.shuffleEnabled = shuffleEnabled
         this.repeatMode = repeatMode
         this.currentIndex = if (_items.isEmpty()) -1 else currentIndex.coerceIn(0, _items.lastIndex)
+        this.pendingWrapConsume = false
     }
 
     fun exportCanonicalIndices(): List<Int> =
@@ -393,7 +397,9 @@ class QueueManager(
      * a [QueueTier.CONTEXT] item, so `REPEAT_MODE_ALL` loops only collection tracks.
      */
     fun consumePlayedUserQueue(): Boolean {
-        if (currentIndex <= 0 || currentIndex !in _items.indices) return false
+        val wrapped = pendingWrapConsume
+        pendingWrapConsume = false
+        if (currentIndex !in _items.indices) return false
         if (_items[currentIndex].tier != QueueTier.CONTEXT) return false
         var removedCount = 0
         for (i in (currentIndex - 1) downTo 0) {
@@ -405,13 +411,23 @@ class QueueManager(
         }
         if (removedCount > 0) {
             currentIndex -= removedCount
-            return true
         }
-        return false
+        var removedWrapped = false
+        if (wrapped) {
+            for (i in _items.lastIndex downTo (currentIndex + 1)) {
+                if (_items[i].tier == QueueTier.USER_QUEUE) {
+                    val entry = _items.removeAt(i)
+                    originalOrderKeys = originalOrderKeys.filterNot { it == entry.entryId }
+                    removedWrapped = true
+                }
+            }
+        }
+        return removedCount > 0 || removedWrapped
     }
 
     fun move(fromIndex: Int, toIndex: Int) {
         if (fromIndex !in _items.indices || toIndex !in _items.indices || fromIndex == toIndex) return
+        pendingWrapConsume = false
         val rawItem = _items.removeAt(fromIndex)
         _items.add(toIndex, rawItem)
         currentIndex = when {
@@ -453,6 +469,7 @@ class QueueManager(
 
     fun removeAt(index: Int) {
         if (index !in _items.indices) return
+        pendingWrapConsume = false
         val removed = _items.removeAt(index)
         originalOrderKeys = originalOrderKeys.filterNot { it == removed.entryId }
         currentIndex = when {
@@ -520,8 +537,31 @@ class QueueManager(
     /** Pure index move used by automatic transitions, skips, and crossfade handoff. */
     fun selectIndex(index: Int): Song? {
         if (index !in _items.indices) return null
+        pendingWrapConsume =
+            repeatMode == RepeatMode.ALL &&
+                index == 0 &&
+                currentIndex > 0 &&
+                currentIndex == _items.lastIndex
         currentIndex = index
         return _items[index].song
+    }
+
+    /**
+     * Ensures upcoming items after [currentIndex] strictly respect
+     * `USER_QUEUE -> CONTEXT -> AUTOPLAY` ordering (e.g. after skipping backward into history).
+     * Returns `true` if any upcoming item changed position.
+     */
+    fun normalizeUpcomingTierOrder(): Boolean {
+        pendingWrapConsume = false
+        if (currentIndex !in _items.indices || currentIndex + 1 >= _items.size) return false
+        val upcoming = _items.subList(currentIndex + 1, _items.size).toList()
+        val reordered = upcoming.filter { it.tier == QueueTier.USER_QUEUE } +
+            upcoming.filter { it.tier == QueueTier.CONTEXT } +
+            upcoming.filter { it.tier == QueueTier.AUTOPLAY }
+        if (reordered == upcoming) return false
+        _items.subList(currentIndex + 1, _items.size).clear()
+        _items.addAll(reordered)
+        return true
     }
 
     /**
@@ -536,8 +576,10 @@ class QueueManager(
      */
     fun jumpToQueueIndex(targetIndex: Int): Song? {
         if (currentIndex !in _items.indices || targetIndex !in _items.indices) return null
+        pendingWrapConsume = false
         if (targetIndex <= currentIndex) {
             currentIndex = targetIndex
+            normalizeUpcomingTierOrder()
             return _items[targetIndex].song
         }
 
@@ -742,13 +784,14 @@ class QueueManager(
         val precedingContext = unplacedHistory + precedingRange.mapNotNull { existingByCanonical[it] }
         val followingContext = followingRange.mapNotNull { existingByCanonical[it] } + unplacedUpcoming
         val historyUserQueue = _items.subList(0, cur).filter { it.tier == QueueTier.USER_QUEUE }
+        val historyAutoplay = _items.subList(0, cur).filter { it.tier == QueueTier.AUTOPLAY }
         val upcomingUserQueue = _items.subList(cur + 1, _items.size).filter { it.tier == QueueTier.USER_QUEUE }
         val upcomingAutoplay = _items.subList(cur + 1, _items.size).filter { it.tier == QueueTier.AUTOPLAY }
 
         if (preserveImmediateNext && cur + 1 < _items.size) {
             val nextEntry = _items[cur + 1]
             val nextId = nextEntry.entryId
-            val cleanHistory = historyUserQueue + precedingContext.filter { it.entryId != nextId }
+            val cleanHistory = historyUserQueue + precedingContext.filter { it.entryId != nextId } + historyAutoplay
             val cleanUpcoming = upcomingUserQueue.filter { it.entryId != nextId } +
                 followingContext.filter { it.entryId != nextId } +
                 upcomingAutoplay.filter { it.entryId != nextId }
@@ -760,7 +803,7 @@ class QueueManager(
             _items.addAll(cleanUpcoming)
             currentIndex = cleanHistory.size
         } else {
-            val newHistory = historyUserQueue + precedingContext
+            val newHistory = historyUserQueue + precedingContext + historyAutoplay
             val newUpcoming = upcomingUserQueue + followingContext + upcomingAutoplay
 
             _items.clear()

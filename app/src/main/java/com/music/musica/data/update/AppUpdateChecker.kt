@@ -701,13 +701,16 @@ class AppUpdateChecker internal constructor(
         ): ApkPackageMetadata? {
             val info = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    @Suppress("DEPRECATION")
+                    val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
                     pm.getPackageArchiveInfo(
                         file.absolutePath,
-                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                        PackageManager.PackageInfoFlags.of(flags.toLong()),
                     )
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     @Suppress("DEPRECATION")
-                    pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                    val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+                    pm.getPackageArchiveInfo(file.absolutePath, flags)
                 } else {
                     @Suppress("DEPRECATION")
                     pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNATURES)
@@ -722,13 +725,16 @@ class AppUpdateChecker internal constructor(
         ): ApkPackageMetadata? {
             val info = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    @Suppress("DEPRECATION")
+                    val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
                     pm.getPackageInfo(
                         packageName,
-                        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                        PackageManager.PackageInfoFlags.of(flags.toLong()),
                     )
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     @Suppress("DEPRECATION")
-                    pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                    val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+                    pm.getPackageInfo(packageName, flags)
                 } else {
                     @Suppress("DEPRECATION")
                     pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
@@ -746,12 +752,17 @@ class AppUpdateChecker internal constructor(
                 info.versionCode.toLong()
             }
             val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val signingInfo = info.signingInfo ?: return null
-                if (signingInfo.hasMultipleSigners()) {
-                    signingInfo.apkContentsSigners
+                val signingInfo = info.signingInfo
+                if (signingInfo != null) {
+                    if (signingInfo.hasMultipleSigners()) {
+                        signingInfo.apkContentsSigners
+                    } else {
+                        signingInfo.apkContentsSigners?.takeIf { it.isNotEmpty() }
+                            ?: signingInfo.signingCertificateHistory
+                    }
                 } else {
-                    signingInfo.apkContentsSigners?.takeIf { it.isNotEmpty() }
-                        ?: signingInfo.signingCertificateHistory
+                    @Suppress("DEPRECATION")
+                    info.signatures
                 }
             } else {
                 @Suppress("DEPRECATION")

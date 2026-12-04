@@ -619,7 +619,8 @@ private fun MusicaListeningPassCard(
                 Column(modifier = Modifier.weight(1f)) {
                     EmbossedPassText(
                         text = holder.uppercase(locale),
-                        fontSize = 12.5.sp,
+                        fontSize = 11.5.sp,
+                        letterSpacing = 0.6.sp,
                     )
                     Spacer(Modifier.height(1.dp))
                     Text(
@@ -634,15 +635,15 @@ private fun MusicaListeningPassCard(
                     )
                 }
                 if (memberSince != null) {
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             text = memberSinceLabel,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
+                                fontSize = 9.5.sp,
+                                lineHeight = 11.sp,
                                 fontWeight = FontWeight.W700,
-                                letterSpacing = 0.8.sp,
+                                letterSpacing = 0.4.sp,
                             ),
                             color = Color.White.copy(alpha = 0.76f),
                             textAlign = TextAlign.End,
@@ -650,7 +651,8 @@ private fun MusicaListeningPassCard(
                         )
                         EmbossedPassText(
                             text = memberSince,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
+                            letterSpacing = 0.8.sp,
                         )
                     }
                 }
@@ -687,6 +689,7 @@ private fun PassArtworkMedallion(
 private fun EmbossedPassText(
     text: String,
     fontSize: TextUnit,
+    letterSpacing: TextUnit = 1.55.sp,
 ) {
     Text(
         text = text,
@@ -694,7 +697,7 @@ private fun EmbossedPassText(
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.W700,
             fontSize = fontSize,
-            letterSpacing = 1.55.sp,
+            letterSpacing = letterSpacing,
             brush = PolishedInk,
             shadow = EmbossShadow,
         ),

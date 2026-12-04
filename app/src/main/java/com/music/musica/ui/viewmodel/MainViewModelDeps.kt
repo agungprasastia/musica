@@ -52,8 +52,11 @@ import com.music.musica.playback.EqualizerPreset
 import com.music.musica.playback.PlaybackProgress
 import com.music.musica.playback.PlayerUiState
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
+
+private val AlwaysLoadedAuthFlow: StateFlow<Boolean> = MutableStateFlow(true)
 
 interface BrowseFeedPort {
     val isSignedIn: Boolean
@@ -228,6 +231,7 @@ interface SettingsAndUpdatesPort {
     val loadedSettings: StateFlow<UserSettings?>
     val settings: StateFlow<UserSettings>
     val authSession: StateFlow<GoogleSession?>
+    val authLoaded: StateFlow<Boolean> get() = AlwaysLoadedAuthFlow
     val authNotice: StateFlow<AuthStoreNotice?>
     val networkType: StateFlow<NetworkType>
     val availableUpdate: StateFlow<UpdateInfo?>

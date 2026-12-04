@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -74,6 +75,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.music.musica.ui.components.backdrop.LocalAppBackdrop
+import com.music.musica.ui.components.backdrop.LocalGlassPerformanceMode
+import com.music.musica.ui.components.backdrop.isOpticalGlassSupported
 import com.music.musica.ui.components.backdrop.opticalLiquidGlass
 import com.music.musica.ui.components.backdrop.recordAppBackdrop
 import com.music.musica.ui.components.backdrop.rememberAppBackdropLayer
@@ -179,6 +183,10 @@ fun FloatingGlassNavBar(
 
     val barGlassExport = rememberAppBackdropLayer()
     val tabRowExport = rememberAppBackdropLayer()
+    val opticalPillEnabled = frostedGlassEnabled &&
+        !LocalGlassPerformanceMode.current &&
+        isOpticalGlassSupported() &&
+        LocalAppBackdrop.current != null
 
     SideEffect {
         pillMotion.reduceMotion = reduceAnimation
@@ -231,7 +239,7 @@ fun FloatingGlassNavBar(
                         hazeState = hazeState,
                         enabled = frostedGlassEnabled,
                         onDarkBackdrop = onDarkBackdrop,
-                        exportTo = if (!pillMotion.isFlat) barGlassExport else null,
+                        exportTo = if (!pillMotion.isFlat && opticalPillEnabled) barGlassExport else null,
                     )
                     .padding(4.dp)
                     .onSizeChanged {
@@ -335,7 +343,7 @@ fun FloatingGlassNavBar(
                         .heightIn(min = 54.dp)
                         .recordAppBackdrop(
                             backdrop = tabRowExport,
-                            enabled = !pillMotion.isFlat && frostedGlassEnabled,
+                            enabled = !pillMotion.isFlat && opticalPillEnabled,
                             opaqueFloorColor = Color.Transparent,
                         ),
                     verticalAlignment = Alignment.CenterVertically,
@@ -485,16 +493,21 @@ fun FloatingGlassNavRail(
         MaterialTheme.colorScheme.onSurfaceVariant
     }
     val safeSelectedIndex = selectedIndex.coerceIn(0, tabs.lastIndex)
+    val performanceMode = LocalGlassPerformanceMode.current
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxHeight()
             .windowInsetsPadding(
                 WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start),
             )
-            .padding(start = 12.dp, end = 6.dp, top = 16.dp, bottom = 16.dp),
+            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
+        val compactHeight = maxHeight < 420.dp
+        val railItemMinHeight = if (compactHeight) 48.dp else 58.dp
+        val railItemSpacing = if (compactHeight) 2.dp else 6.dp
+        val railItemVerticalPad = if (compactHeight) 5.dp else 8.dp
         Column(
             modifier = Modifier
                 .widthIn(min = 82.dp, max = 96.dp)
@@ -510,15 +523,26 @@ fun FloatingGlassNavRail(
                         Modifier
                     },
                 )
-                .frostedGlass(
-                    hazeState = hazeState,
-                    shape = railShape,
-                    enabled = frostedGlassEnabled,
-                    onDarkBackdrop = onDarkBackdrop,
+                .then(
+                    if (frostedGlassEnabled && performanceMode) {
+                        Modifier.lightweightGlass(
+                            shape = railShape,
+                            enabled = true,
+                            onDarkBackdrop = onDarkBackdrop,
+                            floatingChrome = true,
+                        )
+                    } else {
+                        Modifier.frostedGlass(
+                            hazeState = hazeState,
+                            shape = railShape,
+                            enabled = frostedGlassEnabled,
+                            onDarkBackdrop = onDarkBackdrop,
+                        )
+                    },
                 )
                 .verticalScroll(rememberScrollState())
                 .padding(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(railItemSpacing),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val labelStyle = MaterialTheme.typography.labelSmall.copy(
@@ -537,7 +561,7 @@ fun FloatingGlassNavRail(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 58.dp)
+                        .heightIn(min = railItemMinHeight)
                         .clip(itemShape)
                         .then(
                             if (active) {
@@ -562,7 +586,7 @@ fun FloatingGlassNavRail(
                             }
                         }
                         .semantics { selected = active }
-                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                        .padding(horizontal = 6.dp, vertical = railItemVerticalPad),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {

@@ -43,12 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
@@ -126,14 +124,14 @@ internal fun NowPlayingScrubberSection(
         onValueChangeFinished = { onScrubFinish((latestScrubFraction * durationMs).toLong()) },
         onValueChangeCancel = onScrubCancel,
         activeColor = Color.White,
-        inactiveColor = if (vibrancy) VibrantDodgeInk.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.26f),
+        inactiveColor = Color.White.copy(alpha = if (vibrancy) 0.28f else 0.26f),
         restHeight = 7.dp,
         dragHeight = 12.dp,
         contentDescription = seekBarLabel,
         stateDescription = "${formatDuration(displayPosMs)} / ${formatDuration(progress.durationMs)}",
         trackAlignment = Alignment.BottomCenter,
         trackBottomPadding = 12.dp,
-        modifier = Modifier.vibrantChrome(vibrancy),
+        modifier = Modifier.additiveChrome(vibrancy),
     )
 
     Row(

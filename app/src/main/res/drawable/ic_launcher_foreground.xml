@@ -5,13 +5,13 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Musica Kinetic Wave Mark (#FA2D48): 3 parallel 20-deg ribbons + rhythm dot -->
+    <!-- Musica Kinetic Wave Mark (#FFFFFF): 3 parallel 20-deg ribbons + rhythm dot -->
     <path
         android:pathData="M36.5,68.9 L43.8,48.9 M49.8,70.9 L61.4,39.1 M64.5,68.9 L71.8,48.9"
-        android:strokeColor="#FFFA2D48"
+        android:strokeColor="#FFFFFFFF"
         android:strokeLineCap="round"
         android:strokeWidth="7.8" />
     <path
-        android:fillColor="#FFFA2D48"
+        android:fillColor="#FFFFFFFF"
         android:pathData="M48.1,33.2 a3.9,3.9 0 1,0 0,7.8 a3.9,3.9 0 1,0 0,-7.8 Z" />
 </vector>

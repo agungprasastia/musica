@@ -4,11 +4,14 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.Log as Media3Log
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
+import androidx.media3.exoplayer.offline.DownloadService
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -88,6 +91,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(UnstableApi::class, ExperimentalCoroutinesApi::class)
 class AppContainer(context: Context) {
@@ -114,7 +118,18 @@ class AppContainer(context: Context) {
             initialValue = UserSettings(),
         )
 
-    val authStore: KeystoreAuthStore = KeystoreAuthStore(appContext)
+    val authStore: KeystoreAuthStore = KeystoreAuthStore(appContext, eagerLoad = false)
+
+    /**
+     * Ensures persisted auth credentials are decrypted when accessed from background/worker
+     * threads (e.g. cold-start DownloadService or PlaybackService resumption) without ever
+     * triggering Keystore2 IPC on the Main thread.
+     */
+    private fun ensureAuthLoadedOffMain() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            authStore.ensureLoaded()
+        }
+    }
     val networkMonitor: NetworkMonitor = NetworkMonitor(appContext)
     val updateChecker: AppUpdateChecker by lazy { AppUpdateChecker() }
     val database: MusicaDatabase = MusicaDatabase.build(appContext)
@@ -133,7 +148,11 @@ class AppContainer(context: Context) {
             cacheProvider = audioCacheProvider,
             streamResolver = streamResolver,
             downloadQualityKbpsProvider = { settingsState.value.downloadQuality.maxKbps },
-            wifiOnlyProvider = { settingsStore.readWifiOnlyDownloadsSync(defaultWhenUnset = settingsState.value.wifiOnlyDownloads) },
+            wifiOnlyProvider = {
+                settingsStore.readWifiOnlyDownloadsSync(
+                    defaultWhenUnset = loadedSettings.value?.wifiOnlyDownloads ?: true,
+                )
+            },
         )
     }
     val downloadManager: DownloadManager by downloadManagerLazy
@@ -154,8 +173,14 @@ class AppContainer(context: Context) {
     val newPipeFallbackSource: NewPipeFallbackSource by lazy { NewPipeFallbackSource() }
 
     val innertubeClient: MusicaInnertubeClient = MusicaInnertubeClient(
-        cookieProvider = { authStore.currentCookie },
-        visitorDataProvider = { authStore.getVisitorData() },
+        cookieProvider = {
+            ensureAuthLoadedOffMain()
+            authStore.currentCookie
+        },
+        visitorDataProvider = {
+            ensureAuthLoadedOffMain()
+            authStore.getVisitorData()
+        },
         onVisitorDataUpdated = { authStore.saveVisitorData(it) },
         languageProvider = ::resolvedYtLanguage,
         regionProvider = { Locale.getDefault().country.ifBlank { "US" } },
@@ -176,7 +201,10 @@ class AppContainer(context: Context) {
     val libraryRepository: LibraryRepository = LibraryRepository(
         db = database,
         ytMusicRepository = ytMusicRepository,
-        isSignedIn = { authStore.isSignedIn },
+        isSignedIn = {
+            ensureAuthLoadedOffMain()
+            authStore.isSignedIn
+        },
     )
 
     private val poTokenProviderLazy = lazy { PoTokenWebViewProvider(appContext) }
@@ -201,13 +229,68 @@ class AppContainer(context: Context) {
         }
     }
 
+    private val pendingTimedOutResumeListenerAttached = AtomicBoolean(false)
+
     fun applyWifiOnlyRequirement(wifiOnly: Boolean) {
         // Only notify a live DownloadManager; cold-start creation reads SettingsStore's sync mirror
         // directly, avoiding opening SimpleCache/SQLite on the Main thread via startService().
         if (downloadManagerLazy.isInitialized()) {
-            MusicaDownloadService.applyWifiOnlyRequirement(appContext, wifiOnly)
-            if (downloadRepositoryLazy.isInitialized()) {
-                downloadRepository.applyWifiOnlyRequirement(wifiOnly)
+            appScope.launch(Dispatchers.Main.immediate) {
+                runCatching {
+                    downloadManager.requirements = MusicaDownloadService.requirementsForWifiOnly(wifiOnly)
+                }
+            }
+        }
+    }
+
+    /**
+     * Resumes queued downloads paused by Android 15's 6h `dataSync` timeout or background FGS
+     * restriction once the user brings Musica back to the foreground.
+     */
+    fun resumeTimedOutDownloadsIfNeeded() {
+        if (!MusicaDownloadService.isDataSyncTimedOut()) return
+        if (!downloadManagerLazy.isInitialized()) {
+            MusicaDownloadService.clearDataSyncTimedOut()
+            return
+        }
+        appScope.launch(Dispatchers.Main.immediate) {
+            val manager = runCatching { downloadManager }.getOrNull() ?: return@launch
+            if (!manager.isInitialized) {
+                // DownloadManager loads persisted downloads asynchronously via MSG_INITIALIZE;
+                // wait for onInitialized() so currentDownloads is not prematurely observed empty.
+                if (pendingTimedOutResumeListenerAttached.compareAndSet(false, true)) {
+                    manager.addListener(object : DownloadManager.Listener {
+                        override fun onInitialized(downloadManager: DownloadManager) {
+                            downloadManager.removeListener(this)
+                            pendingTimedOutResumeListenerAttached.set(false)
+                            resumeTimedOutDownloadsIfNeeded()
+                        }
+                    })
+                }
+                return@launch
+            }
+            val hasPending = manager.currentDownloads.any { dl ->
+                dl.state == Download.STATE_QUEUED ||
+                    dl.state == Download.STATE_DOWNLOADING ||
+                    dl.state == Download.STATE_RESTARTING
+            }
+            if (!hasPending) {
+                // Always unpause DownloadManager before clearing the flag so future ACTION_ADD_DOWNLOAD
+                // requests do not remain stuck in QUEUED at 0%.
+                runCatching { manager.resumeDownloads() }
+                MusicaDownloadService.clearDataSyncTimedOut()
+                return@launch
+            }
+            val startedFgs = runCatching {
+                DownloadService.sendResumeDownloads(
+                    appContext,
+                    MusicaDownloadService::class.java,
+                    /* foreground = */ true,
+                )
+                true
+            }.getOrDefault(false)
+            if (!startedFgs) {
+                runCatching { manager.resumeDownloads() }
             }
         }
     }
@@ -215,8 +298,25 @@ class AppContainer(context: Context) {
     val innerTubeXSource: InnerTubeXSource by lazy {
         InnerTubeXSource(
             context = appContext,
-            cookieProvider = { authStore.currentCookie },
-            visitorDataProvider = { authStore.getVisitorData() },
+            cookieProvider = {
+                ensureAuthLoadedOffMain()
+                authStore.currentCookie
+            },
+            visitorDataProvider = {
+                ensureAuthLoadedOffMain()
+                authStore.getVisitorData()
+            },
+            authUserProvider = {
+                ensureAuthLoadedOffMain()
+                authStore.session.value?.authUser
+            },
+            dataSyncIdProvider = {
+                ensureAuthLoadedOffMain()
+                authStore.session.value?.let { s ->
+                    s.delegatedSessionId?.takeIf { it.isNotBlank() }
+                        ?: MusicaInnertubeClient.normalizeDataSyncId(s.dataSyncId)
+                }
+            },
             languageProvider = ::resolvedYtLanguage,
             regionProvider = { Locale.getDefault().country.ifBlank { "US" } },
             tokenProvider = poTokenProvider,
@@ -323,7 +423,10 @@ class AppContainer(context: Context) {
     val playbackTracker: PlaybackTracker by lazy {
         PlaybackTracker(
             transport = InnertubeTrackingTransport(innertubeClient),
-            isSignedIn = { authStore.isSignedIn },
+            isSignedIn = {
+                ensureAuthLoadedOffMain()
+                authStore.isSignedIn
+            },
             isOnline = { networkMonitor.isOnline },
             isSyncEnabled = { settingsState.value.syncPlaybackHistoryToYtm },
         )
@@ -421,6 +524,7 @@ class AppContainer(context: Context) {
     private suspend fun replayPendingAccountCleanup() {
         runCatching { innertubeClient.clearSessionScope() }
         runCatching { playbackTracker.reset() }
+        runCatching { autoplayController.clearSessionHistory() }
         runCatching { ytMusicRepository.clearCache() }
         runCatching { topPicksCacheStore.clear() }
         runCatching { database.searchHistoryDao().clearAll() }
@@ -447,8 +551,7 @@ class AppContainer(context: Context) {
         val visitor = authStore.getVisitorData()
         if (session.delegatedSessionId.isNullOrBlank() &&
             session.dataSyncId.isNullOrBlank() &&
-            session.authUser.isNullOrBlank() &&
-            visitor.isNullOrBlank()
+            session.authUser.isNullOrBlank()
         ) {
             return
         }
@@ -465,26 +568,25 @@ class AppContainer(context: Context) {
     }
 
     init {
-        val hadPendingAccountClear = authStore.hasPendingAccountClear()
-        if (!hadPendingAccountClear) {
-            // Pure in-memory scope restore before MainViewModel.init fires initial home/profile calls.
-            adoptPersistedBrandChannelScopeIfPresent()
-        }
         appScope.launch {
             val installMs = readPackageFirstInstallTimeMs()
             if (installMs > 0L) {
                 settingsStore.ensureMemberSinceAtMost(installMs)
             }
         }
-        // Crash-safe startup sequence: replay any interrupted account switch/sign-out BEFORE
-        // restoring last-played queue or allowing MainViewModel initial loads (#10).
+        // Crash-safe off-Main startup sequence: load KeystoreAuthStore on Dispatchers.IO, replay
+        // any interrupted account switch/sign-out BEFORE restoring last-played queue or allowing
+        // MainViewModel/MusicaPlaybackService initial loads (#10).
         appScope.launch {
             try {
+                val hadPendingAccountClear = authStore.hasPendingAccountClear()
+                authStore.ensureLoaded()
                 if (hadPendingAccountClear) {
                     Log.w(TAG, "Replaying interrupted account transition cleanup on startup")
                     replayPendingAccountCleanup()
                     adoptPersistedBrandChannelScopeIfPresent()
                 } else {
+                    adoptPersistedBrandChannelScopeIfPresent()
                     lastPlayedStore.load()?.let { snapshot ->
                         MusicaPlaybackService.seedRestoredSnapshot(snapshot)
                     }
@@ -504,11 +606,10 @@ class AppContainer(context: Context) {
                     applyWifiOnlyRequirement(wifiOnly)
                 }
         }
-        // Defer non-critical cold-start warmups, SimpleCache limit enforcement, and DB pruning (#17, #20).
-        appScope.launch {
-            delay(2_000L)
-            innerTubeXSource.prewarmAsync(delayMs = 0L)
-        }
+        // Defer non-critical cold-start DB pruning and SimpleCache limit enforcement (#17, #20).
+        // Do NOT eagerly call innerTubeXSource.prewarmAsync() on cold start: InnerTubeExtractor.prewarm()
+        // spawns a ~101 MB PSS Chromium WebView sandboxed process on Main even when only browsing or
+        // woken by an ignored background broadcast; cipher JS is already cached on disk in itx_players.
         appScope.launch {
             delay(2_000L)
             runCatching {
@@ -529,6 +630,9 @@ class AppContainer(context: Context) {
 class MusicaApplication : Application(), SingletonImageLoader.Factory {
     lateinit var container: AppContainer
         private set
+
+    @Volatile
+    private var imageLoaderCreated = false
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -551,15 +655,18 @@ class MusicaApplication : Application(), SingletonImageLoader.Factory {
             if (::container.isInitialized) {
                 container.evictIdlePoTokenWebView()
             }
-            runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+            if (imageLoaderCreated) {
+                runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+            }
             clearBlurredArtworkCache()
             clearArtworkPaletteCache()
             clearBackdropCaches()
         }
     }
 
-    override fun newImageLoader(context: PlatformContext): ImageLoader =
-        ImageLoader.Builder(context)
+    override fun newImageLoader(context: PlatformContext): ImageLoader {
+        imageLoaderCreated = true
+        return ImageLoader.Builder(context)
             .components {
                 add(YouTubeThumbnailFallback())
                 add(OkHttpNetworkFetcherFactory(callFactory = { HttpClients.coilOkHttp }))
@@ -578,6 +685,7 @@ class MusicaApplication : Application(), SingletonImageLoader.Factory {
                     .build()
             }
             .build()
+    }
 
     private fun isEmulatedGpu(): Boolean =
         Build.FINGERPRINT.startsWith("generic") ||

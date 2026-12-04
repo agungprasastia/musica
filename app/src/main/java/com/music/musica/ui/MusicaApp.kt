@@ -13,6 +13,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -24,11 +25,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -56,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -73,7 +81,6 @@ import com.music.musica.core.model.ShelfItem
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.TopPick
 import com.music.musica.core.model.TopPickKind
-import com.music.musica.core.model.UiState
 import com.music.musica.core.settings.UserSettings
 import com.music.musica.playback.EqualizerPreset
 import com.music.musica.playback.PlayerDeepLink
@@ -82,6 +89,7 @@ import com.music.musica.playback.rememberAudioOutputSnapshot
 import com.music.musica.ui.components.BrowseActionTarget
 import com.music.musica.ui.components.FloatingGlassNavRail
 import com.music.musica.ui.components.LiquidGlassSnackbarHost
+import com.music.musica.ui.components.LocalBackgroundContentOccluded
 import com.music.musica.ui.components.LocalHeldMenuHost
 import com.music.musica.ui.components.LocalLiquidGlassEnabled
 import com.music.musica.ui.components.LocalReduceAnimation
@@ -114,6 +122,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 private val IOS_ROUTE_EASING = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
@@ -146,6 +155,8 @@ internal fun MusicaAppRoot(
     val availableUpdate by vm.availableUpdate.collectAsStateWithLifecycle()
     val updateDownloadState by vm.updateDownloadState.collectAsStateWithLifecycle()
     val showUpdateDialog by vm.showUpdateDialog.collectAsStateWithLifecycle()
+    val pendingBackupImport by vm.pendingBackupImport.collectAsStateWithLifecycle()
+    val backupNotice by vm.backupNotice.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var nowPlayingExpanded by rememberSaveable { mutableStateOf(false) }
@@ -240,6 +251,11 @@ internal fun MusicaAppRoot(
         showSnackbar(resources.getString(R.string.db_recovery_notice), null, null)
         vm.consumeDatabaseRecoveredNotice()
     }
+    LaunchedEffect(backupNotice) {
+        val msg = backupNotice ?: return@LaunchedEffect
+        showSnackbar(msg, null, null)
+        vm.consumeBackupNotice()
+    }
     LaunchedEffect(playerState.errorMessage) {
         val msg = playerState.errorMessage
         if (!msg.isNullOrBlank()) {
@@ -265,9 +281,7 @@ internal fun MusicaAppRoot(
 
     val backupActions = rememberBackupLauncherActions(
         vm = vm,
-        overlay = overlay,
         onApplyLanguage = onApplyLanguage,
-        onShowSnackbar = showSnackbar,
     )
 
     val thisPhoneLabel = stringResource(R.string.player_this_phone)
@@ -395,7 +409,6 @@ internal fun MusicaAppRoot(
             onboardingLoginOpen = onboardingLoginOpen,
             onboardingCompleting = onboardingCompleting,
             snackbarHostState = snackbarHostState,
-            hazeState = hazeState,
             onOpenLogin = { onboardingLoginOpen = true },
             onCloseLogin = { onboardingLoginOpen = false },
             onContinueGuest = {
@@ -422,18 +435,30 @@ internal fun MusicaAppRoot(
 
     val predictiveBackProgress = remember { Animatable(0f) }
     var predictiveBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
-    var skipNextPopAnim by remember { mutableStateOf(false) }
+    val skipNextPopAnim = remember { AtomicBoolean(false) }
 
     val hasModalOverlay = overlay.hasModalOverlay(
         showUpdateDialog = showUpdateDialog,
         hasAvailableUpdate = availableUpdate != null,
+        hasPendingBackupImport = pendingBackupImport != null,
     )
     val hasMiniPlayer = playerState.currentSong != null
     val nowPlayingOpen = nowPlayingExpanded && playerState.currentSong != null
     val nowPlayingMounted = playerSheetMotion.isVisible && playerState.currentSong != null
+    val activeDestination = navigator.currentDestination(selectedTab)
+    val previousDestination = navigator.previousDestination(selectedTab)
+    val destinationTransition = updateTransition(
+        targetState = activeDestination,
+        label = "app_destination_transition",
+    )
+    val isRouteTransitionRunning = destinationTransition.currentState != destinationTransition.targetState
 
     PredictiveBackHandler(
-        enabled = !nowPlayingOpen && !hasModalOverlay && hasActiveOverlay && !effectiveReduceAnimation,
+        enabled = !nowPlayingOpen &&
+            !hasModalOverlay &&
+            hasActiveOverlay &&
+            !effectiveReduceAnimation &&
+            !isRouteTransitionRunning,
     ) { progressFlow ->
         var sawGesture = false
         try {
@@ -443,7 +468,7 @@ internal fun MusicaAppRoot(
                 predictiveBackProgress.snapTo(backEvent.progress.coerceIn(0f, 1f))
             }
             if (sawGesture && predictiveBackProgress.value > 0.05f) {
-                skipNextPopAnim = true
+                skipNextPopAnim.set(true)
             }
             predictiveBackProgress.snapTo(0f)
             navigator.pop()
@@ -458,7 +483,12 @@ internal fun MusicaAppRoot(
         }
     }
 
-    BackHandler(enabled = nowPlayingOpen || (hasActiveOverlay && effectiveReduceAnimation) || (!hasActiveOverlay && selectedTab != 0)) {
+    BackHandler(
+        enabled = !hasModalOverlay &&
+            (nowPlayingOpen ||
+                (hasActiveOverlay && (effectiveReduceAnimation || isRouteTransitionRunning)) ||
+                (!hasActiveOverlay && selectedTab != 0)),
+    ) {
         when {
             nowPlayingOpen -> playerSheetMotion.close()
             navigator.pop() -> Unit
@@ -502,7 +532,22 @@ internal fun MusicaAppRoot(
     val foldingScrollConnection = rememberFoldingTabBarScrollConnection()
 
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
     val flingVelocityPx = with(density) { 900.dp.toPx() }
+    // Defer live AGSL / RenderEffect backdrop recording until after Frame #1 paints so cold-start
+    // TTID never stalls ~480ms compiling SkSL shaders synchronously on the first RenderThread pass.
+    var firstFramePainted by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        firstFramePainted = true
+    }
+    LaunchedEffect(nowPlayingOpen) {
+        if (nowPlayingOpen) {
+            // Clears hidden BasicTextField focus (e.g. Search/Settings) so its 500ms cursor blink
+            // cannot keep waking the GPU at 2 Hz behind the opaque Now Playing sheet.
+            focusManager.clearFocus(force = true)
+        }
+    }
 
     LaunchedEffect(selectedTab, currentRoute) {
         foldingScrollConnection.expand()
@@ -523,13 +568,16 @@ internal fun MusicaAppRoot(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
                 .drawBehind {
-                    if (!effectiveReduceAnimation && playerDock.openFraction() > 0.002f) {
-                        drawRect(Color.Black)
+                    if (!effectiveReduceAnimation) {
+                        val p = playerDock.openFraction()
+                        if (p > 0.002f && p < 0.999f) {
+                            drawRect(Color.Black)
+                        }
                     }
                 },
         ) {
             val containerHeightPx = constraints.maxHeight.toFloat()
-            val isWideWindow = maxWidth >= 600.dp && maxHeight >= 480.dp
+            val isWideWindow = maxWidth >= 600.dp && maxHeight >= 320.dp
             val showWideRail = isWideWindow && currentRoute != AppRoute.YtLogin
             SideEffect {
                 playerSheetMotion.travelPx = containerHeightPx
@@ -565,6 +613,26 @@ internal fun MusicaAppRoot(
                 }
             }
 
+            val rootHazeSourceActive = shouldActivateRootHazeSource(
+                appHazeSourceActive = appHazeSourceActive,
+                renderEffectSupported = isRenderEffectGlassSupported(),
+                showWideRail = showWideRail,
+                hasModalOverlay = hasModalOverlay,
+                hasActiveSnackbar = snackbarHostState.currentSnackbarData != null,
+                performanceMode = settings.glassPerformanceMode,
+            )
+            val playerHazeSourceActive = nowPlayingMounted &&
+                isRenderEffectGlassSupported() &&
+                settings.frostedGlassEnabled &&
+                (hasModalOverlay || snackbarHostState.currentSnackbarData != null)
+
+            val backgroundOccluded by remember(nowPlayingMounted, effectiveReduceAnimation, playerDock) {
+                derivedStateOf {
+                    nowPlayingMounted && (effectiveReduceAnimation || playerDock.openFraction() >= 0.999f)
+                }
+            }
+
+            CompositionLocalProvider(LocalBackgroundContentOccluded provides backgroundOccluded) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -582,6 +650,14 @@ internal fun MusicaAppRoot(
                         }
                     }
                     .drawWithContent {
+                        // Skip rasterizing the completely occluded home/feed tree while opaque
+                        // NowPlayingSheet covers 100% of the viewport (layout & PlayerDock rect stay intact).
+                        val fullyOccluded = nowPlayingMounted && if (effectiveReduceAnimation) {
+                            nowPlayingOpen
+                        } else {
+                            playerDock.openFraction() >= 0.999f
+                        }
+                        if (fullyOccluded) return@drawWithContent
                         drawContent()
                         if (!effectiveReduceAnimation) {
                             val p = playerDock.openFraction()
@@ -607,9 +683,20 @@ internal fun MusicaAppRoot(
                     )
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    val activeDestination = navigator.currentDestination(selectedTab)
-                    val previousDestination = navigator.previousDestination(selectedTab)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .then(
+                            if (showWideRail) {
+                                Modifier.windowInsetsPadding(
+                                    WindowInsets.safeDrawing.only(WindowInsetsSides.End),
+                                )
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
 
                     @Composable
                     fun DestinationSurface(destination: AppDestination) {
@@ -852,14 +939,10 @@ internal fun MusicaAppRoot(
                         }
                     }
 
-                    val opticalBackdropActive = appHazeSourceActive && isRenderEffectGlassSupported()
-                    val rootHazeSourceActive = shouldActivateRootHazeSource(
-                        appHazeSourceActive = appHazeSourceActive,
-                        renderEffectSupported = isRenderEffectGlassSupported(),
-                        showWideRail = showWideRail,
-                        hasModalOverlay = hasModalOverlay,
-                        hasActiveSnackbar = snackbarHostState.currentSnackbarData != null,
-                    )
+                    val opticalBackdropActive = firstFramePainted &&
+                        appHazeSourceActive &&
+                        !settings.glassPerformanceMode &&
+                        isRenderEffectGlassSupported()
                     val backdropFloor = if (darkBottomChrome) Color.Black else MaterialTheme.colorScheme.background
                     Box(
                         modifier = Modifier
@@ -873,7 +956,7 @@ internal fun MusicaAppRoot(
                             )
                             .then(if (rootHazeSourceActive) Modifier.hazeSource(state = hazeState) else Modifier),
                     ) {
-                        if (predictiveBackProgress.value > 0.002f && previousDestination != null) {
+                        if (predictiveBackProgress.value > 0.002f && previousDestination != null && !isRouteTransitionRunning) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -895,13 +978,11 @@ internal fun MusicaAppRoot(
                             }
                         }
 
-                        AnimatedContent(
-                            targetState = activeDestination,
+                        destinationTransition.AnimatedContent(
                             contentKey = { it.key },
                             transitionSpec = {
                                 val tabSwap = initialState is AppDestination.Tab && targetState is AppDestination.Tab
-                                val instantPop = skipNextPopAnim && targetState.depth < initialState.depth
-                                if (instantPop) skipNextPopAnim = false
+                                val instantPop = targetState.depth < initialState.depth && skipNextPopAnim.getAndSet(false)
                                 when {
                                     effectiveReduceAnimation || tabSwap || instantPop -> {
                                         EnterTransition.None togetherWith ExitTransition.None
@@ -944,7 +1025,6 @@ internal fun MusicaAppRoot(
                                         shadowElevation = 18.dp.toPx() * p
                                     }
                                 },
-                            label = "app_destination_transition",
                         ) { destination ->
                             Box(
                                 modifier = Modifier
@@ -991,8 +1071,13 @@ internal fun MusicaAppRoot(
                     }
                 }
             }
+            }
 
-            val activeOverlayHazeState = if (nowPlayingOpen) playerHazeState else hazeState
+            val activeOverlayHazeState: HazeState? = when {
+                nowPlayingOpen -> if (playerHazeSourceActive) playerHazeState else null
+                rootHazeSourceActive -> hazeState
+                else -> null
+            }
 
             if (nowPlayingMounted) {
                 Box(modifier = Modifier.fillMaxSize().then(hideBehindModal)) {
@@ -1003,10 +1088,7 @@ internal fun MusicaAppRoot(
                         settings = settings,
                         effectiveReduceAnimation = effectiveReduceAnimation,
                         audioOutputSnapshot = audioOutputSnapshot,
-                        playerHazeState = if (
-                            settings.frostedGlassEnabled &&
-                            (hasModalOverlay || snackbarHostState.currentSnackbarData != null)
-                        ) {
+                        playerHazeState = if (playerHazeSourceActive) {
                             playerHazeState
                         } else {
                             null
