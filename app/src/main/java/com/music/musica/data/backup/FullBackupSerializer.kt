@@ -278,6 +278,13 @@ object FullBackupSerializer {
     internal const val MAX_HISTORY_COUNT = 100_000
     internal const val MAX_ARTISTS_COUNT = 10_000
     internal const val MAX_COLLECTIONS_COUNT = 10_000
+    private val V2_COLLECTION_ARRAY_KEYS = setOf(
+        "songs",
+        "playlists",
+        "playHistory",
+        "subscribedArtists",
+        "savedCollections",
+    )
 
     /**
      * Reads UTF-8 text from [input] in bounded chunks, aborting immediately with
@@ -349,7 +356,13 @@ object FullBackupSerializer {
         val obj = element as? JsonObject
             ?: throw IllegalArgumentException("Backup JSON must be an object")
 
-        val version = (obj["schemaVersion"] as? JsonPrimitive)?.intOrNull
+        val version: Int? = if (obj.containsKey("schemaVersion")) {
+            val rawVer = obj["schemaVersion"] as? JsonPrimitive
+            val parsedVer = if (rawVer != null && !rawVer.isString) rawVer.intOrNull else null
+            parsedVer ?: throw IllegalArgumentException("Invalid backup schemaVersion")
+        } else {
+            null
+        }
         if (version != null && version > MusicaBackupV2.SCHEMA_VERSION) {
             throw UnsupportedBackupVersionException(version, MusicaBackupV2.SCHEMA_VERSION)
         }
@@ -357,8 +370,14 @@ object FullBackupSerializer {
             throw IllegalArgumentException("Invalid backup schemaVersion: $version")
         }
 
-        return if (version == MusicaBackupV2.SCHEMA_VERSION || obj.containsKey("settings")) {
-            parseResilientV2(obj, version ?: MusicaBackupV2.SCHEMA_VERSION)
+        val settingsNode = obj["settings"] as? JsonObject
+        val hasKnownNestedSettings = settingsNode != null && settingsNode.keys.any { it in KNOWN_V1_SETTINGS_KEYS }
+        val hasV2CollectionArray = V2_COLLECTION_ARRAY_KEYS.any { obj[it] is JsonArray }
+        val isV2Shape = version == MusicaBackupV2.SCHEMA_VERSION ||
+            (version == null && (hasKnownNestedSettings || hasV2CollectionArray))
+
+        return if (isV2Shape) {
+            parseResilientV2(obj, MusicaBackupV2.SCHEMA_VERSION)
         } else {
             if (obj.keys.none { it in KNOWN_V1_SETTINGS_KEYS }) {
                 throw IllegalArgumentException("Unrecognized backup JSON format")
@@ -626,7 +645,13 @@ object FullBackupSerializer {
     ): BackupImportResult = when (parsed) {
         is ParsedBackup.SettingsOnlyV1 -> {
             try {
-                settings.restoreFrom(parsed.settings)
+                val previousSettings = runCatching { settings.readCurrent() }.getOrNull()
+                val effectiveSettings = if (previousSettings?.onboardingCompleted == true && !parsed.settings.onboardingCompleted) {
+                    parsed.settings.copy(onboardingCompleted = true)
+                } else {
+                    parsed.settings
+                }
+                settings.restoreFrom(effectiveSettings)
                 BackupImportResult.Success(
                     schemaVersion = 1,
                     mode = mode,
@@ -635,7 +660,7 @@ object FullBackupSerializer {
                     historyImported = 0,
                     artistsImported = 0,
                     collectionsImported = 0,
-                    restoredLanguage = parsed.settings.appLanguage,
+                    restoredLanguage = effectiveSettings.appLanguage,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -672,8 +697,12 @@ object FullBackupSerializer {
             data.exportedAtMs,
         )
         try {
+            val effectiveOnboarding = data.settings.onboardingCompleted || (previousSettings?.onboardingCompleted == true)
             settings.restoreFrom(
-                restored = data.settings.copy(memberSinceMs = restoredMemberSince),
+                restored = data.settings.copy(
+                    memberSinceMs = restoredMemberSince,
+                    onboardingCompleted = effectiveOnboarding,
+                ),
                 exactMemberSinceOverwrite = false,
             )
             settingsApplied = true

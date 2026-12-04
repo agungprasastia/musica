@@ -3,7 +3,6 @@ package com.music.musica.core.auth
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.core.content.edit
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -55,14 +54,17 @@ enum class AuthStoreNotice {
 
 internal interface AuthKeyValueStore {
     fun getString(key: String): String?
-    fun putString(key: String, value: String)
-    fun remove(key: String)
-    fun removeAll(vararg keys: String) {
-        keys.forEach(::remove)
+    fun putString(key: String, value: String): Boolean
+    fun remove(key: String): Boolean
+    fun removeAll(vararg keys: String): Boolean {
+        var ok = true
+        keys.forEach { if (!remove(it)) ok = false }
+        return ok
     }
-    fun putStringAndRemove(putKey: String, putValue: String, vararg removeKeys: String) {
-        putString(putKey, putValue)
-        removeKeys.forEach(::remove)
+    fun putStringAndRemove(putKey: String, putValue: String, vararg removeKeys: String): Boolean {
+        var ok = putString(putKey, putValue)
+        removeKeys.forEach { if (!remove(it)) ok = false }
+        return ok
     }
 }
 
@@ -77,34 +79,30 @@ internal interface AuthCryptoEngine {
     fun resetInvalidatedKey(): Boolean = false
 }
 
+// Uses raw Editor.commit() instead of core-ktx prefs.edit(commit = true) because core-ktx
+// returns Unit and discards the Boolean durability result needed on full-disk failures.
+@SuppressLint("ApplySharedPref", "UseKtx")
 private class SharedPrefsAuthStore(
     private val prefs: SharedPreferences,
 ) : AuthKeyValueStore {
     override fun getString(key: String): String? = prefs.getString(key, null)
 
-    @SuppressLint("ApplySharedPref")
-    override fun putString(key: String, value: String) {
-        prefs.edit(commit = true) { putString(key, value) }
+    override fun putString(key: String, value: String): Boolean =
+        prefs.edit().putString(key, value).commit()
+
+    override fun remove(key: String): Boolean =
+        prefs.edit().remove(key).commit()
+
+    override fun removeAll(vararg keys: String): Boolean {
+        val editor = prefs.edit()
+        keys.forEach(editor::remove)
+        return editor.commit()
     }
 
-    @SuppressLint("ApplySharedPref")
-    override fun remove(key: String) {
-        prefs.edit(commit = true) { remove(key) }
-    }
-
-    @SuppressLint("ApplySharedPref")
-    override fun removeAll(vararg keys: String) {
-        prefs.edit(commit = true) {
-            keys.forEach(::remove)
-        }
-    }
-
-    @SuppressLint("ApplySharedPref")
-    override fun putStringAndRemove(putKey: String, putValue: String, vararg removeKeys: String) {
-        prefs.edit(commit = true) {
-            putString(putKey, putValue)
-            removeKeys.forEach(::remove)
-        }
+    override fun putStringAndRemove(putKey: String, putValue: String, vararg removeKeys: String): Boolean {
+        val editor = prefs.edit().putString(putKey, putValue)
+        removeKeys.forEach(editor::remove)
+        return editor.commit()
     }
 }
 
@@ -231,23 +229,59 @@ private class AndroidKeystoreCryptoEngine(
 class KeystoreAuthStore internal constructor(
     private val store: AuthKeyValueStore,
     private val crypto: AuthCryptoEngine,
+    eagerLoad: Boolean = true,
 ) {
-    constructor(context: Context) : this(
+    constructor(context: Context, eagerLoad: Boolean = true) : this(
         store = SharedPrefsAuthStore(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)),
         crypto = AndroidKeystoreCryptoEngine(),
+        eagerLoad = eagerLoad,
     )
 
     private val stateLock = Any()
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
+    @Volatile
+    private var loaded = false
+
+    private val _isLoaded = MutableStateFlow(eagerLoad)
+    val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
+
     private val _notice = MutableStateFlow<AuthStoreNotice?>(null)
     val notice: StateFlow<AuthStoreNotice?> = _notice.asStateFlow()
 
-    private val _session = MutableStateFlow(loadSession())
+    private val _session = MutableStateFlow<GoogleSession?>(null)
     val session: StateFlow<GoogleSession?> = _session.asStateFlow()
 
     @Volatile
-    private var cachedVisitorData: String? = loadVisitorData()
+    private var cachedVisitorData: String? = null
+
+    init {
+        if (eagerLoad) {
+            ensureLoaded()
+        }
+    }
+
+    /**
+     * Loads persisted session & visitorData from SharedPreferences + Android Keystore once.
+     * Safe to call on a background dispatcher during app startup so `Application.onCreate()`
+     * never blocks the Main thread on Keystore2 Binder IPC or disk I/O.
+     */
+    fun ensureLoaded() {
+        if (loaded) return
+        synchronized(stateLock) {
+            ensureLoadedLocked()
+        }
+    }
+
+    private fun ensureLoadedLocked() {
+        if (loaded) return
+        _session.value = loadSession()
+        cachedVisitorData = loadVisitorData()
+        _isLoaded.value = true
+        // Publish loaded = true LAST so lock-free fast-path readers in ensureLoaded()
+        // never observe partially initialized session/visitorData state.
+        loaded = true
+    }
 
     val currentCookie: String?
         get() = _session.value?.cookie?.takeIf { it.isNotBlank() }
@@ -311,6 +345,7 @@ class KeystoreAuthStore internal constructor(
      * emits [AuthStoreNotice.SESSION_SAVE_FAILED] without deleting the Keystore key.
      */
     fun saveSession(session: GoogleSession): Boolean = synchronized(stateLock) {
+        ensureLoadedLocked()
         val raw = json.encodeToString(session)
         val encrypted = runCatching { encryptWithInvalidationRecovery(raw) }.getOrElse { err ->
             Log.e(TAG, "Failed to encrypt session; preserving previous session", err)
@@ -324,14 +359,20 @@ class KeystoreAuthStore internal constructor(
         val prevSessionVisitor = prevSession?.visitorData?.trim()?.takeIf { it.isNotBlank() }
         val shouldClearVisitorKeys = switchedAccount || (incomingVisitor != null && incomingVisitor != prevSessionVisitor)
 
-        if (shouldClearVisitorKeys) {
+        val committed = if (shouldClearVisitorKeys) {
             store.putStringAndRemove(KEY_SESSION, encrypted, KEY_VISITOR_DATA_ENC, KEY_LEGACY_VISITOR_DATA)
-            cachedVisitorData = incomingVisitor
         } else {
             store.putString(KEY_SESSION, encrypted)
-            if (cachedVisitorData.isNullOrBlank() && incomingVisitor != null) {
-                cachedVisitorData = incomingVisitor
-            }
+        }
+        if (!committed) {
+            Log.e(TAG, "Failed to persist encrypted session to disk; preserving previous session")
+            _notice.value = AuthStoreNotice.SESSION_SAVE_FAILED
+            return@synchronized false
+        }
+        if (shouldClearVisitorKeys) {
+            cachedVisitorData = incomingVisitor
+        } else if (cachedVisitorData.isNullOrBlank() && incomingVisitor != null) {
+            cachedVisitorData = incomingVisitor
         }
         _session.value = session
         true
@@ -345,6 +386,7 @@ class KeystoreAuthStore internal constructor(
         profile: AccountProfile,
         expectedCookie: String? = null,
     ) = synchronized(stateLock) {
+        ensureLoadedLocked()
         val current = _session.value ?: return@synchronized
         if (expectedCookie != null && current.cookie != expectedCookie) {
             Log.w(TAG, "Ignoring stale profile update; active session cookie changed")
@@ -354,6 +396,7 @@ class KeystoreAuthStore internal constructor(
     }
 
     fun saveVisitorData(visitorData: String) = synchronized(stateLock) {
+        ensureLoadedLocked()
         val clean = visitorData.trim()
         if (clean.isBlank()) return@synchronized
         val encrypted = runCatching { encryptWithInvalidationRecovery(clean) }.getOrElse { err ->
@@ -377,6 +420,8 @@ class KeystoreAuthStore internal constructor(
         store.removeAll(KEY_SESSION, KEY_VISITOR_DATA_ENC, KEY_LEGACY_VISITOR_DATA)
         cachedVisitorData = null
         _session.value = null
+        _isLoaded.value = true
+        loaded = true
     }
 
     private fun loadSession(): GoogleSession? {
@@ -425,7 +470,9 @@ class KeystoreAuthStore internal constructor(
                 null
             }
             if (!decrypted.isNullOrBlank()) {
-                store.remove(KEY_LEGACY_VISITOR_DATA)
+                if (store.getString(KEY_LEGACY_VISITOR_DATA) != null) {
+                    store.remove(KEY_LEGACY_VISITOR_DATA)
+                }
                 return decrypted
             }
             if (decrypted != null) {

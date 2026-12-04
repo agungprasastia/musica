@@ -216,4 +216,44 @@ class MusicaDatabaseSafetyNetTest {
         assertFalse(MusicaDatabase.recoveredFromMigrationFailure)
         assertFalse(MusicaDatabase.consumeRecoveredFromMigrationFailure())
     }
+
+    @Test
+    fun safeMigrationOpenHelper_recoversFromCanonicalDatabaseDiskImageMalformedSqliteException() {
+        val tmpDir = Files.createTempDirectory("musica_db_malformed").toFile()
+        try {
+            val dbFile = File(tmpDir, "musica.db").apply { writeText("corrupt-bytes") }
+            val dummyDb = Proxy.newProxyInstance(
+                SupportSQLiteDatabase::class.java.classLoader,
+                arrayOf(SupportSQLiteDatabase::class.java),
+            ) { _, _, _ -> null } as SupportSQLiteDatabase
+
+            var attempts = 0
+            val delegate = object : SupportSQLiteOpenHelper {
+                override val databaseName: String = "musica.db"
+                override fun setWriteAheadLoggingEnabled(enabled: Boolean) = Unit
+                override val writableDatabase: SupportSQLiteDatabase
+                    get() {
+                        attempts++
+                        if (attempts == 1) throw sqliteException("database disk image is malformed (code 11 SQLITE_CORRUPT)")
+                        return dummyDb
+                    }
+                override val readableDatabase: SupportSQLiteDatabase get() = writableDatabase
+                override fun close() = Unit
+            }
+
+            var recovered = false
+            val safe = SafeMigrationOpenHelper(
+                delegate = delegate,
+                dbFileProvider = { dbFile },
+                onRecovered = { recovered = true },
+                onError = { _, _ -> },
+            )
+
+            assertSame(dummyDb, safe.writableDatabase)
+            assertTrue("Canonical 'database disk image is malformed' must trigger corruption recovery", recovered)
+            assertEquals(2, attempts)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

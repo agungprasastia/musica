@@ -643,4 +643,56 @@ class FullBackupSerializerTest {
         assertEquals(FullBackupSerializer.MAX_PLAYLIST_TRACKS_COUNT, parsed.data.playlists.first().trackVideoIds.size)
         assertEquals(50, parsed.skippedEntries)
     }
+
+    @Test
+    fun parse_rejectsMalformedNonIntSchemaVersionAndUnrelatedSettingsJson() {
+        val invalidPayloads = listOf(
+            """{"schemaVersion": 3.0, "settings": {}}""",
+            """{"schemaVersion": "3", "settings": {}}""",
+            """{"schemaVersion": 9999999999, "settings": {}}""",
+            """{"settings": {"editor.fontSize": 14}}""",
+            """{"settings": "off"}""",
+            """{"schemaVersion": 1, "settings": {}}""",
+        )
+        for (payload in invalidPayloads) {
+            var threw = false
+            try {
+                FullBackupSerializer.parse(payload)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Must reject invalid/unrelated backup payload: $payload", threw)
+        }
+    }
+
+    @Test
+    fun import_preservesOnboardingCompletedWhenBackupOmitsOrClearsIt() = runTest {
+        val db = FakeDbGateway()
+        val settings = FakeSettingsGateway(current = UserSettings(onboardingCompleted = true))
+
+        val v1Result = FullBackupSerializer.importWithGateways(
+            db = db,
+            settings = settings,
+            rawJson = """{"equalizerEnabled":true,"equalizerMode":"MANUAL"}""",
+            mode = BackupImportMode.MERGE,
+        )
+        assertTrue(v1Result is BackupImportResult.Success)
+        assertTrue("Partial V1 backup must not eject an already-onboarded user", settings.current.onboardingCompleted)
+        assertTrue(settings.current.equalizerEnabled)
+
+        val v2Json = FullBackupSerializer.encodeV2(
+            MusicaBackupV2(
+                settings = UserSettings(onboardingCompleted = false, frostedGlassEnabled = false),
+            ),
+        )
+        val v2Result = FullBackupSerializer.importWithGateways(
+            db = db,
+            settings = settings,
+            rawJson = v2Json,
+            mode = BackupImportMode.MERGE,
+        )
+        assertTrue(v2Result is BackupImportResult.Success)
+        assertTrue("V2 backup with onboardingCompleted=false must keep onboarded user inside app", settings.current.onboardingCompleted)
+        assertFalse(settings.current.frostedGlassEnabled)
+    }
 }

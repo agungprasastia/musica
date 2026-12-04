@@ -10,18 +10,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.AEADBadTagException
 
 class KeystoreAuthStoreUnitTest {
 
     private class InMemoryStore : AuthKeyValueStore {
         val data = linkedMapOf<String, String>()
+        var commitResult: Boolean = true
+        var removeCalls = 0
         override fun getString(key: String): String? = data[key]
-        override fun putString(key: String, value: String) {
+        override fun putString(key: String, value: String): Boolean {
+            if (!commitResult) return false
             data[key] = value
+            return true
         }
-        override fun remove(key: String) {
+        override fun remove(key: String): Boolean {
+            removeCalls++
+            if (!commitResult) return false
             data.remove(key)
+            return true
         }
     }
 
@@ -255,5 +265,103 @@ class KeystoreAuthStoreUnitTest {
         afterCrash.saveSession(GoogleSession(cookie = "SAPISID=acct_2"))
         val id2 = afterCrash.authIdentityKey()
         assertNotEquals(id1, id2)
+    }
+
+    @Test
+    fun diskCommitFailure_preservesPreviousSessionAndEmitsNotice() {
+        val kv = InMemoryStore()
+        val crypto = FakeCrypto()
+        val store = KeystoreAuthStore(kv, crypto)
+
+        val original = GoogleSession(cookie = "SAPISID=original_1; SID=s1", visitorData = "vis_old")
+        assertTrue(store.saveSession(original))
+
+        kv.commitResult = false
+        val incoming = GoogleSession(cookie = "SAPISID=new_2; SID=s2", visitorData = "vis_new")
+        assertFalse("Full-disk SharedPreferences.commit()=false must return false", store.saveSession(incoming))
+        assertEquals("Previous session must remain intact on commit failure", original.cookie, store.currentCookie)
+        assertEquals(AuthStoreNotice.SESSION_SAVE_FAILED, store.notice.value)
+    }
+
+    @Test
+    fun lazyLoadDefersKeystoreDecryptUntilEnsureLoadedAndSkipsRedundantLegacyRemove() {
+        val kv = InMemoryStore()
+        val writerCrypto = FakeCrypto()
+        val writer = KeystoreAuthStore(kv, writerCrypto)
+        assertTrue(writer.saveSession(GoogleSession(cookie = "SAPISID=lazy_sid", visitorData = "vis_1")))
+        writer.saveVisitorData("vis_rotated")
+        kv.removeCalls = 0
+
+        val readerCrypto = FakeCrypto()
+        val lazyStore = KeystoreAuthStore(kv, readerCrypto, eagerLoad = false)
+        assertEquals("Lazy constructor must not run Keystore decrypt synchronously", 0, readerCrypto.decryptCalls)
+        assertNull(lazyStore.session.value)
+
+        lazyStore.ensureLoaded()
+        assertEquals("SAPISID=lazy_sid", lazyStore.currentCookie)
+        assertEquals("vis_rotated", lazyStore.getVisitorData())
+        assertEquals("Must skip blocking remove() when legacy plaintext key is absent", 0, kv.removeCalls)
+        val decryptsAfterFirst = readerCrypto.decryptCalls
+        assertTrue(decryptsAfterFirst >= 2)
+
+        // Idempotent second call must not re-decrypt
+        lazyStore.ensureLoaded()
+        assertEquals(decryptsAfterFirst, readerCrypto.decryptCalls)
+    }
+
+    @Test
+    fun ensureLoaded_blocksConcurrentCallersUntilDecryptionPublishesSessionAndVisitorData() {
+        val kv = InMemoryStore()
+        val writer = KeystoreAuthStore(kv, FakeCrypto())
+        assertTrue(writer.saveSession(GoogleSession(cookie = "SAPISID=race_sid", visitorData = "vis_race_0")))
+        writer.saveVisitorData("vis_race_1")
+
+        val enteredDecrypt = CountDownLatch(1)
+        val releaseDecrypt = CountDownLatch(1)
+        val blockingCrypto = object : AuthCryptoEngine {
+            private val delegate = FakeCrypto()
+            override fun encrypt(plainText: String): String = delegate.encrypt(plainText)
+            override fun decrypt(encoded: String): String {
+                enteredDecrypt.countDown()
+                assertTrue(releaseDecrypt.await(5, TimeUnit.SECONDS))
+                return delegate.decrypt(encoded)
+            }
+            override fun resetInvalidatedKey(): Boolean = delegate.resetInvalidatedKey()
+        }
+
+        val lazyStore = KeystoreAuthStore(kv, blockingCrypto, eagerLoad = false)
+        assertFalse(lazyStore.isLoaded.value)
+
+        val t1Error = AtomicReference<Throwable?>(null)
+        val t2Cookie = AtomicReference<String?>(null)
+        val t2Visitor = AtomicReference<String?>(null)
+        val t2Loaded = AtomicReference<Boolean?>(null)
+
+        val t1 = Thread {
+            runCatching { lazyStore.ensureLoaded() }.onFailure { t1Error.set(it) }
+        }
+        t1.start()
+        assertTrue("Thread 1 must enter Keystore decrypt", enteredDecrypt.await(5, TimeUnit.SECONDS))
+
+        val t2Done = CountDownLatch(1)
+        val t2 = Thread {
+            lazyStore.ensureLoaded()
+            t2Cookie.set(lazyStore.currentCookie)
+            t2Visitor.set(lazyStore.getVisitorData())
+            t2Loaded.set(lazyStore.isLoaded.value)
+            t2Done.countDown()
+        }
+        t2.start()
+
+        // Thread 2 must wait while Thread 1 is mid-decrypt (cannot bypass via premature loaded=true).
+        assertFalse("Concurrent ensureLoaded() must block until decryption finishes", t2Done.await(120, TimeUnit.MILLISECONDS))
+
+        releaseDecrypt.countDown()
+        t1.join(5_000)
+        t2.join(5_000)
+        assertNull(t1Error.get())
+        assertEquals("SAPISID=race_sid", t2Cookie.get())
+        assertEquals("vis_race_1", t2Visitor.get())
+        assertEquals(true, t2Loaded.get())
     }
 }

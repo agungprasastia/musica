@@ -231,4 +231,33 @@ class SettingsStoreTest {
         store.restoreFrom(UserSettings(wifiOnlyDownloads = false))
         assertFalse(store.readWifiOnlyDownloadsSync())
     }
+
+    @Test
+    fun transientIoExceptionAfterPersistedEmission_doesNotOverwriteWifiOnlyMirror() = runTest {
+        val prefsKey = androidx.datastore.preferences.core.booleanPreferencesKey("wifi_only_downloads")
+        val mirror = object : WifiOnlyDownloadsMirror {
+            var stored: Boolean? = null
+            override fun hasValue(): Boolean = stored != null
+            override fun read(defaultWhenUnset: Boolean): Boolean = stored ?: defaultWhenUnset
+            override fun write(enabled: Boolean) { stored = enabled }
+        }
+        val flakyDataStore = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = flow {
+                emit(androidx.datastore.preferences.core.preferencesOf(prefsKey to true))
+                throw IOException("Transient read error")
+            }
+
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+                throw IOException("Read-only")
+        }
+
+        val store = SettingsStore(flakyDataStore, wifiOnlyMirror = mirror)
+        val emitted = mutableListOf<UserSettings>()
+        store.settings.collect { emitted += it }
+
+        assertEquals(2, emitted.size)
+        assertTrue("First persisted emission sets mirror = true", emitted[0].wifiOnlyDownloads)
+        assertTrue("Transient IOException must keep mirrored wifiOnlyDownloads=true instead of failing open", emitted[1].wifiOnlyDownloads)
+        assertTrue("Transient IOException must NOT clobber persisted wifiOnlyMirror with false", store.readWifiOnlyDownloadsSync())
+    }
 }

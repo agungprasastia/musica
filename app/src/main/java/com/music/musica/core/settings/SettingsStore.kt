@@ -200,16 +200,20 @@ class SettingsStore internal constructor(
     }
 
     val settings: Flow<UserSettings> = dataStore.data
+        .map { prefs -> prefs to true }
         .catch { err ->
             if (err is IOException) {
-                emit(emptyPreferences())
+                emit(emptyPreferences() to false)
             } else {
                 throw err
             }
         }
-        .map { prefs ->
-            val wifiOnly = prefs[Keys.WIFI_ONLY_DOWNLOADS] ?: false
-            syncWifiOnlyMirror(wifiOnly)
+        .map { (prefs, isPersisted) ->
+            val wifiOnly = if (isPersisted) {
+                (prefs[Keys.WIFI_ONLY_DOWNLOADS] ?: false).also { syncWifiOnlyMirror(it) }
+            } else {
+                wifiOnlyMirror?.takeIf { it.hasValue() }?.read(defaultWhenUnset = true) ?: false
+            }
             val enabledRaw = prefs[Keys.ENABLED_LYRICS]
         val migratedV2 = prefs[Keys.LYRICS_SOURCES_MIGRATED_V2] ?: false
         val enabledLyrics = if (enabledRaw == null) {
@@ -267,7 +271,7 @@ class SettingsStore internal constructor(
                 ?: AudioQuality.MEDIUM,
             downloadQuality = prefs[Keys.DOWNLOAD_QUALITY]?.let { runCatching { AudioQuality.valueOf(it) }.getOrNull() }
                 ?: AudioQuality.HIGH,
-            wifiOnlyDownloads = prefs[Keys.WIFI_ONLY_DOWNLOADS] ?: false,
+            wifiOnlyDownloads = wifiOnly,
             syncPlaybackHistoryToYtm = prefs[Keys.SYNC_PLAYBACK_HISTORY_YTM] ?: true,
             crossfadeSeconds = (prefs[Keys.CROSSFADE_SECONDS] ?: 0).coerceIn(0, 12),
             skipSilence = prefs[Keys.SKIP_SILENCE] ?: false,

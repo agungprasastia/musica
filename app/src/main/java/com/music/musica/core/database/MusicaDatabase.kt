@@ -124,7 +124,6 @@ abstract class MusicaDatabase : RoomDatabase() {
         }
 
         const val DB_NAME = "musica.db"
-        private const val TAG = "MusicaDatabase"
 
         @Volatile
         var recoveredFromMigrationFailure: Boolean = false
@@ -229,7 +228,9 @@ internal class SafeMigrationOpenHelper(
             is SQLiteException -> {
                 val transientMsg = msg.contains("locked", ignoreCase = true) ||
                     msg.contains("busy", ignoreCase = true) ||
-                    msg.contains("disk", ignoreCase = true) ||
+                    msg.contains("disk i/o", ignoreCase = true) ||
+                    msg.contains("disk full", ignoreCase = true) ||
+                    msg.contains("disk is full", ignoreCase = true) ||
                     msg.contains("full", ignoreCase = true) ||
                     msg.contains("no space", ignoreCase = true) ||
                     msg.contains("permission", ignoreCase = true) ||
