@@ -329,6 +329,7 @@ internal class AppContainerViewModelDeps(
         override val loadedSettings: StateFlow<UserSettings?> get() = container.loadedSettings
         override val settings: StateFlow<UserSettings> get() = container.settingsState
         override val authSession: StateFlow<GoogleSession?> get() = container.authStore.session
+        override val authLoaded: StateFlow<Boolean> get() = container.authStore.isLoaded
         override val authNotice: StateFlow<AuthStoreNotice?> get() = container.authStore.notice
         override val networkType: StateFlow<NetworkType> get() = container.networkMonitor.networkType
         override val availableUpdate: StateFlow<UpdateInfo?> get() = container.updateChecker.availableUpdate
@@ -371,6 +372,7 @@ internal class AppContainerViewModelDeps(
         override fun clearNetworkSessionCaches() {
             container.innertubeClient.clearSessionScope()
             container.playbackTracker.reset()
+            container.autoplayController.clearSessionHistory()
         }
         override fun clearStreamAndBrowseCaches() {
             container.ytMusicRepository.clearCache()

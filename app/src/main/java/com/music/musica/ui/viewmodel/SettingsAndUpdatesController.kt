@@ -45,7 +45,7 @@ class SettingsAndUpdatesController(
     private val getString: (Int, Array<out Any>) -> String,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val eqPersistDebounceMs: Long = DEFAULT_EQ_PERSIST_DEBOUNCE_MS,
-    private val onBackupReplaced: () -> Unit = {},
+    private val onBackupReplaced: (AppLanguage) -> Unit = {},
     private val onLiveEqPreview: (enabled: Boolean, curve: EqCurve, balance: Float) -> Unit = { enabled, curve, balance ->
         MusicaPlaybackService.applyLiveEqualizerPreview(enabled, curve, balance)
     },
@@ -64,6 +64,28 @@ class SettingsAndUpdatesController(
 
     private val _downloadCacheBytes = MutableStateFlow(0L)
     val downloadCacheBytes: StateFlow<Long> = _downloadCacheBytes.asStateFlow()
+
+    private val _pendingBackupImport = MutableStateFlow<ParsedBackup.FullV2?>(null)
+    val pendingBackupImport: StateFlow<ParsedBackup.FullV2?> = _pendingBackupImport.asStateFlow()
+
+    private val _backupNotice = MutableStateFlow<String?>(null)
+    val backupNotice: StateFlow<String?> = _backupNotice.asStateFlow()
+
+    fun setPendingBackupImport(parsed: ParsedBackup.FullV2) {
+        _pendingBackupImport.value = parsed
+    }
+
+    fun clearPendingBackupImport() {
+        _pendingBackupImport.value = null
+    }
+
+    fun postBackupNotice(message: String) {
+        _backupNotice.value = message
+    }
+
+    fun consumeBackupNotice() {
+        _backupNotice.value = null
+    }
 
     private data class LiveEqOverlay(
         val enabled: Boolean? = null,
@@ -377,8 +399,9 @@ class SettingsAndUpdatesController(
         raw: String,
         mode: BackupImportMode = BackupImportMode.MERGE,
     ): BackupImportResult {
+        val prevLanguage = port.settings.value.appLanguage
         val result = withContext(ioDispatcher) { port.importBackupJson(raw, mode) }
-        handlePostBackupImport(result, mode)
+        handlePostBackupImport(result, mode, prevLanguage)
         return result
     }
 
@@ -386,17 +409,24 @@ class SettingsAndUpdatesController(
         parsed: ParsedBackup,
         mode: BackupImportMode = BackupImportMode.MERGE,
     ): BackupImportResult {
+        val prevLanguage = port.settings.value.appLanguage
         val result = withContext(ioDispatcher) { port.importParsedBackup(parsed, mode) }
-        handlePostBackupImport(result, mode)
+        handlePostBackupImport(result, mode, prevLanguage)
         return result
     }
 
-    private fun handlePostBackupImport(result: BackupImportResult, mode: BackupImportMode) {
+    private fun handlePostBackupImport(
+        result: BackupImportResult,
+        mode: BackupImportMode,
+        prevLanguage: AppLanguage,
+    ) {
         if (result is BackupImportResult.Success) {
             cancelAllEqDebounceJobs()
             liveEqOverlay.value = LiveEqOverlay()
             if (mode == BackupImportMode.REPLACE) {
-                onBackupReplaced()
+                onBackupReplaced(result.restoredLanguage)
+            } else if (result.restoredLanguage != prevLanguage) {
+                onLanguageChanged(result.restoredLanguage)
             }
         }
     }

@@ -130,22 +130,27 @@ class MainViewModel internal constructor(
         },
         getString = { resId, args -> deps.getString(resId, *args) },
         ioDispatcher = ioDispatcher,
-        onBackupReplaced = {
+        onBackupReplaced = { restoredLanguage ->
+            val resolvedTag = restoredLanguage.tag.ifBlank { java.util.Locale.getDefault().language }
             detailAndLibrary.onBackupReplaced()
             browseFeed.reloadForContextChange(
                 clearTopPicksCache = true,
                 includeExplore = true,
+                languageTagOverride = resolvedTag,
             )
         },
     )
 
     private val authTransitionMutex = Mutex()
     private val authTransitionSeq = AtomicLong(0L)
+    @Volatile
+    private var startupSettled = false
 
     private val _databaseRecoveredNotice = MutableStateFlow(false)
     val databaseRecoveredNotice: StateFlow<Boolean> = _databaseRecoveredNotice.asStateFlow()
 
     val settings get() = settingsAndUpdates.settings
+    val authLoaded get() = deps.settingsAndUpdates.authLoaded
 
     // ---- Exposed StateFlows & Unified Navigator ----
 
@@ -159,6 +164,8 @@ class MainViewModel internal constructor(
     val updateDownloadState get() = settingsAndUpdates.updateDownloadState
     val checkingUpdate get() = settingsAndUpdates.checkingUpdate
     val showUpdateDialog get() = settingsAndUpdates.showUpdateDialog
+    val pendingBackupImport get() = settingsAndUpdates.pendingBackupImport
+    val backupNotice get() = settingsAndUpdates.backupNotice
     val audioCacheBytes get() = settingsAndUpdates.audioCacheBytes
     val downloadCacheBytes get() = settingsAndUpdates.downloadCacheBytes
 
@@ -200,6 +207,7 @@ class MainViewModel internal constructor(
     val searchHasMore get() = search.searchHasMore
     val searchLoadingMore get() = search.searchLoadingMore
     val searchLoadMoreError get() = search.searchLoadMoreError
+    val homeLoadingMore get() = browseFeed.homeLoadingMore
     val homeLoadMoreError get() = browseFeed.homeLoadMoreError
 
     val lyricsState get() = lyrics.lyricsState
@@ -212,6 +220,7 @@ class MainViewModel internal constructor(
     init {
         viewModelScope.launch {
             deps.settingsAndUpdates.awaitStartupReady()
+            startupSettled = true
             deps.player.connect()
             refreshAccountProfileOnly()
             loadedSettings.filterNotNull().first()
@@ -277,6 +286,8 @@ class MainViewModel internal constructor(
         viewModelScope.launch {
             authTransitionMutex.withLock {
                 if (authTransitionSeq.get() != seq) return@withLock
+                deps.settingsAndUpdates.awaitStartupReady()
+                if (authTransitionSeq.get() != seq) return@withLock
                 val prevCookie = deps.settingsAndUpdates.currentCookie
                 val switchingAccount = deps.settingsAndUpdates.isSignedIn && prevCookie != cleanCookie
                 val reason = if (switchingAccount) "switch" else "signin"
@@ -321,15 +332,21 @@ class MainViewModel internal constructor(
                     return@withLock
                 }
 
-                deps.settingsAndUpdates.adoptSessionScope(
-                    cookie = cleanCookie,
-                    dataSyncId = captured.dataSyncId,
-                    pageId = captured.delegatedSessionId,
-                    authUser = captured.authUser,
-                    visitorData = captured.visitorData,
-                    clientVersion = captured.clientVersion,
-                    loggedIn = true,
-                )
+                if (!captured.delegatedSessionId.isNullOrBlank() ||
+                    !captured.dataSyncId.isNullOrBlank() ||
+                    !captured.authUser.isNullOrBlank() ||
+                    !captured.clientVersion.isNullOrBlank()
+                ) {
+                    deps.settingsAndUpdates.adoptSessionScope(
+                        cookie = cleanCookie,
+                        dataSyncId = captured.dataSyncId,
+                        pageId = captured.delegatedSessionId,
+                        authUser = captured.authUser,
+                        visitorData = captured.visitorData,
+                        clientVersion = captured.clientVersion,
+                        loggedIn = true,
+                    )
+                }
                 // Notify stream sources ONLY after saveSession + adoptSessionScope so InnerTubeX
                 // prewarm runs with the NEW account's cookie & visitorData (#14).
                 deps.settingsAndUpdates.notifyStreamSessionChanged()
@@ -395,8 +412,28 @@ class MainViewModel internal constructor(
     // ---- Delegated Actions ----
 
     fun ensureExploreLoaded() = browseFeed.ensureExploreLoaded()
-    fun ensureMixesLoaded() = browseFeed.ensureMixesLoaded()
-    fun ensureRemoteLibraryLoaded() = detailAndLibrary.ensureRemoteLibraryLoaded()
+    fun ensureMixesLoaded() {
+        if (startupSettled) {
+            browseFeed.ensureMixesLoaded()
+        } else {
+            viewModelScope.launch {
+                deps.settingsAndUpdates.awaitStartupReady()
+                startupSettled = true
+                browseFeed.ensureMixesLoaded()
+            }
+        }
+    }
+    fun ensureRemoteLibraryLoaded() {
+        if (startupSettled) {
+            detailAndLibrary.ensureRemoteLibraryLoaded()
+        } else {
+            viewModelScope.launch {
+                deps.settingsAndUpdates.awaitStartupReady()
+                startupSettled = true
+                detailAndLibrary.ensureRemoteLibraryLoaded()
+            }
+        }
+    }
     fun loadHome(isRefresh: Boolean = true, onRefreshFailed: ((String) -> Unit)? = null) =
         browseFeed.loadHome(isRefresh, onRefreshFailed)
     fun loadMoreHome() = browseFeed.loadMoreHome()
@@ -430,7 +467,7 @@ class MainViewModel internal constructor(
     fun playTracks(
         tracks: List<Song>,
         startIndex: Int,
-        shuffled: Boolean,
+        shuffled: Boolean? = null,
         sourceLabel: String? = null,
         sourceBrowseId: String? = null,
     ) = detailAndLibrary.playTracks(tracks, startIndex, shuffled, sourceLabel, sourceBrowseId)
@@ -501,6 +538,11 @@ class MainViewModel internal constructor(
         parsed: ParsedBackup,
         mode: BackupImportMode = BackupImportMode.MERGE,
     ): BackupImportResult = settingsAndUpdates.importParsedBackup(parsed, mode)
+    fun setPendingBackupImport(parsed: com.music.musica.data.backup.ParsedBackup.FullV2) =
+        settingsAndUpdates.setPendingBackupImport(parsed)
+    fun clearPendingBackupImport() = settingsAndUpdates.clearPendingBackupImport()
+    fun postBackupNotice(message: String) = settingsAndUpdates.postBackupNotice(message)
+    fun consumeBackupNotice() = settingsAndUpdates.consumeBackupNotice()
     fun setCrossfadeSeconds(seconds: Int) = settingsAndUpdates.setCrossfadeSeconds(seconds)
     fun setSkipSilence(enabled: Boolean) = settingsAndUpdates.setSkipSilence(enabled)
     fun setAutoplay(enabled: Boolean) = settingsAndUpdates.setAutoplay(enabled)

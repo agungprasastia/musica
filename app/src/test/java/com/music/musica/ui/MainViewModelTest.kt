@@ -965,6 +965,117 @@ class MainViewModelTest {
             "syncFromYouTubeMusic" in deps.eventLog,
         )
     }
+
+    @Test
+    fun openDetail_withLocalPlaylistId_opensLocalWithoutCallingRemoteApi() = runTest {
+        val deps = FakeMainViewModelDeps().apply {
+            library.localPlaylistDetails["local_abc"] = DetailPage(
+                browseId = "local_abc",
+                type = BrowseType.PLAYLIST,
+                title = "Local Mix",
+            )
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.openDetail("local_abc")
+        advanceUntilIdle()
+
+        val route = vm.navigator.currentRoute() as AppRoute.Detail
+        assertTrue("local_* browseId must open with isLocalPlaylist = true", route.isLocalPlaylist)
+        assertTrue("Must NOT call remote loadDetail for local_* playlist", deps.library.loadDetailCalls.isEmpty())
+    }
+
+    @Test
+    fun playTracksAndShelfTap_withDefaultNullShuffled_passesNullInsteadOfForcingFalse() = runTest {
+        val deps = FakeMainViewModelDeps()
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        val tracks = listOf(Song(videoId = "s1", title = "S1"), Song(videoId = "s2", title = "S2"))
+        vm.playTracks(tracks, startIndex = 1)
+        assertEquals(1, deps.player.playQueueCalls)
+        assertNull("playTracks default shuffled must pass null to preserve active shuffle", deps.player.lastShuffled)
+
+        vm.handleShelfItemClick(ShelfItem.Track(tracks[0]), contextTracks = tracks)
+        assertEquals(2, deps.player.playQueueCalls)
+        assertNull("Tapping track in shelf must pass shuffled = null", deps.player.lastShuffled)
+    }
+
+    @Test
+    fun backupImportStateAndNotice_surviveControllerLifecycleAndReloadOnLanguageChange() = runTest {
+        val deps = FakeMainViewModelDeps()
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        val preview = ParsedBackup.FullV2(
+            data = MusicaBackupV2(
+                settings = UserSettings(appLanguage = AppLanguage.INDONESIAN),
+                songs = listOf(com.music.musica.data.backup.SongBackup(videoId = "b1", title = "Backup Song")),
+            ),
+            skippedEntries = 2,
+        )
+        vm.setPendingBackupImport(preview)
+        assertEquals(preview, vm.pendingBackupImport.value)
+        vm.clearPendingBackupImport()
+        assertNull(vm.pendingBackupImport.value)
+
+        vm.postBackupNotice("Restored with 2 skipped")
+        assertEquals("Restored with 2 skipped", vm.backupNotice.value)
+        vm.consumeBackupNotice()
+        assertNull(vm.backupNotice.value)
+
+        deps.browse.homeLoadCount = 0
+        deps.settingsPort.parsedImportResult = BackupImportResult.Success(
+            schemaVersion = 2,
+            mode = BackupImportMode.MERGE,
+            songsImported = 1,
+            playlistsImported = 0,
+            historyImported = 0,
+            artistsImported = 0,
+            collectionsImported = 0,
+            restoredLanguage = AppLanguage.INDONESIAN,
+        )
+        vm.importParsedBackup(preview, BackupImportMode.MERGE)
+        advanceUntilIdle()
+        assertTrue(
+            "MERGE import that changes appLanguage must reload localized feeds",
+            deps.browse.homeLoadCount > 0,
+        )
+    }
+
+    @Test
+    fun coldStart_defersTopPicksRefreshAndMixesAndLibraryUntilStartupReadyCompletes() = runTest {
+        val startupGate = CompletableDeferred<Unit>()
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.startupReadyGate = startupGate
+            settingsPort.authLoadedFlow.value = false
+        }
+        val (vm, _) = createVm(deps)
+        runCurrent()
+
+        // Simulate ON_RESUME + rapid Mixes & Library tab clicks before KeystoreAuthStore finishes loading.
+        vm.refreshTopPicksIfStale()
+        vm.ensureMixesLoaded()
+        vm.ensureRemoteLibraryLoaded()
+        runCurrent()
+
+        assertEquals("ON_RESUME must NOT trigger guest Top Picks build before initial startup load", 0, deps.browse.buildTopPicksCalls)
+        assertEquals("Mixes tab must wait for startupReady before loading", 0, deps.browse.loadMixesSignedInCalls.size)
+        assertEquals("Remote library must wait for startupReady before checking isSignedIn", 0, deps.library.loadRemoteLibraryCalls)
+
+        // Complete startup with a signed-in account.
+        deps.settingsPort.authSessionFlow.value = GoogleSession(cookie = "SAPISID=cold_signed_in")
+        deps.browse.isSignedIn = true
+        deps.browse.authIdentityKey = "signed:abc"
+        deps.settingsPort.authLoadedFlow.value = true
+        startupGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("Mixes must load ONCE with signed-in state after startupReady", listOf(true), deps.browse.loadMixesSignedInCalls)
+        assertEquals("Remote library must load once signed-in auth is settled", 1, deps.library.loadRemoteLibraryCalls)
+        assertTrue("Top Picks must build after startupReady completes", deps.browse.buildTopPicksCalls >= 1)
+    }
 }
 
 private class FakeMainViewModelDeps : MainViewModelDeps {
@@ -990,6 +1101,8 @@ private class FakeBrowseFeedPort : BrowseFeedPort {
     var mixesResult: Result<MixesFeed> = Result.success(MixesFeed())
     var homeLoadCount = 0
     var clearTopPicksCacheCount = 0
+    var buildTopPicksCalls = 0
+    val loadMixesSignedInCalls = mutableListOf<Boolean>()
 
     override suspend fun loadHome(continuation: String?): Result<BrowsePage> {
         homeLoadCount++
@@ -997,7 +1110,10 @@ private class FakeBrowseFeedPort : BrowseFeedPort {
     }
     override suspend fun loadExploreFeed(): Result<ExploreFeed> = exploreResult
     override suspend fun fetchCategoryCover(browseId: String, params: String?): String? = null
-    override suspend fun loadMixesFeed(isSignedIn: Boolean, isEnglishLocale: Boolean): Result<MixesFeed> = mixesResult
+    override suspend fun loadMixesFeed(isSignedIn: Boolean, isEnglishLocale: Boolean): Result<MixesFeed> {
+        loadMixesSignedInCalls += isSignedIn
+        return mixesResult
+    }
     override suspend fun loadTopPicksCache(): StoredTopPicks? = null
     override suspend fun saveTopPicksCache(stored: StoredTopPicks) = Unit
     override suspend fun clearTopPicksCache() { clearTopPicksCacheCount++ }
@@ -1008,7 +1124,10 @@ private class FakeBrowseFeedPort : BrowseFeedPort {
         local: TopPicksEngine.LocalTaste,
         isSignedIn: Boolean,
         isEnglishLocale: Boolean,
-    ): List<TopPick> = emptyList()
+    ): List<TopPick> {
+        buildTopPicksCalls++
+        return emptyList()
+    }
     override suspend fun resolveTopPickQueue(pick: TopPick, localHistorySongs: List<Song>): Result<List<Song>> =
         Result.success(emptyList())
     override fun observeReplay(period: ReplayPeriod): Flow<ReplaySummary> = flowOf(ReplaySummary())
@@ -1053,7 +1172,9 @@ private class FakeLibraryPort(
     val detailPages = mutableMapOf<String, Result<DetailPage>>()
     val detailContinuationResults = mutableMapOf<String, ArrayDeque<Result<Pair<List<Song>, String?>>>>()
     val localPlaylistDetails = mutableMapOf<String, DetailPage>()
+    val loadDetailCalls = mutableListOf<String>()
     var syncCount = 0
+    var loadRemoteLibraryCalls = 0
     var clearRemotePlaylistsCount = 0
     var createLocalOnlyPlaylistCount = 0
     var createRemoteOrStatusPlaylistCount = 0
@@ -1074,8 +1195,10 @@ private class FakeLibraryPort(
     override val downloads: Flow<List<DownloadedTrackItem>> = downloadsFlow
     override val downloadedIds: Flow<Set<String>> = downloadedIdsFlow
 
-    override suspend fun loadDetail(browseId: String, params: String?, forceRefresh: Boolean): Result<DetailPage> =
-        detailPages[browseId] ?: Result.failure(IllegalArgumentException("Missing $browseId"))
+    override suspend fun loadDetail(browseId: String, params: String?, forceRefresh: Boolean): Result<DetailPage> {
+        loadDetailCalls += browseId
+        return detailPages[browseId] ?: Result.failure(IllegalArgumentException("Missing $browseId"))
+    }
     override suspend fun loadDetailContinuation(
         browseId: String,
         continuation: String,
@@ -1086,7 +1209,10 @@ private class FakeLibraryPort(
         detailContinuationResults[continuation]?.removeFirstOrNull()
             ?: Result.success(emptyList<Song>() to null)
     override suspend fun loadLocalPlaylistDetail(playlistId: String): DetailPage? = localPlaylistDetails[playlistId]
-    override suspend fun loadRemoteLibrary(): Result<List<HomeShelf>> = Result.success(emptyList())
+    override suspend fun loadRemoteLibrary(): Result<List<HomeShelf>> {
+        loadRemoteLibraryCalls++
+        return Result.success(emptyList())
+    }
     override fun invalidateDetail(browseId: String) = Unit
     override suspend fun toggleLike(song: Song): Boolean = !failMutations
     override suspend fun toggleDislike(song: Song): Boolean = !failMutations
@@ -1154,6 +1280,8 @@ private class FakePlayerPort(
     var connectCount = 0
     var lastPlaybackSpeed = 1f
     var clearPlaybackQueueCount = 0
+    var playQueueCalls = 0
+    var lastShuffled: Boolean? = false
 
     override fun connect() { connectCount++ }
     override fun playQueue(
@@ -1162,7 +1290,10 @@ private class FakePlayerPort(
         shuffled: Boolean?,
         sourceLabel: String?,
         sourceBrowseId: String?,
-    ) = Unit
+    ) {
+        playQueueCalls++
+        lastShuffled = shuffled
+    }
     override fun playSong(song: Song, sourceLabel: String?, sourceBrowseId: String?) = Unit
     override fun playNext(song: Song) = Unit
     override fun playNextAll(songs: List<Song>) = Unit
@@ -1316,15 +1447,23 @@ private class FakeSettingsAndUpdatesPort(
     var lastEqBalance: Float = 0f
     var lastEqPreset: EqualizerPreset? = null
 
+    val authLoadedFlow = MutableStateFlow(true)
+    var startupReadyGate: CompletableDeferred<Unit>? = null
+
     override val loadedSettings: StateFlow<UserSettings?> = loadedSettingsFlow
     override val settings: StateFlow<UserSettings> = settingsFlow
     override val authSession: StateFlow<GoogleSession?> = authSessionFlow
+    override val authLoaded: StateFlow<Boolean> = authLoadedFlow
     override val authNotice: StateFlow<AuthStoreNotice?> = authNoticeFlow
     override val networkType: StateFlow<NetworkType> = networkTypeFlow
     override val availableUpdate: StateFlow<UpdateInfo?> = availableUpdateFlow
     override val updateDownloadState: StateFlow<UpdateDownloadState> = updateDownloadStateFlow
     override val appInstalledAtMs: Long = 1_700_000_000_000L
     override val isSignedIn: Boolean get() = authSessionFlow.value?.isSignedIn == true
+
+    override suspend fun awaitStartupReady() {
+        startupReadyGate?.await()
+    }
 
     override fun beginAccountTransition(reason: String) {
         eventLog += "beginAccountTransition:$reason"

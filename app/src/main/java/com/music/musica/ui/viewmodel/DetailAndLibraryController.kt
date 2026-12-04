@@ -227,8 +227,9 @@ class DetailAndLibraryController(
     }
 
     fun openDetail(browseId: String, params: String? = null) {
+        val isLocal = browseId == LOCAL_LIKED_SONGS_BROWSE_ID || browseId.startsWith("local_")
         val top = navigator.currentRoute()
-        if (top is AppRoute.Detail && top.browseId == browseId && top.params == params && !top.isLocalPlaylist) {
+        if (top is AppRoute.Detail && top.browseId == browseId && top.params == params && top.isLocalPlaylist == isLocal) {
             return
         }
         detailLoadMoreJob?.cancel()
@@ -237,8 +238,8 @@ class DetailAndLibraryController(
         consecutiveEmptyDetailPages = 0
         val id = detailEntrySeq.incrementAndGet()
         _detailStates.update { it + (id to UiState.Loading) }
-        navigator.push(AppRoute.Detail(entryId = id, browseId = browseId, params = params, isLocalPlaylist = false))
-        fetchDetailForEntry(id, browseId, params, isLocal = false, forceRefresh = false)
+        navigator.push(AppRoute.Detail(entryId = id, browseId = browseId, params = params, isLocalPlaylist = isLocal))
+        fetchDetailForEntry(id, browseId, params, isLocal = isLocal, forceRefresh = isLocal)
     }
 
     fun openLocalPlaylist(playlist: UserPlaylist) {
@@ -377,7 +378,7 @@ class DetailAndLibraryController(
                 val effectiveBrowseId = sourceBrowseId ?: item.song.album?.browseId
                 if (contextTracks.isNotEmpty()) {
                     val idx = contextTracks.indexOfFirst { it.videoId == item.song.videoId }.coerceAtLeast(0)
-                    player.playQueue(contextTracks, idx, false, effectiveLabel, effectiveBrowseId)
+                    player.playQueue(contextTracks, idx, null, effectiveLabel, effectiveBrowseId)
                 } else {
                     player.playSong(item.song, effectiveLabel, effectiveBrowseId)
                 }
@@ -391,7 +392,7 @@ class DetailAndLibraryController(
     fun playTracks(
         tracks: List<Song>,
         startIndex: Int,
-        shuffled: Boolean,
+        shuffled: Boolean? = null,
         sourceLabel: String? = null,
         sourceBrowseId: String? = null,
     ) {
