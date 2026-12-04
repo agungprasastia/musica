@@ -1,4 +1,5 @@
 ---
+import { APP_TAG, DEFAULT_APK_SIZE_LABEL } from '../lib/app-meta';
 import { APP_SPECS, FAQ_ITEMS, TRANSLATIONS } from '../lib/i18n';
 import { MUSICA_RELEASES_LATEST, MUSICA_REPO_URL } from '../lib/releases';
 import { withBase } from '../lib/url';
@@ -10,38 +11,34 @@ const buildCmd =
   'git clone https://github.com/agungprasastia/musica.git && cd musica && ./gradlew :app:assembleRelease';
 ---
 
-<section id="download" class="relative z-10 mc-container pt-14 pb-12 md:pt-20 md:pb-16 xl:pt-24">
-  <div class="mc-section-head" data-reveal="head">
+<section id="download" class="relative z-10 mc-container mc-section pb-12 md:pb-16">
+  <div class="mc-section-head" data-reveal>
     <h2 data-i18n="downloadHeading">{copy.downloadHeading}</h2>
     <p data-i18n="downloadSub">{copy.downloadSub}</p>
   </div>
 
-  <!-- 2 Focused Android-First Release Cards (Signed APK + Built-in Auto-Updater) -->
-  <div class="grid grid-cols-1 md:grid-cols-2 gap-4" data-reveal style="--mc-delay: 60ms;">
-    <!-- Card 1: Recommended Signed Release APK -->
+  <!-- 2 Clean Android Release Cards (MixMusic #download rhythm) -->
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5" data-reveal style="--mc-delay: 50ms;">
     <article
-      class="mc-card mc-spotlight-card mc-spring-card p-6 flex flex-col justify-between gap-6"
-      style="box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--mc-accent) 48%, var(--mc-rule));"
+      class="mc-card p-6 sm:p-7 flex flex-col justify-between gap-6"
+      style="box-shadow: inset 0 0 0 1.5px var(--outline-strong);"
     >
       <div>
-        <div class="flex items-center justify-between gap-2">
-          <h3 class="text-xl font-extrabold text-white">Android APK</h3>
-          <span
-            class="px-3 py-1 rounded-full text-xs font-extrabold bg-[var(--mc-accent)] text-[var(--mc-accent-ink)]"
-            data-i18n="downloadRecommended"
-          >
+        <div class="flex items-baseline justify-between gap-3">
+          <h3 class="text-xl font-extrabold text-[var(--ink)] tracking-[-0.02em]">Android APK</h3>
+          <span class="text-xs font-semibold text-[var(--brand-text)]" data-i18n="downloadRecommended">
             {copy.downloadRecommended}
           </span>
         </div>
         <p
-          class="text-sm text-[var(--mc-text-muted)] mt-2.5 m-0 leading-relaxed"
+          class="text-sm text-[var(--ink-2)] mt-2.5 m-0 leading-relaxed"
           data-lang-en="Android 8.0 and newer (API 26 to 37). Signed with a persistent release keystore for smooth in-place updates."
           data-lang-id="Android 8.0 ke atas (API 26 hingga 37). Ditandatangani keystore rilis tetap agar pembaruan langsung berjalan mulus."
         >
           Android 8.0 and newer (API 26 to 37). Signed with a persistent release keystore for smooth in-place updates.
         </p>
-        <p class="text-sm font-bold text-white mt-2 m-0 mc-mono">
-          <span data-release-version>v1.1.0</span> · <span data-release-size>~7.2 MB</span> R8 APK
+        <p class="text-sm font-semibold text-[var(--ink)] mt-3 m-0 mc-mono">
+          <span data-release-version>{APP_TAG}</span> · <span data-release-size>{DEFAULT_APK_SIZE_LABEL}</span> R8 APK
         </p>
       </div>
 
@@ -51,7 +48,7 @@ const buildCmd =
           data-release-apk
           target="_blank"
           rel="noopener noreferrer"
-          class="mc-btn-primary w-full sm:w-auto whitespace-nowrap !min-h-[2.6rem] !px-4 !text-sm"
+          class="mc-btn-primary mc-btn-compact w-full sm:w-auto whitespace-nowrap"
         >
           <svg width="16" height="16" aria-hidden="true"><use href="#i-download" /></svg>
           <span data-i18n="downloadApkCta">{copy.downloadApkCta}</span>
@@ -61,7 +58,7 @@ const buildCmd =
           data-release-checksums
           target="_blank"
           rel="noopener noreferrer"
-          class="mc-btn-secondary w-full sm:w-auto whitespace-nowrap !min-h-[2.6rem] !px-4 !text-sm"
+          class="mc-btn-secondary mc-btn-compact w-full sm:w-auto whitespace-nowrap"
         >
           <span data-i18n="downloadChecksums">{copy.downloadChecksums}</span>
           <svg width="14" height="14" aria-hidden="true"><use href="#i-external" /></svg>
@@ -69,21 +66,24 @@ const buildCmd =
       </div>
     </article>
 
-    <!-- Card 2: In-App SHA-256 Auto-Updater & Release History -->
-    <article class="mc-card mc-spotlight-card mc-spring-card p-6 flex flex-col justify-between gap-6">
+    <article class="mc-card p-6 sm:p-7 flex flex-col justify-between gap-6">
       <div>
-        <h3 class="text-xl font-extrabold text-white" data-lang-en="In-App Auto-Updater" data-lang-id="Auto-Updater Bawaan">
+        <h3
+          class="text-xl font-extrabold text-[var(--ink)] tracking-[-0.02em]"
+          data-lang-en="In-App Auto-Updater"
+          data-lang-id="Auto-Updater Bawaan"
+        >
           In-App Auto-Updater
         </h3>
         <p
-          class="text-sm text-[var(--mc-text-muted)] mt-2.5 m-0 leading-relaxed"
+          class="text-sm text-[var(--ink-2)] mt-2.5 m-0 leading-relaxed"
           data-lang-en="Checks GitHub Releases inside Musica, verifies SHA-256 checksums against checksums.txt, and hands off safely to Android Package Installer."
           data-lang-id="Memeriksa GitHub Releases langsung di dalam Musica, memverifikasi checksum SHA-256 terhadap checksums.txt, lalu memasang dengan aman lewat Android Package Installer."
         >
           Checks GitHub Releases inside Musica, verifies SHA-256 checksums against checksums.txt, and hands off safely to Android Package Installer.
         </p>
         <p
-          class="text-sm font-bold text-white mt-2 m-0 mc-mono"
+          class="text-sm font-semibold text-[var(--ink)] mt-3 m-0 mc-mono"
           data-lang-en="GitHub Releases · SHA-256 verified"
           data-lang-id="GitHub Releases · Terverifikasi SHA-256"
         >
@@ -96,7 +96,7 @@ const buildCmd =
           href={`${MUSICA_REPO_URL}/releases`}
           target="_blank"
           rel="noopener noreferrer"
-          class="mc-btn-secondary w-full sm:w-auto whitespace-nowrap !min-h-[2.6rem] !px-4 !text-sm"
+          class="mc-btn-secondary mc-btn-compact w-full sm:w-auto whitespace-nowrap"
         >
           <span data-lang-en="All releases" data-lang-id="Semua rilis">All releases</span>
           <svg width="14" height="14" aria-hidden="true"><use href="#i-external" /></svg>
@@ -105,7 +105,7 @@ const buildCmd =
           href={`${MUSICA_REPO_URL}/blob/main/CHANGELOG.md`}
           target="_blank"
           rel="noopener noreferrer"
-          class="mc-btn-secondary w-full sm:w-auto whitespace-nowrap !min-h-[2.6rem] !px-4 !text-sm"
+          class="mc-btn-secondary mc-btn-compact w-full sm:w-auto whitespace-nowrap"
         >
           <span data-lang-en="Changelog" data-lang-id="Catatan rilis">Changelog</span>
         </a>
@@ -115,53 +115,44 @@ const buildCmd =
 
   <!-- Build from Source Strip -->
   <div
-    class="mc-card mt-4 p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+    class="mc-card mt-4 sm:mt-5 p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
     data-reveal
-    style="--mc-delay: 100ms;"
+    style="--mc-delay: 80ms;"
   >
     <div class="min-w-0 flex-1">
-      <div class="text-xs font-bold text-white mb-2" data-i18n="downloadBuildHeading">
+      <div class="text-xs font-semibold text-[var(--ink-2)] mb-2" data-i18n="downloadBuildHeading">
         {copy.downloadBuildHeading}
       </div>
       <div
         id="mc-build-cmd"
-        class="rounded-xl bg-[#090a0e] border border-white/10 px-4 py-3 text-xs sm:text-sm mc-mono text-[var(--mc-text-muted)] leading-relaxed break-words"
+        class="rounded-xl bg-[var(--vignette)] px-4 py-3 text-xs sm:text-sm mc-mono text-white/80 leading-relaxed break-words"
       >
         {buildCmd}
       </div>
     </div>
 
     <div class="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 shrink-0">
-      <button id="mc-copy-cmd" type="button" class="mc-btn-secondary w-full sm:w-auto whitespace-nowrap !min-h-[2.6rem] !px-4 !text-sm">
+      <button id="mc-copy-cmd" type="button" class="mc-btn-secondary mc-btn-compact w-full sm:w-auto whitespace-nowrap">
         <svg width="15" height="15" aria-hidden="true"><use href="#i-copy" /></svg>
         <span id="mc-copy-cmd-label" data-i18n="copyCommand">{copy.copyCommand}</span>
       </button>
-      <a
-        href={MUSICA_REPO_URL}
-        target="_blank"
-        rel="noopener noreferrer"
-        class="mc-btn-secondary w-full sm:w-auto whitespace-nowrap !min-h-[2.6rem] !px-4 !text-sm"
-      >
-        <span data-lang-en="GitHub repo" data-lang-id="Repositori GitHub">GitHub repo</span>
-        <svg width="14" height="14" aria-hidden="true"><use href="#i-external" /></svg>
-      </a>
     </div>
   </div>
 
-  <!-- 2-Column Utility Row: At a Glance (Android Specs) + Questions & Answers (2-col from tablet md:) -->
-  <div class="mt-14 md:mt-16 grid grid-cols-1 md:grid-cols-2 gap-7 lg:gap-8 items-start" data-reveal style="--mc-delay: 120ms;">
+  <!-- 2-Column Utility Row: At a Glance + Questions & Answers (MixMusic hairline rhythm) -->
+  <div class="mt-16 md:mt-20 grid grid-cols-1 md:grid-cols-2 gap-10 lg:gap-12 items-start" data-reveal style="--mc-delay: 100ms;">
     <div>
-      <h3 class="text-2xl font-extrabold text-white tracking-[-0.025em] mb-4" data-i18n="specsHeading">
+      <h3 class="text-2xl font-extrabold text-[var(--ink)] tracking-[-0.025em] mb-5" data-i18n="specsHeading">
         {copy.specsHeading}
       </h3>
-      <dl class="mc-card divide-y divide-white/10 m-0">
+      <dl class="mc-card divide-y divide-[var(--outline)] m-0">
         {APP_SPECS.map((row) => (
-          <div class="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4 text-sm">
-            <dt class="text-[var(--mc-text-muted)] font-medium" data-lang-en={row.labelEn} data-lang-id={row.labelId}>
+          <div class="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4 text-sm">
+            <dt class="text-[var(--ink-2)] font-medium" data-lang-en={row.labelEn} data-lang-id={row.labelId}>
               {row.labelEn}
             </dt>
             <dd
-              class="m-0 text-xs sm:text-[0.8125rem] mc-mono font-semibold text-white sm:text-right"
+              class="m-0 text-xs sm:text-[0.8125rem] mc-mono font-semibold text-[var(--ink)] sm:text-right"
               data-lang-en={row.valueEn}
               data-lang-id={row.valueId}
             >
@@ -173,12 +164,12 @@ const buildCmd =
     </div>
 
     <div>
-      <h3 class="text-2xl font-extrabold text-white tracking-[-0.025em] mb-4" data-i18n="faqHeading">
+      <h3 class="text-2xl font-extrabold text-[var(--ink)] tracking-[-0.025em] mb-5" data-i18n="faqHeading">
         {copy.faqHeading}
       </h3>
-      <div class="space-y-3">
+      <div class="mc-faq-list">
         {FAQ_ITEMS.map((item, idx) => (
-          <details class="mc-faq-card" name="musica-faq" open={idx === 0 ? true : undefined}>
+          <details class="mc-faq-item" name="musica-faq" open={idx === 0 ? true : undefined}>
             <summary class="mc-faq-summary">
               <span data-lang-en={item.qEn} data-lang-id={item.qId}>
                 {item.qEn}
@@ -186,7 +177,7 @@ const buildCmd =
               <span class="mc-faq-plus" aria-hidden="true">+</span>
             </summary>
             <p
-              class="px-[1.35rem] pb-5 m-0 text-sm text-[var(--mc-text-muted)] leading-relaxed"
+              class="pb-5 pr-8 m-0 text-[0.9375rem] text-[var(--ink-2)] leading-relaxed"
               data-lang-en={item.aEn}
               data-lang-id={item.aId}
             >
@@ -198,17 +189,17 @@ const buildCmd =
     </div>
   </div>
 
-  <!-- Built in the Open (5fr / 7fr split with 2x2 interactive cards) -->
+  <!-- Built in the Open (MixMusic 5fr / 7fr split) -->
   <div
-    class="mt-20 pt-14 border-t border-white/10 grid grid-cols-1 lg:grid-cols-[5fr_7fr] gap-8 items-start"
+    class="mt-20 pt-14 border-t border-[var(--outline)] grid grid-cols-1 lg:grid-cols-[5fr_7fr] gap-8 lg:gap-12 items-start"
     data-reveal
-    style="--mc-delay: 140ms;"
+    style="--mc-delay: 120ms;"
   >
     <div>
-      <h3 class="text-2xl font-extrabold text-white tracking-[-0.025em]" data-i18n="openHeading">
+      <h3 class="text-2xl sm:text-[1.75rem] font-extrabold text-[var(--ink)] tracking-[-0.025em]" data-i18n="openHeading">
         {copy.openHeading}
       </h3>
-      <p class="text-sm sm:text-[0.96rem] text-[var(--mc-text-muted)] mt-3 leading-relaxed max-w-[46ch]" data-i18n="openDesc">
+      <p class="text-[0.96875rem] text-[var(--ink-2)] mt-3 leading-relaxed max-w-[46ch]" data-i18n="openDesc">
         {copy.openDesc}
       </p>
     </div>
@@ -218,15 +209,15 @@ const buildCmd =
         href={MUSICA_REPO_URL}
         target="_blank"
         rel="noopener noreferrer"
-        class="mc-card mc-spotlight-card mc-spring-card p-5 no-underline block"
+        class="mc-card mc-card-link p-5 no-underline block"
       >
-        <div class="text-base font-extrabold text-white" data-lang-en="Contributing" data-lang-id="Kontribusi">Contributing</div>
+        <div class="text-base font-bold text-[var(--ink)]" data-lang-en="Contributing" data-lang-id="Kontribusi">Contributing</div>
         <div
-          class="text-xs sm:text-sm text-[var(--mc-text-muted)] mt-1"
-          data-lang-en="Build locally with Gradle, run 462 JVM tests, open a pull request"
-          data-lang-id="Kompilasi lokal dengan Gradle, jalankan 462 tes JVM, kirim pull request"
+          class="text-sm text-[var(--ink-2)] mt-1"
+          data-lang-en="Build with Gradle, run 462 JVM tests, open a pull request"
+          data-lang-id="Kompilasi dengan Gradle, jalankan 462 tes JVM, kirim pull request"
         >
-          Build locally with Gradle, run 462 JVM tests, open a pull request
+          Build with Gradle, run 462 JVM tests, open a pull request
         </div>
       </a>
 
@@ -234,11 +225,11 @@ const buildCmd =
         href={`${MUSICA_REPO_URL}/issues`}
         target="_blank"
         rel="noopener noreferrer"
-        class="mc-card mc-spotlight-card mc-spring-card p-5 no-underline block"
+        class="mc-card mc-card-link p-5 no-underline block"
       >
-        <div class="text-base font-extrabold text-white" data-lang-en="Issues" data-lang-id="Laporan Masalah">Issues</div>
+        <div class="text-base font-bold text-[var(--ink)]" data-lang-en="Issues" data-lang-id="Laporan Masalah">Issues</div>
         <div
-          class="text-xs sm:text-sm text-[var(--mc-text-muted)] mt-1"
+          class="text-sm text-[var(--ink-2)] mt-1"
           data-lang-en="Report a bug, device quirk, or suggest an improvement"
           data-lang-id="Laporkan bug, kendala perangkat, atau usulkan peningkatan"
         >
@@ -250,15 +241,15 @@ const buildCmd =
         href={`${MUSICA_REPO_URL}/blob/main/CHANGELOG.md`}
         target="_blank"
         rel="noopener noreferrer"
-        class="mc-card mc-spotlight-card mc-spring-card p-5 no-underline block"
+        class="mc-card mc-card-link p-5 no-underline block"
       >
-        <div class="text-base font-extrabold text-white" data-lang-en="Changelog" data-lang-id="Catatan Rilis">Changelog</div>
+        <div class="text-base font-bold text-[var(--ink)]" data-lang-en="Changelog" data-lang-id="Catatan Rilis">Changelog</div>
         <div
-          class="text-xs sm:text-sm text-[var(--mc-text-muted)] mt-1"
-          data-lang-en="See everything shipped in Musica v1.1.0 and upcoming releases"
-          data-lang-id="Lihat seluruh fitur Musica v1.1.0 dan pembaruan berikutnya"
+          class="text-sm text-[var(--ink-2)] mt-1"
+          data-lang-en={`What shipped in Musica ${APP_TAG} and every release before it`}
+          data-lang-id={`Seluruh perubahan di Musica ${APP_TAG} dan rilis sebelumnya`}
         >
-          See everything shipped in Musica v1.1.0 and upcoming releases
+          {`What shipped in Musica ${APP_TAG} and every release before it`}
         </div>
       </a>
 
@@ -266,11 +257,11 @@ const buildCmd =
         href={`${MUSICA_REPO_URL}/releases`}
         target="_blank"
         rel="noopener noreferrer"
-        class="mc-card mc-spotlight-card mc-spring-card p-5 no-underline block"
+        class="mc-card mc-card-link p-5 no-underline block"
       >
-        <div class="text-base font-extrabold text-white" data-lang-en="Releases" data-lang-id="Rilis">Releases</div>
+        <div class="text-base font-bold text-[var(--ink)]" data-lang-en="Releases" data-lang-id="Rilis">Releases</div>
         <div
-          class="text-xs sm:text-sm text-[var(--mc-text-muted)] mt-1"
+          class="text-sm text-[var(--ink-2)] mt-1"
           data-lang-en="Signed R8 APKs and verified SHA-256 checksums.txt"
           data-lang-id="APK R8 bertanda tangan dan checksums.txt terverifikasi SHA-256"
         >
@@ -281,28 +272,47 @@ const buildCmd =
   </div>
 </section>
 
-<!-- Monumental Footer with Cropped Giant "musica" Wordmark & Crimson "i" -->
-<footer class="relative z-10 border-t border-white/10 mt-8">
-  <div class="mc-container pt-8 pb-6 flex flex-col md:flex-row items-center justify-between gap-5 md:gap-6 text-center md:text-left">
-    <a href="#top" class="inline-flex items-center gap-2.5 text-white no-underline shrink-0">
-      <img src={iconUrl} alt="" width="24" height="24" class="w-6 h-6 rounded-[6px] block" loading="lazy" />
-      <span class="font-extrabold text-base tracking-[-0.02em]">Musica</span>
-    </a>
+<!-- Monumental Footer with Language Strip & Cropped Giant "musica" Wordmark -->
+<footer class="relative z-10 border-t border-[var(--outline)] mt-6">
+  <div class="mc-container pt-8 pb-4 space-y-5">
+    <div class="flex flex-col md:flex-row items-center justify-between gap-5 md:gap-6 text-center md:text-left">
+      <a href="#top" class="inline-flex items-center gap-2.5 text-[var(--ink)] no-underline shrink-0">
+        <img src={iconUrl} alt="" width="24" height="24" class="w-6 h-6 rounded-[6px] block" loading="lazy" />
+        <span class="font-extrabold text-base tracking-[-0.02em]">Musica</span>
+      </a>
 
-    <p class="text-xs sm:text-sm text-[var(--mc-text-muted)] m-0 max-w-xl" data-i18n="footerLegal">
-      {copy.footerLegal}
-    </p>
+      <p class="text-sm text-[var(--ink-2)] m-0 max-w-xl" data-i18n="footerLegal">
+        {copy.footerLegal}
+      </p>
 
-    <a
-      href={MUSICA_RELEASES_LATEST}
-      data-release-apk
-      target="_blank"
-      rel="noopener noreferrer"
-      class="mc-btn-primary !min-h-[44px] !px-5 !text-sm shrink-0"
-    >
-      <svg width="16" height="16" aria-hidden="true"><use href="#i-download" /></svg>
-      <span data-i18n="footerDownload">{copy.footerDownload}</span>
-    </a>
+      <a
+        href={MUSICA_RELEASES_LATEST}
+        data-release-apk
+        target="_blank"
+        rel="noopener noreferrer"
+        class="mc-btn-primary mc-btn-compact shrink-0"
+      >
+        <svg width="16" height="16" aria-hidden="true"><use href="#i-download" /></svg>
+        <span data-i18n="footerDownload">{copy.footerDownload}</span>
+      </a>
+    </div>
+
+    <div class="flex items-center justify-center md:justify-start gap-5 text-sm text-[var(--ink-2)]">
+      <button
+        type="button"
+        data-footer-lang="en"
+        class="bg-transparent border-0 p-0 text-[var(--ink)] font-semibold cursor-pointer hover:underline underline-offset-4"
+      >
+        English
+      </button>
+      <button
+        type="button"
+        data-footer-lang="id"
+        class="bg-transparent border-0 p-0 text-[var(--ink-2)] font-medium cursor-pointer hover:text-[var(--ink)] hover:underline underline-offset-4"
+      >
+        Bahasa Indonesia
+      </button>
+    </div>
   </div>
 
   <div class="mc-container mc-footer-wordmark-wrap" aria-hidden="true">
@@ -316,9 +326,16 @@ const buildCmd =
   import { TRANSLATIONS, type Lang } from '../lib/i18n';
 
   let activeLang: Lang = 'en';
+  const footerLangBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-footer-lang]'));
+
   window.addEventListener('musica:langchange', (e) => {
     const detail = (e as CustomEvent<{ lang: Lang }>).detail;
     activeLang = detail?.lang === 'id' ? 'id' : 'en';
+    footerLangBtns.forEach((btn) => {
+      const isActive = btn.dataset.footerLang === activeLang;
+      btn.style.color = isActive ? 'var(--ink)' : 'var(--ink-2)';
+      btn.style.fontWeight = isActive ? '700' : '500';
+    });
   });
 
   const copyBtn = document.getElementById('mc-copy-cmd');

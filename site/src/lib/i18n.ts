@@ -1,3 +1,5 @@
+import { APP_TAG, DEFAULT_APK_SIZE_LABEL } from './app-meta';
+
 export type Lang = 'en' | 'id';
 
 export interface ScreenItem {
@@ -111,12 +113,12 @@ export const REAL_SCREENS: ScreenItem[] = [
     highlightsEn: [
       'Editorial Top Picks and instant station carousels',
       'Floating glass MiniPlayer and 5-tab specular pill navigation bar',
-      'One Settings toggle for Frosted Glass or Reduce Animation',
+      'Frosted Glass, zero-blur Glass Performance Mode, and Reduce Animation toggles',
     ],
     highlightsId: [
       'Karusel Top Picks editorial dan stasiun instan',
       'MiniPlayer kaca melayang dan bilah navigasi kapsul spekular 5-tab',
-      'Satu sakelar Pengaturan untuk Frosted Glass atau Reduce Animation',
+      'Sakelar Frosted Glass, Mode Performa Kaca tanpa blur, dan Reduce Animation',
     ],
     image: 'screenshots/home.webp',
     altEn: 'Musica Home screen with Top Picks, Recently Played, MiniPlayer, and Liquid Glass navigation bar',
@@ -257,8 +259,8 @@ export const FAQ_ITEMS: FaqItem[] = [
   {
     qEn: 'Which Android versions and refresh rates are supported?',
     qId: 'Versi Android dan refresh rate apa saja yang didukung?',
-    aEn: 'Musica supports Android 8.0 (API 26) through Android SDK 37. The R8-minified release APK weighs around 7.2 MB with ~475 ms cold start and is tuned for fluid 90 Hz+ scrolling (~2.03% Home jank with Frosted Glass ON).',
-    aId: 'Musica mendukung Android 8.0 (API 26) hingga Android SDK 37. APK rilis minifikasi R8 berukuran sekitar 7,2 MB dengan cold start ~475 ms dan dioptimalkan untuk guliran 90 Hz+ yang halus (~2,03% jank Beranda saat Frosted Glass aktif).',
+    aEn: `Musica supports Android 8.0 (API 26) through Android SDK 37. The signed R8 release APK stays compact (${DEFAULT_APK_SIZE_LABEL}) with ~64 MB startup RAM (-71%), ~415 ms cold start, and smooth 90 Hz+ scrolling (8.36% >16ms jank and 0 missed VSyncs in Glass Performance Mode).`,
+    aId: `Musica mendukung Android 8.0 (API 26) hingga Android SDK 37. APK rilis R8 bertanda tangan tetap ringkas (${DEFAULT_APK_SIZE_LABEL}) dengan RAM awal ~64 MB (-71%), cold start ~415 ms, serta guliran 90 Hz+ yang halus (8,36% jank >16ms dan 0 frame terlewat di Mode Performa Kaca).`,
   },
   {
     qEn: 'How does the built-in GitHub Releases Auto-Updater work?',
@@ -267,10 +269,10 @@ export const FAQ_ITEMS: FaqItem[] = [
     aId: 'Musica memeriksa GitHub Releases sekali saat dibuka atau manual dari Pengaturan, mengunduh APK bertanda tangan dengan progres langsung, memverifikasi checksum SHA-256 terhadap checksums.txt, lalu menyerahkannya secara aman ke pemasang paket Android.',
   },
   {
-    qEn: 'Can I turn off Frosted Glass blur or back up my library?',
-    qId: 'Bisakah efek Frosted Glass dimatikan atau pustaka dicadangkan?',
-    aEn: 'Yes. Settings provides instant toggles for Frosted Glass, Reduce Animation, Dark/Light/System theme, and live English/Indonesian switching. You can also export and restore a full v2 JSON backup (musica-backup.json) via Android Storage Access Framework.',
-    aId: 'Bisa. Pengaturan menyediakan sakelar instan untuk Frosted Glass, Reduce Animation, tema Gelap/Terang/Sistem, serta bahasa Inggris/Indonesia langsung. Anda juga dapat mengekspor dan memulihkan cadangan lengkap JSON v2 (musica-backup.json) lewat Storage Access Framework.',
+    qEn: 'Can I switch to lightweight glass or back up my library?',
+    qId: 'Bisakah memakai kaca ringan atau mencadangkan pustaka?',
+    aEn: 'Yes. Settings provides instant toggles for Frosted Glass, zero-blur Glass Performance Mode, Reduce Animation, Dark/Light/System theme, and live English/Indonesian switching. You can also export and restore a full v2 JSON backup (musica-backup.json) via Android Storage Access Framework.',
+    aId: 'Bisa. Pengaturan menyediakan sakelar instan untuk Frosted Glass, Mode Performa Kaca bebas blur, Reduce Animation, tema Gelap/Terang/Sistem, serta bahasa Inggris/Indonesia langsung. Anda juga dapat mengekspor dan memulihkan cadangan lengkap JSON v2 (musica-backup.json) lewat Storage Access Framework.',
   },
 ];
 
@@ -332,19 +334,19 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
     navDownload: 'Download',
     navStar: 'Star on GitHub',
     heroSubtitle:
-      'Ad-free YouTube Music for Android. Word-synced lyrics, a 7-band DSP equalizer, and a beautifully fast player that lets the music do the talking.',
+      'Ad-free playback, 12-provider word-synced lyrics, a 7-band Media3 DSP equalizer, and conditional Liquid Glass in a free, open-source Kotlin app.',
     heroCtaPrimary: 'Download APK',
     heroCtaTry: 'Try live player',
     heroCtaStar: 'Star on GitHub',
     playerHeading: 'Try the live Android experience.',
     playerSub:
       'Pick a track, toggle word-synced Romaji and Translation, test the 7-band Media3 DSP equalizer with live audio preview, or explore Liquid Glass Home.',
-    archHeading: 'Native Kotlin. Tuned for 90 Hz Android.',
+    archHeading: 'What is inside Musica',
     archSub:
-      'Built on Kotlin 2.4, Jetpack Compose, AndroidX Media3 1.11, and Haze 1.7.3. Conditional GPU layers keep Liquid Glass fluid on everyday phones.',
+      'Native Kotlin 2.4, Jetpack Compose, AndroidX Media3 1.11, and Haze 1.7.3 tuned so Liquid Glass stays calm and responsive on everyday 90 Hz phones.',
     archTile1Title: '12-provider word-synced lyrics',
     archTile1Desc:
-      'Word and syllable highlighting renders at 60 fps with progressive depth blur, timing offset controls, live romanization and translation, and long-press PNG lyric share cards.',
+      'Word and syllable highlighting renders smoothly with progressive depth blur, timing offset controls, live romanization and translation, and long-press PNG lyric share cards.',
     archTile2Title: 'In-app 7-band & Dynamic DSP EQ',
     archTile2Desc:
       'Custom Media3 AudioProcessor shapes 60 Hz to 14 kHz with Dynamic tone contouring, 16 built-in presets, soft-clip auto-limiter, L/R balance, and System MusicFX bridge.',
@@ -353,24 +355,22 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
       'Dual ExoPlayer decks blend tracks smoothly without gaps, paired with skip silence, 0.5x to 2.0x playback speed, drag-to-reorder queue, and fade-out sleep timer.',
     archTile4Title: 'Conditional GPU Liquid Glass at 90 Hz',
     archTile4Desc:
-      'Haze backdrop captures attach only while visible, Glass Performance Mode offers a zero-blur smoked glass fast path, and the ~7.2 MB R8 APK is verified by 462 automated JVM unit tests.',
+      'Haze backdrop captures attach only while visible, Glass Performance Mode offers a zero-blur smoked glass fast path, and the compact R8 release APK is verified by 462 automated JVM unit tests.',
     archTile5Title: 'Encrypted 2-way YouTube Music sync',
     archTile5Desc:
       'Optional Google sign-in runs inside a FLAG_SECURE WebView with Android Keystore AES-256-GCM credentials, 4-card Listening Pass Replay stats, Saved Albums, and Subscribed Artists.',
     archTile6Title: 'Offline downloads, Auto-Updater & JSON backup',
     archTile6Desc:
       'Foreground MusicaDownloadService enforces Wi-Fi and quality guards with dynamic LRU caching, built-in GitHub Releases SHA-256 Auto-Updater, v2 JSON backup via SAF, and live EN/ID switching.',
-    featuresHeading: 'Every screen built for one-handed calm.',
-    featuresSub:
-      'Explore real captures from Musica v1.1.0 across Now Playing, Synced Lyrics, DSP Equalizer, Home, Explore, and Library. Click any phone to zoom.',
+    featuresHeading: 'Every screen, built for one hand',
+    featuresSub: `Real captures from Musica ${APP_TAG} across Now Playing, Synced Lyrics, DSP Equalizer, Home, Explore, and Library. Click any phone to zoom.`,
     featuresInspect: 'Inspect full resolution capture',
     featuresClose: 'Close',
-    benchHeading: 'Fluid at 90 Hz without the bloat.',
+    benchHeading: 'Light on memory. Fluid at 90 Hz.',
     benchSub:
       'Measured on mid-range Snapdragon 680 / Android 16 (90 Hz) release hardware with lazy PoToken loading, zero-blur Glass Performance Mode, and VSync-paced Now Playing.',
     benchReplay: 'Replay comparison',
-    benchFoot:
-      'Measured on signed R8 Full Mode release APK (v1.1.0) with 462 JVM unit tests, 55 on-device Android instrumentation tests, and zero Kotlin or actionable Android Lint warnings.',
+    benchFoot: `Measured on signed R8 Full Mode release APK (${APP_TAG}) with 462 JVM unit tests, 55 on-device Android instrumentation tests, and zero Kotlin or actionable Android Lint warnings.`,
     downloadHeading: 'Get Musica for your Android phone.',
     downloadSub:
       'Signed release APKs published directly on GitHub Releases with SHA-256 verification and built-in in-app Auto-Updater.',
@@ -396,19 +396,19 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
     navDownload: 'Unduh',
     navStar: 'Bintang di GitHub',
     heroSubtitle:
-      'YouTube Music bebas iklan untuk Android. Lirik sinkron per kata, equalizer DSP 7-band, dan pemutar cepat yang rapi agar musik tetap jadi fokus utama.',
+      'Pemutaran bebas iklan, lirik sinkron 12 penyedia per kata, equalizer DSP 7-band Media3, dan Liquid Glass bersyarat dalam aplikasi Kotlin sumber terbuka.',
     heroCtaPrimary: 'Unduh APK',
     heroCtaTry: 'Coba player',
-    heroCtaStar: 'Bintang GitHub',
+    heroCtaStar: 'Bintang di GitHub',
     playerHeading: 'Coba langsung pengalaman Androidnya.',
     playerSub:
       'Pilih lagu, nyalakan Romanisasi dan Terjemahan pada lirik sinkron, uji equalizer DSP 7-band Media3 lengkap dengan audio langsung, atau jelajahi Beranda Liquid Glass.',
-    archHeading: 'Kotlin native. Dioptimalkan untuk Android 90 Hz.',
+    archHeading: 'Di dalam Musica',
     archSub:
-      'Dibangun di atas Kotlin 2.4, Jetpack Compose, AndroidX Media3 1.11, dan Haze 1.7.3. Lapisan GPU bersyarat menjaga Liquid Glass tetap mulus di ponsel harian.',
+      'Kotlin 2.4 native, Jetpack Compose, AndroidX Media3 1.11, dan Haze 1.7.3 yang disetel agar Liquid Glass tetap mulus di ponsel 90 Hz harian.',
     archTile1Title: 'Lirik sinkron 12 penyedia per kata',
     archTile1Desc:
-      'Sorotan per kata dan suku kata berjalan 60 fps dengan blur kedalaman progresif, pengatur offset waktu, romanisasi serta terjemahan langsung, dan ekspor kartu lirik PNG.',
+      'Sorotan per kata dan suku kata berjalan halus dengan blur kedalaman progresif, pengatur offset waktu, romanisasi serta terjemahan langsung, dan ekspor kartu lirik PNG.',
     archTile2Title: 'Equalizer DSP 7-band & Dinamis bawaan',
     archTile2Desc:
       'Media3 AudioProcessor kustom mengatur 60 Hz hingga 14 kHz dengan kontur Dinamis, 16 preset bawaan, auto-limiter, keseimbangan L/R, dan jembatan MusicFX sistem.',
@@ -417,24 +417,22 @@ export const TRANSLATIONS: Record<Lang, SiteCopy> = {
       'Dua dek ExoPlayer menyambung lagu mulus tanpa jeda, lengkap dengan lewati hening, kecepatan 0,5x hingga 2,0x, antrean seret-urut, dan timer tidur fade-out.',
     archTile4Title: 'Liquid Glass GPU bersyarat di 90 Hz',
     archTile4Desc:
-      'Tangkapan latar Haze hanya aktif saat terlihat, Mode Performa Kaca memberi jalur cepat kaca asap tanpa blur, dan APK R8 ~7,2 MB terverifikasi oleh 462 tes unit JVM otomatis.',
+      'Tangkapan latar Haze hanya aktif saat terlihat, Mode Performa Kaca memberi jalur cepat kaca asap tanpa blur, dan APK rilis R8 yang ringkas terverifikasi oleh 462 tes unit JVM otomatis.',
     archTile5Title: 'Sinkronisasi dua arah YouTube Music terenkripsi',
     archTile5Desc:
       'Login Google opsional berjalan di WebView FLAG_SECURE dengan kredensial Android Keystore AES-256-GCM, kartu statistik Listening Pass, Album Tersimpan, dan Artis Diikuti.',
     archTile6Title: 'Unduhan offline, Auto-Updater & cadangan JSON',
     archTile6Desc:
       'MusicaDownloadService menjaga batas Wi-Fi dan kualitas dengan cache LRU dinamis, Auto-Updater SHA-256 GitHub Releases, cadangan JSON v2 via SAF, serta ganti bahasa EN/ID langsung.',
-    featuresHeading: 'Setiap layar dirancang nyaman satu tangan.',
-    featuresSub:
-      'Lihat tangkapan layar asli dari Musica v1.1.0 mulai dari Sedang Diputar, Lirik Sinkron, Equalizer DSP, Beranda, Jelajah, hingga Pustaka. Klik gambar untuk memperbesar.',
+    featuresHeading: 'Setiap layar, nyaman satu tangan',
+    featuresSub: `Tangkapan layar asli dari Musica ${APP_TAG} mulai dari Sedang Diputar, Lirik Sinkron, Equalizer DSP, Beranda, Jelajah, hingga Pustaka. Klik ponsel untuk memperbesar.`,
     featuresInspect: 'Lihat tangkapan layar penuh',
     featuresClose: 'Tutup',
-    benchHeading: 'Halus di 90 Hz tanpa beban berlebih.',
+    benchHeading: 'Hemat memori. Halus di 90 Hz.',
     benchSub:
       'Diukur pada perangkat rilis Android 16 kelas menengah Snapdragon 680 (90 Hz) dengan PoToken lazy, Mode Performa Kaca bebas blur, dan Now Playing terukur VSync.',
     benchReplay: 'Ulangi perbandingan',
-    benchFoot:
-      'Diukur pada APK rilis bertanda tangan R8 Full Mode (v1.1.0) dengan 462 tes unit JVM, 55 tes instrumentasi Android di perangkat fisik, dan nol peringatan Kotlin maupun Android Lint.',
+    benchFoot: `Diukur pada APK rilis bertanda tangan R8 Full Mode (${APP_TAG}) dengan 462 tes unit JVM, 55 tes instrumentasi Android di perangkat fisik, dan nol peringatan Kotlin maupun Android Lint.`,
     downloadHeading: 'Pasang Musica di ponsel Android Anda.',
     downloadSub:
       'APK rilis bertanda tangan langsung dari GitHub Releases lengkap dengan verifikasi SHA-256 dan Auto-Updater bawaan di dalam aplikasi.',
