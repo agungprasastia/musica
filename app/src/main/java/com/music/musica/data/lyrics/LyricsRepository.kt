@@ -1,6 +1,7 @@
 package com.music.musica.data.lyrics
 
 import com.music.musica.core.model.LyricsSourceId
+import com.music.musica.core.network.monotonicNowMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -41,7 +42,7 @@ class LyricsRepository(
     private val offsetWrite: suspend (String, Long) -> Unit = { _, _ -> },
     private val documentFetcher: suspend (String) -> String? = { LyricsHttp.getString(it) },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val clockMs: () -> Long = ::monotonicNowMs,
     private val providerTimeoutMs: Long = PROVIDER_TIMEOUT_MS,
     private val priorityGraceWindowMs: Long = DEFAULT_PRIORITY_GRACE_WINDOW_MS,
     private val staggerStepMs: Long = DEFAULT_STAGGER_STEP_MS,
@@ -50,7 +51,7 @@ class LyricsRepository(
 
     private data class ProviderHealth(
         val consecutiveFailures: Int = 0,
-        val openUntilMs: Long = 0L,
+        val openUntilMs: Long? = null,
     )
 
     private val providerHealth = ConcurrentHashMap<LyricsSourceId, ProviderHealth>()
@@ -477,7 +478,7 @@ class LyricsRepository(
 
     internal fun isCircuitOpen(sourceId: LyricsSourceId, nowMs: Long = clockMs()): Boolean {
         val health = providerHealth[sourceId] ?: return false
-        return health.openUntilMs > nowMs
+        return health.openUntilMs?.let { it > nowMs } == true
     }
 
     private fun recordFailure(sourceId: LyricsSourceId) {
@@ -489,7 +490,7 @@ class LyricsRepository(
                 val backoffMs = (CIRCUIT_BASE_BACKOFF_MS shl shift).coerceAtMost(CIRCUIT_MAX_BACKOFF_MS)
                 ProviderHealth(consecutiveFailures = failures, openUntilMs = now + backoffMs)
             } else {
-                ProviderHealth(consecutiveFailures = failures, openUntilMs = 0L)
+                ProviderHealth(consecutiveFailures = failures, openUntilMs = null)
             }
         }
     }
@@ -515,11 +516,23 @@ class LyricsRepository(
 
     suspend fun persistSelection(videoId: String, result: LyricsResult) {
         manualSelections[videoId] = result.source
-        runCatching { cacheWrite(videoId, result) }
+        try {
+            cacheWrite(videoId, result)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Cache persistence is best-effort; ignore storage errors without swallowing cancellation.
+        }
     }
 
     suspend fun saveOffset(videoId: String, offsetMs: Long) {
-        runCatching { offsetWrite(videoId, offsetMs) }
+        try {
+            offsetWrite(videoId, offsetMs)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Best-effort DB write.
+        }
     }
 
     companion object {

@@ -3,7 +3,9 @@ package com.music.musica.data.innertube
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -528,5 +530,101 @@ class MusicaInnertubeClientTest {
 
         assertNull("Account A 401 after switch must NOT replay mutation under Account B", accountACall.await())
         assertEquals("No 401 retry request may be sent after account switch", 1, server.requestCount)
+    }
+
+    @Test
+    fun postMusic_403OnBrandChannelPreservesAdoptedScopeAndDoesNotRetryMutations() = runTest {
+        // 1. Non-idempotent mutation returning 403 must NOT clear Brand Channel scope or retry
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":{"code":403}}"""))
+        // 2. Subsequent browse after mutation 403 must still send adopted Brand Channel headers
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"contents":{}}"""),
+        )
+        // 3. Idempotent browse hitting 403 refreshes shell (sending adopted headers) and preserves pageId/authUser even if shell returns personal channel 0
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":{"code":403}}"""))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"LOGGED_IN":true,"SESSION_INDEX":"0","INNERTUBE_CLIENT_VERSION":"1.20260401.01.00"}"""),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"contents":{}}"""),
+        )
+
+        val client = MusicaInnertubeClient(
+            http = testHttp,
+            baseUrl = server.url("/youtubei/v1").toString(),
+            originUrl = server.url("/").toString(),
+            cookieProvider = { "SAPISID=brand_sid; SID=1" },
+            visitorDataProvider = { "CgtWSVNJVE9SXzAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAx" },
+        )
+        client.adoptSessionScope(
+            cookie = "SAPISID=brand_sid; SID=1",
+            dataSyncId = "108999999",
+            pageId = "108999999",
+            authUser = "1",
+            persistVisitorData = false,
+        )
+
+        // Mutation 403: must return null without shell fetch or retry
+        assertNull(client.createPlaylist("Read-only target"))
+        val mutReq = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("108999999", mutReq.getHeader("X-Goog-PageId"))
+        assertEquals("1", mutReq.getHeader("X-Goog-AuthUser"))
+
+        // Next browse still carries exact Brand Channel headers (no scope loss)
+        client.browseHome()
+        val browseAfterMut = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("108999999", browseAfterMut.getHeader("X-Goog-PageId"))
+        assertEquals("1", browseAfterMut.getHeader("X-Goog-AuthUser"))
+
+        // Idempotent browse 403 -> shell refresh -> retry keeps adopted Brand Channel scope
+        client.browseHome()
+        val first403 = server.takeRequest(2, TimeUnit.SECONDS)!!
+        val shellRefresh = server.takeRequest(2, TimeUnit.SECONDS)!!
+        val retriedBrowse = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("108999999", first403.getHeader("X-Goog-PageId"))
+        assertEquals("/", shellRefresh.path)
+        assertEquals("108999999", shellRefresh.getHeader("X-Goog-PageId"))
+        assertEquals("1", shellRefresh.getHeader("X-Goog-AuthUser"))
+        assertEquals("108999999", retriedBrowse.getHeader("X-Goog-PageId"))
+        assertEquals("1", retriedBrowse.getHeader("X-Goog-AuthUser"))
+    }
+
+    @Test
+    fun browseHome_runsParsingAndVisitorDataPersistenceOnInjectedIoDispatcher() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"responseContext":{"visitorData":"CgtOT1RfT05fTUFJTl8xMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTA="},"contents":{}}"""),
+        )
+        val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "innertube-test-io")
+        }
+        try {
+            val callbackThreads = mutableListOf<String>()
+            val client = MusicaInnertubeClient(
+                http = testHttp,
+                baseUrl = server.url("/youtubei/v1").toString(),
+                originUrl = server.url("/").toString(),
+                onVisitorDataUpdated = { callbackThreads += Thread.currentThread().name },
+                ioDispatcher = ioExecutor.asCoroutineDispatcher(),
+            )
+            client.browseHome()
+            assertEquals(1, callbackThreads.size)
+            assertTrue(
+                "Expected visitorData callback on IO dispatcher, got ${callbackThreads.single()}",
+                callbackThreads.single().startsWith("innertube-test-io"),
+            )
+        } finally {
+            ioExecutor.shutdownNow()
+        }
     }
 }

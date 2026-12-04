@@ -75,7 +75,7 @@ class PlaybackTracker(
         val watchtimeLock: Mutex = Mutex(),
     )
 
-    private val sessionLock = Mutex()
+    private val stateLock = Any()
     private val generation = AtomicLong(0L)
 
     @Volatile
@@ -89,11 +89,14 @@ class PlaybackTracker(
 
     fun onPlaying(videoId: String) {
         if (!canTrack(videoId)) return
-        if (session?.videoId == videoId || openingVideoId == videoId) return
-        val gen = generation.incrementAndGet()
-        openSessionJob?.cancel()
-        openingVideoId = videoId
-        openSessionJob = scope.launch {
+        val gen = synchronized(stateLock) {
+            if (session?.videoId == videoId || openingVideoId == videoId) return
+            val nextGen = generation.incrementAndGet()
+            openSessionJob?.cancel()
+            openingVideoId = videoId
+            nextGen
+        }
+        val job = scope.launch {
             try {
                 openSession(videoId, gen)
             } catch (ce: CancellationException) {
@@ -101,9 +104,18 @@ class PlaybackTracker(
             } catch (t: Throwable) {
                 Log.w(TAG, "Playback tracking open failed for $videoId: ${t.message}")
             } finally {
-                if (openingVideoId == videoId && generation.get() == gen) {
-                    openingVideoId = null
+                synchronized(stateLock) {
+                    if (openingVideoId == videoId && generation.get() == gen) {
+                        openingVideoId = null
+                    }
                 }
+            }
+        }
+        synchronized(stateLock) {
+            if (generation.get() == gen) {
+                openSessionJob = job
+            } else {
+                job.cancel()
             }
         }
     }
@@ -190,12 +202,15 @@ class PlaybackTracker(
     }
 
     fun onTrackEnded(positionSeconds: Long) {
-        generation.incrementAndGet()
-        openSessionJob?.cancel()
-        openSessionJob = null
-        openingVideoId = null
-        val closing = session ?: return
-        session = null
+        val closing = synchronized(stateLock) {
+            generation.incrementAndGet()
+            openSessionJob?.cancel()
+            openSessionJob = null
+            openingVideoId = null
+            val active = session
+            session = null
+            active
+        } ?: return
         if (!isSyncEnabled() || !isSignedIn() || !isOnline()) return
         scope.launch {
             withContext(NonCancellable) {
@@ -206,11 +221,13 @@ class PlaybackTracker(
     }
 
     fun reset() {
-        generation.incrementAndGet()
-        openSessionJob?.cancel()
-        openSessionJob = null
-        session = null
-        openingVideoId = null
+        synchronized(stateLock) {
+            generation.incrementAndGet()
+            openSessionJob?.cancel()
+            openSessionJob = null
+            session = null
+            openingVideoId = null
+        }
     }
 
     private fun canTrack(videoId: String): Boolean =
@@ -239,8 +256,8 @@ class PlaybackTracker(
                     )
                 }.getOrDefault(0)
                 if (status in 200..299) {
-                    // Never hold a Mutex across network I/O or delay(); only guard in-memory session install.
-                    sessionLock.withLock {
+                    // Never hold a lock across network I/O or delay(); only guard in-memory session install.
+                    synchronized(stateLock) {
                         if (expectedGen == generation.get() && canTrack(videoId)) {
                             session = ActiveSession(videoId = videoId, cpn = cpn, urls = urls)
                         }

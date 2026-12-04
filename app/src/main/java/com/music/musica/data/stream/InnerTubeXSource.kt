@@ -21,9 +21,7 @@ import com.music.musica.core.network.monotonicNowMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.IOException
@@ -130,6 +128,8 @@ class InnerTubeXSource(
     context: Context,
     private val cookieProvider: () -> String?,
     private val visitorDataProvider: () -> String?,
+    private val authUserProvider: () -> String? = { null },
+    private val dataSyncIdProvider: () -> String? = { null },
     private val languageProvider: () -> String = { "en" },
     private val regionProvider: () -> String = { "US" },
     tokenProvider: TokenProvider,
@@ -178,7 +178,8 @@ class InnerTubeXSource(
 
     private val clientTracker = MintedClientTracker()
     private var lastSyncedCookie: String? = null
-    private var prewarmJob: Job? = null
+    private var lastSyncedAuthUser: String = "0"
+    private var lastSyncedDataSyncId: String? = null
 
     private val playerCacheInitJob = scope.launch {
         runCatching {
@@ -186,27 +187,10 @@ class InnerTubeXSource(
         }
     }
 
-    fun prewarmAsync(delayMs: Long = 0L) {
-        prewarmJob?.cancel()
-        prewarmJob = scope.launch {
-            if (delayMs > 0L) delay(delayMs)
-            try {
-                playerCacheInitJob.join()
-                syncContext()
-                extractor.prewarm()
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                Log.w(TAG, "Prewarm skipped: ${e.message}")
-            }
-        }
-    }
-
     override fun onSessionChanged() {
         clientTracker.clear()
         clearInnerTubeSession()
         onSessionReset()
-        prewarmAsync()
     }
 
     override fun onStreamRefused(videoId: String, stream: ResolvedStream) {
@@ -280,21 +264,39 @@ class InnerTubeXSource(
     @Synchronized
     private fun clearInnerTubeSession() {
         lastSyncedCookie = null
+        lastSyncedAuthUser = "0"
+        lastSyncedDataSyncId = null
         innerTube.cookie = null
         innerTube.visitorData = null
+        innerTube.authUser = "0"
+        innerTube.dataSyncId = null
     }
 
     @Synchronized
     private fun syncContext() {
         val cookie = cookieProvider()?.takeIf { it.isNotBlank() }
         val visitorData = visitorDataProvider()?.takeIf { it.isNotBlank() }
-        if (cookie != lastSyncedCookie) {
+        val authUser = if (cookie != null) {
+            authUserProvider()?.takeIf { it.isNotBlank() } ?: "0"
+        } else {
+            "0"
+        }
+        val dataSyncId = if (cookie != null) {
+            dataSyncIdProvider()?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        if (cookie != lastSyncedCookie || authUser != lastSyncedAuthUser || dataSyncId != lastSyncedDataSyncId) {
             clientTracker.clear()
             lastSyncedCookie = cookie
+            lastSyncedAuthUser = authUser
+            lastSyncedDataSyncId = dataSyncId
         }
         innerTube.cookie = cookie
-        // Explicitly sync null when visitorData is absent so stale session visitorData is cleared cleanly.
+        // Explicitly sync null/defaults when absent so stale account/Brand Channel context is cleared cleanly.
         innerTube.visitorData = visitorData
+        innerTube.authUser = authUser
+        innerTube.dataSyncId = dataSyncId
         innerTube.locale = YouTubeLocale(gl = regionProvider(), hl = languageProvider())
     }
 
