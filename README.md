@@ -106,9 +106,9 @@ Measured on a physical mid-range 90 Hz Android device (**Android 16 / API 36**) 
 
 | Layer | Technologies |
 | :--- | :--- |
-| **UI & Rendering** | Kotlin `2.4.21`, Jetpack Compose (`BOM 2026.11.01`), Material 3, Haze `1.7.3`, Coil `3.0.4`, Palette `1.0.0`, AGSL `RuntimeShader` |
+| **UI & Rendering** | Kotlin `2.4.21`, Jetpack Compose (`BOM 2026.11.01`), Material 3, Haze `1.7.3`, Coil `3.6.3`, Palette `1.0.0`, AGSL `RuntimeShader` |
 | **Audio & Playback** | AndroidX Media3 `1.11.1` (`ExoPlayer`, `MediaSessionService`, OkHttp `DataSource`, `DownloadManager`), custom SVF DSP `AudioProcessor` |
-| **Data & Security** | Ktor `3.6.1`, OkHttp, Kotlinx Serialization `1.11.0`, Room `2.8.5`, DataStore Preferences `1.1.7`, Android Keystore (`AES-256-GCM`) |
+| **Data & Security** | Ktor `3.6.2`, OkHttp, Kotlinx Serialization `1.11.0`, Room `2.8.5`, DataStore Preferences `1.1.7`, Android Keystore (`AES-256-GCM`) |
 | **Extraction** | InnerTubeX `v0.7.0`, NewPipeExtractor `v0.26.3`, QuickJS `1.0.14`, Jsoup `1.24.1` |
 | **Build, Site & CI** | AGP `9.5.2`, Gradle Kotlin DSL, KSP `2.3.14`, R8 Full Mode (release), Astro 7 + Tailwind CSS v4 + Vitest (`site/`), GitHub Actions |
 
