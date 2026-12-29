@@ -6,11 +6,15 @@ on:
     paths-ignore:
       - 'site/**'
       - '.github/workflows/pages.yml'
+      - 'docs/**'
+      - '**.md'
   pull_request:
     branches: [ main ]
     paths-ignore:
       - 'site/**'
       - '.github/workflows/pages.yml'
+      - 'docs/**'
+      - '**.md'
   workflow_dispatch:
 
 permissions:
@@ -24,32 +28,38 @@ jobs:
   build-and-test:
     name: Test, Lint & Build APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Validate Gradle wrapper
-        uses: gradle/actions/wrapper-validation@v6
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 17
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Verify JitPack checksums, run unit tests and Android Lint
         run: ./gradlew :app:verifyJitPackChecksums :app:testDebugUnitTest :app:lintDebug --console=plain
 
-      - name: Assemble Debug & R8 Release APKs
-        run: ./gradlew :app:assembleDebug :app:assembleRelease --console=plain
+      - name: Assemble Debug APK
+        run: ./gradlew :app:assembleDebug --console=plain
+
+      # PR cukup debug build; R8 diverifikasi saat masuk main dan saat rilis (release.yml).
+      - name: Assemble R8 Release APK
+        if: github.event_name != 'pull_request'
+        run: ./gradlew :app:assembleRelease --console=plain
 
       - name: Upload unit test report on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-test-results-debug
           path: |
@@ -59,17 +69,18 @@ jobs:
 
       - name: Upload Lint report on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lint-results-debug
           path: app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
 
-      - name: Upload Release APK artifact
-        uses: actions/upload-artifact@v7
+      # APK release di CI tidak ditandatangani, jadi yang diunggah adalah APK debug.
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: musica-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          name: musica-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
           retention-days: 14
 
   instrumentation:
@@ -79,19 +90,19 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Validate Gradle wrapper
-        uses: gradle/actions/wrapper-validation@v6
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 17
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Pre-compile debug and instrumentation test APKs
         run: |
@@ -105,7 +116,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Run connectedDebugAndroidTest on Android Emulator
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL: 60
         with:
@@ -121,7 +132,7 @@ jobs:
 
       - name: Upload instrumentation test report on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-test-results-debug
           path: |
