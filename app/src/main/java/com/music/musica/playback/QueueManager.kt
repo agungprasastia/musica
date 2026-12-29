@@ -140,8 +140,8 @@ class QueueManager(
 
     /**
      * Restores a previously persisted queue snapshot verbatim (preserving saved tiers,
-     * entry IDs, canonical shuffle order, shuffle state, active index, and repeat mode
-     * without re-shuffling).
+     * entry IDs, canonical shuffle order, played-in-session flags, shuffle state, active
+     * index, and repeat mode without re-shuffling).
      */
     fun restore(
         songs: List<Song>,
@@ -152,6 +152,7 @@ class QueueManager(
         entryIds: List<String> = emptyList(),
         canonicalIndices: List<Int> = emptyList(),
         originalOrderKeys: List<String> = emptyList(),
+        playedFlags: List<Boolean> = emptyList(),
     ) {
         _items.clear()
         clearCanonicalContext()
@@ -161,6 +162,9 @@ class QueueManager(
         val validTiers = tiers.size == songs.size
         val validEntryIds = entryIds.size == songs.size
         val validCanonical = canonicalIndices.size == songs.size && canonicalIndices.any { it >= 0 }
+        // Snapshots saved before played flags existed carry none: every entry
+        // restores as unplayed rather than guessing history from position.
+        val validPlayedFlags = playedFlags.size == songs.size
         var contextOrd = 0
         val restoredItems = songs.mapIndexed { idx, song ->
             val tier = if (validTiers) tiers[idx] else QueueTier.CONTEXT
@@ -176,6 +180,7 @@ class QueueManager(
                 tier = tier,
                 entryId = entryId,
                 canonicalIndex = canonical,
+                playedInSession = validPlayedFlags && playedFlags[idx],
             )
         }
         _items.addAll(restoredItems)
@@ -542,8 +547,22 @@ class QueueManager(
                 index == 0 &&
                 currentIndex > 0 &&
                 currentIndex == _items.lastIndex
+        if (index != currentIndex) markCurrentPlayed()
         currentIndex = index
         return _items[index].song
+    }
+
+    /**
+     * Records that the outgoing current entry was actually played this session.
+     * Called on every transition away from it (never for a same-index reselect,
+     * e.g. Repeat-One), so position alone never fabricates history. The flag
+     * lives on the entry itself, so move/remove/shuffle carry it along.
+     */
+    private fun markCurrentPlayed() {
+        val outgoing = _items.getOrNull(currentIndex) ?: return
+        if (!outgoing.playedInSession) {
+            _items[currentIndex] = outgoing.copy(playedInSession = true)
+        }
     }
 
     /**
@@ -577,6 +596,10 @@ class QueueManager(
     fun jumpToQueueIndex(targetIndex: Int): Song? {
         if (currentIndex !in _items.indices || targetIndex !in _items.indices) return null
         pendingWrapConsume = false
+        // Mark before restructuring so the outgoing entry keeps its played flag
+        // in whichever history list the branches below rebuild. Bypassed tracks
+        // are never marked: they were not played.
+        if (targetIndex != currentIndex) markCurrentPlayed()
         if (targetIndex <= currentIndex) {
             currentIndex = targetIndex
             normalizeUpcomingTierOrder()

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -123,40 +124,54 @@ internal fun LyricsPickBar(
     ) {
         Row(
             modifier = Modifier
+                .widthIn(min = 48.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(percent = 50))
-                .clickable(onClick = onCancel)
-                .padding(horizontal = 14.dp, vertical = 9.dp),
+                .clickable(role = Role.Button, onClick = onCancel),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White.copy(alpha = 0.86f), modifier = Modifier.size(16.dp))
-            Text(
-                text = stringResource(R.string.action_cancel),
-                style = MaterialTheme.typography.labelLarge,
-                color = Color.White.copy(alpha = 0.90f),
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White.copy(alpha = 0.86f), modifier = Modifier.size(16.dp))
+                Text(
+                    text = stringResource(R.string.action_cancel),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White.copy(alpha = 0.90f),
+                )
+            }
         }
 
         Row(
             modifier = Modifier
+                .widthIn(min = 48.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(percent = 50))
-                .background(if (selectedCount > 0) Color.White else Color.White.copy(alpha = 0.25f))
-                .clickable(enabled = selectedCount > 0, onClick = onShare)
-                .padding(horizontal = 16.dp, vertical = 9.dp),
+                .clickable(enabled = selectedCount > 0, role = Role.Button, onClick = onShare),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                Icons.Rounded.Share,
-                contentDescription = null,
-                tint = if (selectedCount > 0) Color.Black else Color.White.copy(alpha = 0.6f),
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = stringResource(R.string.menu_share),
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = if (selectedCount > 0) Color.Black else Color.White.copy(alpha = 0.6f),
-            )
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(if (selectedCount > 0) Color.White else Color.White.copy(alpha = 0.25f))
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Share,
+                    contentDescription = null,
+                    tint = if (selectedCount > 0) Color.Black else Color.White.copy(alpha = 0.6f),
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stringResource(R.string.menu_share),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (selectedCount > 0) Color.Black else Color.White.copy(alpha = 0.6f),
+                )
+            }
         }
     }
 }

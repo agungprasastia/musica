@@ -138,6 +138,29 @@ class LibraryRepositoryTest {
     }
 
     @Test
+    fun syncFromYouTubeMusic_emptyRemoteSectionsReachedEnd_doNotPruneLocalRows() = runTest {
+        val store = FakeLibraryStoreGateway().apply {
+            savedCollections["MPREb_keep"] = SavedCollectionEntity("MPREb_keep", BrowseType.ALBUM.name, "Keep Album")
+            subscribedArtists["UC_keep"] = SubscribedArtistEntity("UC_keep", "Keep Artist")
+            playlists["PL_keep_remote"] = PlaylistEntity("PL_keep_remote", "Keep Remote", isRemoteYtm = true)
+            playlists["local_keep"] = PlaylistEntity("local_keep", "Local Mix", isRemoteYtm = false)
+            songs["v_keep_liked"] = SongEntity.fromSong(sampleSong("v_keep_liked"), isLiked = true, likedAtMs = 1_000L)
+        }
+        // Every remote section returns empty with reachedEnd = true (fake defaults),
+        // as a parser/session break would: nothing local may be pruned.
+        val remote = FakeLibraryRemoteGateway()
+
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+        repo.syncFromYouTubeMusic()
+
+        assertTrue("Empty remote liked songs must not clear local likes", store.songs["v_keep_liked"]!!.isLiked)
+        assertTrue("Empty remote albums must not delete local album", "MPREb_keep" in store.savedCollections)
+        assertTrue("Empty remote artists must not delete local artist", "UC_keep" in store.subscribedArtists)
+        assertTrue("Empty remote playlists must not delete local remote playlist", "PL_keep_remote" in store.playlists)
+        assertTrue("Local playlist must never be deleted", "local_keep" in store.playlists)
+    }
+
+    @Test
     fun syncFromYouTubeMusic_generationGuardAbortsStaleWriteAfterAccountClear() = runTest {
         val store = FakeLibraryStoreGateway()
         val syncStarted = CompletableDeferred<Unit>()

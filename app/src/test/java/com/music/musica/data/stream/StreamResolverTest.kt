@@ -560,4 +560,160 @@ class StreamResolverTest {
             server.shutdown()
         }
     }
+    @Test
+    fun resolve_slowPrimaryIsCutAtPhaseBudgetSoFallbackStillResolvesWithinTotal() = runTest {
+        val primary = FakeSource("SlowITX") { _, _ ->
+            // Would fail after 15s; without a phase budget only 5s would remain.
+            delay(15_000L)
+            null
+        }
+        val fallback = FakeSource("NewPipe") { id, _ ->
+            ResolvedStream(videoId = id, url = "https://fallback/$id", sourceClient = "NewPipe")
+        }
+        val resolver = StreamResolver(
+            primary = primary,
+            fallback = fallback,
+            prober = object : StreamProber { override suspend fun isPlayable(stream: ResolvedStream) = true },
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        val result = resolver.resolve("vidBudget").getOrThrow()
+
+        assertEquals("https://fallback/vidBudget", result.url)
+        assertEquals(1, primary.calls)
+        assertEquals(1, fallback.calls)
+        // Primary cut at its 12s budget, well inside the 20s total.
+        assertEquals(12_000L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun resolve_slowProbeCountsAgainstOwningSourceBudget() = runTest {
+        val primary = FakeSource("ITX") { id, _ ->
+            ResolvedStream(videoId = id, url = "https://primary/$id", sourceClient = "ITX")
+        }
+        val fallback = FakeSource("NewPipe") { id, _ ->
+            ResolvedStream(videoId = id, url = "https://fallback/$id", sourceClient = "NewPipe")
+        }
+        val prober = object : StreamProber {
+            override suspend fun isPlayable(stream: ResolvedStream) = true
+            override suspend fun probe(stream: ResolvedStream): ProbeVerdict {
+                if (stream.sourceClient == "ITX") delay(15_000L)
+                return ProbeVerdict.PASS
+            }
+        }
+        val resolver = StreamResolver(
+            primary = primary,
+            fallback = fallback,
+            prober = prober,
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        val result = resolver.resolve("vidProbeBudget").getOrThrow()
+
+        assertEquals("https://fallback/vidProbeBudget", result.url)
+        assertEquals(1, fallback.calls)
+        assertEquals(12_000L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun resolve_signedInPermanentFallbackVerdictIsNotNegativeCached() = runTest {
+        val primarySeen = mutableSetOf<String>()
+        val primary = FakeSource("ITX") { id, _ ->
+            // Authenticated primary transiently yields nothing on the first attempt
+            // per video, then succeeds.
+            if (primarySeen.add(id)) {
+                null
+            } else {
+                ResolvedStream(videoId = id, url = "https://primary/$id", sourceClient = "ITX")
+            }
+        }
+        val fallback = FakeSource("NewPipe") { _, _ ->
+            // Anonymous fallback verdict: age-restricted while signed out.
+            throw StreamException(StreamError.AgeRestricted("Sign in to confirm your age"))
+        }
+        val resolver = StreamResolver(
+            primary = primary,
+            fallback = fallback,
+            prober = object : StreamProber { override suspend fun isPlayable(stream: ResolvedStream) = true },
+            isSignedInProvider = { true },
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        assertTrue(resolver.resolve("vidAge").isFailure)
+        // Next resolve must retry the authenticated primary instead of serving the
+        // anonymous permanent verdict from the negative cache.
+        val retried = resolver.resolve("vidAge").getOrThrow()
+        assertEquals("https://primary/vidAge", retried.url)
+        assertEquals(2, primary.calls)
+
+        // Downloads are not blocked by the earlier anonymous verdict either.
+        assertTrue(resolver.resolveForDownload("vidAgeDl", maxKbps = 128).isFailure)
+        val downloaded = resolver.resolveForDownload("vidAgeDl", maxKbps = 128).getOrThrow()
+        assertEquals("https://primary/vidAgeDl", downloaded.url)
+        assertEquals(4, primary.calls)
+    }
+
+    @Test
+    fun resolve_guestPermanentFallbackVerdictStillNegativeCaches() = runTest {
+        val primary = FakeSource("ITX") { _, _ -> null }
+        val fallback = FakeSource("NewPipe") { _, _ ->
+            throw StreamException(StreamError.AgeRestricted("Sign in to confirm your age"))
+        }
+        val resolver = StreamResolver(
+            primary = primary,
+            fallback = fallback,
+            prober = object : StreamProber { override suspend fun isPlayable(stream: ResolvedStream) = true },
+            isSignedInProvider = { false },
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        assertTrue(resolver.resolve("vidGuestAge").isFailure)
+        assertTrue(resolver.resolve("vidGuestAge").isFailure)
+        assertEquals("Guest negative cache must short-circuit the second resolve", 1, primary.calls)
+        assertEquals(1, fallback.calls)
+    }
+
+    @Test
+    fun resolve_staleCacheProbeTransientKeepsAndReturnsCachedStream() = runTest {
+        var now = 1_000L
+        var verdict = ProbeVerdict.TRANSIENT
+        var resolveCount = 0
+        val primary = FakeSource("ITX") { id, _ ->
+            ResolvedStream(
+                videoId = id,
+                url = "https://cdn/$id-v${++resolveCount}",
+                sourceClient = "ITX",
+            )
+        }
+        val resolver = StreamResolver(
+            primary = primary,
+            prober = object : StreamProber {
+                override suspend fun isPlayable(stream: ResolvedStream) = verdict == ProbeVerdict.PASS
+                override suspend fun probe(stream: ResolvedStream): ProbeVerdict = verdict
+            },
+            clockMs = { now },
+            cacheTtlMs = 45 * 60 * 1000L,
+            probeOnFirstResolve = false,
+            staleProbeThresholdMs = 10 * 60 * 1000L,
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        val first = resolver.resolve("vidTransient").getOrThrow()
+        assertEquals(1, primary.calls)
+
+        // Cache is stale enough to re-probe; a TRANSIENT verdict must keep and
+        // return the cached stream without re-resolving.
+        now += 11 * 60 * 1000L
+        val afterTransient = resolver.resolve("vidTransient").getOrThrow()
+        assertEquals(first.url, afterTransient.url)
+        assertEquals("TRANSIENT probe must not trigger a re-resolve", 1, primary.calls)
+        assertNotNull(resolver.peekCached("vidTransient"))
+
+        // A definitive refusal still evicts and re-resolves.
+        verdict = ProbeVerdict.HARD_REFUSED
+        val afterRefusal = resolver.resolve("vidTransient").getOrThrow()
+        assertEquals(2, primary.calls)
+        assertTrue(afterRefusal.url != first.url)
+    }
+
 }

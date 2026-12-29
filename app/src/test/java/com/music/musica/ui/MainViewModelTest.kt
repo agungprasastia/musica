@@ -326,6 +326,130 @@ class MainViewModelTest {
     }
 
     @Test
+    fun signOut_clearSessionFailureKeepsTransitionJournalPending() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.authSessionFlow.value = GoogleSession(cookie = "SAPISID=signed_in")
+            settingsPort.clearSessionShouldSucceed = false
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.signOut()
+        advanceUntilIdle()
+
+        assertTrue("beginAccountTransition:signout" in deps.eventLog)
+        assertTrue("clearSession" in deps.eventLog)
+        assertFalse(
+            "Journal must stay pending when the persisted session could not be cleared",
+            "completeAccountTransition" in deps.eventLog,
+        )
+    }
+
+    @Test
+    fun signOut_journalAndClearBothFail_retriesJournalSoRestartCanFinishSignOut() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.authSessionFlow.value = GoogleSession(cookie = "SAPISID=signed_in")
+            settingsPort.clearSessionShouldSucceed = false
+            settingsPort.beginTransitionShouldSucceed = false
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.signOut()
+        advanceUntilIdle()
+
+        assertEquals(
+            "Journal must be retried when neither it nor the session clear persisted",
+            2,
+            deps.eventLog.count { it == "beginAccountTransition:signout" },
+        )
+        assertFalse("completeAccountTransition" in deps.eventLog)
+    }
+
+    @Test
+    fun accountSwitch_journalFailureAbortsBeforeWipingCurrentAccount() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.authSessionFlow.value = GoogleSession(cookie = "SAPISID=account_a")
+            settingsPort.beginTransitionShouldSucceed = false
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+        deps.eventLog.clear()
+
+        vm.onGoogleSessionCaptured(YtMusicCapturedSession(cookie = "SAPISID=account_b"))
+        advanceUntilIdle()
+
+        // No destructive clear and no save without a persisted journal:
+        // Account A remains signed in and untouched; user can retry.
+        assertTrue("beginAccountTransition:switch" in deps.eventLog)
+        assertFalse("clearSignedInAccountData" in deps.eventLog)
+        assertFalse(deps.eventLog.any { it.startsWith("saveSession") })
+        assertEquals("SAPISID=account_a", deps.settingsPort.authSessionFlow.value?.cookie)
+    }
+
+    @Test
+    fun guestSignIn_journalFailureStillSignsIn() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.beginTransitionShouldSucceed = false
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.onGoogleSessionCaptured(YtMusicCapturedSession(cookie = "SAPISID=guest_new"))
+        advanceUntilIdle()
+
+        // Guest sign-in wipes no account data, so a journal failure must not
+        // lock the user out of signing in.
+        assertTrue(deps.settingsPort.isSignedIn)
+        assertEquals("SAPISID=guest_new", deps.settingsPort.authSessionFlow.value?.cookie)
+    }
+
+    @Test
+    fun signInSaveFailure_restoresPendingSignOutJournalInsteadOfCompletingIt() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            // Previous sign-out could not clear the persisted session.
+            settingsPort.pendingTransitionReason = "signout"
+            settingsPort.saveSessionShouldSucceed = false
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+        deps.eventLog.clear()
+
+        vm.onGoogleSessionCaptured(YtMusicCapturedSession(cookie = "SAPISID=new_user"))
+        advanceUntilIdle()
+
+        assertFalse(
+            "Completing the journal would resurrect the uncleared old session",
+            "completeAccountTransition" in deps.eventLog,
+        )
+        assertEquals("signout", deps.settingsPort.pendingTransitionReason)
+        assertTrue(
+            deps.eventLog.lastIndexOf("beginAccountTransition:signout") >
+                deps.eventLog.indexOf("beginAccountTransition:signin"),
+        )
+    }
+
+    @Test
+    fun signInSuccess_journalRemovalFailureDowngradesPendingSignOutJournal() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.pendingTransitionReason = "signout"
+            settingsPort.completeTransitionShouldSucceed = false
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.onGoogleSessionCaptured(YtMusicCapturedSession(cookie = "SAPISID=new_user"))
+        advanceUntilIdle()
+
+        assertTrue(deps.settingsPort.isSignedIn)
+        assertEquals(
+            "Stale sign-out journal must not clear the newly saved session next launch",
+            "signin",
+            deps.settingsPort.pendingTransitionReason,
+        )
+    }
+
+    @Test
     fun equalizerDragMutations_debounceDataStoreWritesAndCancelStaleDragOnPreset() = runTest(testDispatcher) {
         val deps = FakeMainViewModelDeps()
         val (vm, _) = createVm(deps)
@@ -1562,6 +1686,10 @@ private class FakeSettingsAndUpdatesPort(
     val updateDownloadStateFlow = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
 
     var saveSessionShouldSucceed = true
+    var clearSessionShouldSucceed = true
+    var beginTransitionShouldSucceed = true
+    var completeTransitionShouldSucceed = true
+    var pendingTransitionReason: String? = null
     var clearWebViewCookiesCount = 0
     var clearStreamCacheCount = 0
     var clearStreamDiskCacheCount = 0
@@ -1611,11 +1739,15 @@ private class FakeSettingsAndUpdatesPort(
         startupReadyGate?.await()
     }
 
-    override fun beginAccountTransition(reason: String) {
+    override fun beginAccountTransition(reason: String): Boolean {
         eventLog += "beginAccountTransition:$reason"
+        if (beginTransitionShouldSucceed) pendingTransitionReason = reason
+        return beginTransitionShouldSucceed
     }
-    override fun completeAccountTransition() {
+    override fun pendingAccountTransitionReason(): String? = pendingTransitionReason
+    override fun completeAccountTransition(): Boolean {
         eventLog += "completeAccountTransition"
+        return true
     }
     override fun adoptPersistedBrandChannelScopeIfPresent() {
         eventLog += "adoptPersistedBrandChannelScope"
@@ -1643,9 +1775,10 @@ private class FakeSettingsAndUpdatesPort(
         eventLog += "saveSession:${session.cookie}"
         return true
     }
-    override fun clearSession() {
+    override fun clearSession(): Boolean {
         authSessionFlow.value = null
         eventLog += "clearSession"
+        return clearSessionShouldSucceed
     }
     override fun consumeAuthNotice() { authNoticeFlow.value = null }
     override fun updateProfile(profile: AccountProfile, expectedCookie: String?) {

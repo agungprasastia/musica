@@ -177,7 +177,11 @@ fun DetailScreen(
 
     LaunchedEffect(searchOpen) {
         if (searchOpen && listState.firstVisibleItemIndex > 1) {
-            listState.animateScrollToItem(1)
+            if (reduceAnimation) {
+                listState.scrollToItem(1)
+            } else {
+                listState.animateScrollToItem(1)
+            }
         }
     }
 
