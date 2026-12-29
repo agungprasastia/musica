@@ -4,12 +4,14 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
@@ -287,10 +289,21 @@ class NowPlayingAndLyricsUiTest {
         composeRule.waitForIdle()
         assertTrue(pickingActive)
         composeRule.onNodeWithText(context.getString(R.string.menu_share)).assertIsDisplayed()
-        // Exceeding 250-char budget keeps picking bar alive cleanly without crashing
-        composeRule.onNodeWithText("A".repeat(240)).performClick()
+        // Exceeding 250-char budget keeps picking bar alive cleanly without crashing.
+        // Invoke semantics OnClick instead of performClick: the pick bar floats
+        // over the lyric list (BottomCenter, now with 48dp-tall Cancel/Share
+        // targets), so a center-of-bounds click on the tall wrapped budget
+        // line can land on the bar and trigger Cancel instead of the line.
+        composeRule.onNodeWithText("A".repeat(240))
+            .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText(context.getString(R.string.action_cancel)).performClick()
+        // Cancel itself keeps a real coordinate click: it sits in the pick bar
+        // drawn above the lyric list, so its own center is not covered by the
+        // list, and performClick proves the 48dp target is actually touchable
+        // at its coordinates (a semantics click would not).
+        composeRule.onNodeWithText(context.getString(R.string.action_cancel))
+            .assertIsDisplayed()
+            .performClick()
         composeRule.waitForIdle()
         assertTrue(!pickingActive)
     }
