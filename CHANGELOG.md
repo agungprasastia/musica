@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-30
+
+### Fixed
+- **Shuffle at Queue End (`#92`):** Turning shuffle on while the current track sits at or near the end of the queue now pulls unplayed earlier tracks into the upcoming queue and shuffles them, instead of leaving nothing to shuffle. Played tracks stay in "Previously played", manually queued tracks keep their order, AutoPlay stays at the tail, and turning shuffle off restores the original playlist order.
+- **Lyrics Credit Headers (`#93`):** Provider title and credit header lines (for example "Lyrics by:" / "Composed by:" lines from BetterLyrics Portato) are stripped from synced lyrics for every provider, including lyrics already in cache, so they no longer appear as lyric lines.
+- **Permanent Track Errors (`#94`):** A permanently unplayable track (age-restricted, geo-blocked, or deleted) now auto-skips to the next track within the auto-skip budget instead of stopping the whole queue; `LoginRequired` still stops immediately. The auto-skip budget now only resets after a track has genuinely played for 5 seconds or on manual actions, so repeated failures cannot skip through a queue indefinitely.
+
 ## [1.3.0] - 2026-12-29
 
 ### Added
@@ -176,7 +183,8 @@ Initial stable release of **Musica** — a fast, lightweight, Liquid Glass YouTu
 - **Zero Kotlin compiler warnings** and **zero actionable Android Lint warnings**.
 - Automated **GitHub Actions CI** (`ci.yml`) and tag-triggered signed **Release APK** workflow (`release.yml`) with SHA-256 `checksums.txt`.
 
-[Unreleased]: https://github.com/agungprasastia/musica/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/agungprasastia/musica/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/agungprasastia/musica/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/agungprasastia/musica/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/agungprasastia/musica/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/agungprasastia/musica/compare/v1.0.0...v1.1.0
