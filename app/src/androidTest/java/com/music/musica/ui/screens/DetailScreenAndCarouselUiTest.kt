@@ -59,7 +59,7 @@ class DetailScreenAndCarouselUiTest {
                     activeVideoId = null,
                     downloadedIds = emptySet(),
                     onTrackClick = { _, _ -> },
-                    onSongMore = { _, _ -> },
+                    onSongMore = {},
                     rowsPerPage = 4,
                 )
             }
