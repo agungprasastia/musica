@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
@@ -63,6 +64,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -246,7 +248,11 @@ fun QueuePanel(
         if (currentEntryKey != null && activeDraggingKey == null) {
             if (hasScrolledOnce) {
                 if (listState.firstVisibleItemIndex != upcomingStartSlot || listState.firstVisibleItemScrollOffset != 0) {
-                    listState.animateScrollToItem(upcomingStartSlot)
+                    if (reduceAnimation) {
+                        listState.scrollToItem(upcomingStartSlot)
+                    } else {
+                        listState.animateScrollToItem(upcomingStartSlot)
+                    }
                 }
             } else {
                 listState.scrollToItem(upcomingStartSlot)
@@ -337,7 +343,8 @@ fun QueuePanel(
                         trailing = {
                             Box(
                                 modifier = Modifier
-                                    .heightIn(min = 36.dp)
+                                    .widthIn(min = 48.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(percent = 50))
                                     .clickable(role = Role.Button, onClick = onClearUpcoming)
                                     .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -470,7 +477,9 @@ private fun QueueSectionHeading(
             color = Color.White.copy(alpha = 0.78f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .semantics { heading() },
         )
         trailing()
     }
@@ -499,6 +508,7 @@ private fun AutoplaySectionHeading(
                 text = stringResource(R.string.player_autoplay),
                 style = MaterialTheme.typography.titleMedium,
                 color = Color.White,
+                modifier = Modifier.semantics { heading() },
             )
             Text(
                 text = stringResource(

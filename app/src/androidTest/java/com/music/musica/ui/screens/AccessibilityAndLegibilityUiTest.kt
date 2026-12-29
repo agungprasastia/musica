@@ -1,8 +1,17 @@
 package com.music.musica.ui.screens
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Button
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -23,13 +32,17 @@ import com.music.musica.R
 import com.music.musica.core.model.ArtistRef
 import com.music.musica.core.model.ExploreCategory
 import com.music.musica.core.model.ExploreFeed
+import com.music.musica.core.model.QueueTier
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.ThemeMode
 import com.music.musica.core.model.UiState
 import com.music.musica.core.settings.UserSettings
 import com.music.musica.playback.EqualizerMode
 import com.music.musica.playback.PlayerUiState
+import com.music.musica.playback.QueueItem
 import com.music.musica.ui.components.MiniPlayer
+import com.music.musica.ui.player.LyricsPickBar
+import com.music.musica.ui.player.QueuePanel
 import com.music.musica.ui.theme.MusicaTheme
 import dev.chrisbanes.haze.HazeState
 import org.junit.Assert.assertEquals
@@ -194,6 +207,90 @@ class AccessibilityAndLegibilityUiTest {
         composeRule.onNodeWithContentDescription(ctx.getString(R.string.action_next))
             .assertIsDisplayed()
             .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun queuePanel_clearButtonMeets48dpAndSectionTitleIsHeading() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val current = Song(videoId = "current-1", title = "Current Song", artists = listOf(ArtistRef("Artist")))
+        val queued = Song(videoId = "queued-1", title = "Queued Song", artists = listOf(ArtistRef("Artist")))
+        composeRule.setContent {
+            MusicaTheme(themeMode = ThemeMode.DARK) {
+                QueuePanel(
+                    queue = listOf(current, queued),
+                    currentIndex = 0,
+                    autoplayEnabled = false,
+                    onSelectIndex = {},
+                    onMoveItem = { _, _ -> },
+                    onRemoveItem = {},
+                    queueItems = listOf(
+                        QueueItem(song = current, tier = QueueTier.CONTEXT, entryId = "entry-current"),
+                        QueueItem(song = queued, tier = QueueTier.USER_QUEUE, entryId = "entry-queued"),
+                    ),
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(ctx.getString(R.string.queue_next_in_queue))
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        composeRule.onNodeWithText(ctx.getString(R.string.action_clear))
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun lyricsPickBar_cancelAndShareMeet48dpMinimumTouchTarget() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        composeRule.setContent {
+            MusicaTheme(themeMode = ThemeMode.DARK) {
+                LyricsPickBar(selectedCount = 1, onCancel = {}, onShare = {})
+            }
+        }
+
+        composeRule.onNodeWithText(ctx.getString(R.string.action_cancel))
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeRule.onNodeWithText(ctx.getString(R.string.menu_share))
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    // Guards the audit decision to leave M3 IconButton/Button call sites untouched:
+    // their internal minimumInteractiveComponentSize() must keep reserving 48dp even
+    // when a call site passes size(38.dp) / heightIn(min = 40.dp). If a future
+    // Material3 bump or LocalMinimumInteractiveComponentEnforcement change breaks
+    // this, those call sites need the explicit outer-48dp treatment instead.
+    @Test
+    fun material3IconButtonAndButton_reserve48dpDespiteSmallerSizeModifiers() {
+        composeRule.setContent {
+            MusicaTheme(themeMode = ThemeMode.DARK) {
+                Column {
+                    IconButton(
+                        onClick = {},
+                        modifier = Modifier.size(38.dp).testTag("guard_icon_button"),
+                    ) {
+                        Text("x")
+                    }
+                    Button(
+                        onClick = {},
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 40.dp).testTag("guard_button"),
+                    ) {
+                        Text("Play")
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("guard_icon_button")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeRule.onNodeWithTag("guard_button")
             .assertHeightIsAtLeast(48.dp)
     }
 }
