@@ -525,7 +525,7 @@ class AppContainer(context: Context) {
 
     val startupReady: CompletableDeferred<Unit> = CompletableDeferred()
 
-    private suspend fun replayPendingAccountCleanup() {
+    private suspend fun replayPendingAccountCleanup(completeJournal: Boolean = true) {
         runCatching { innertubeClient.clearSessionScope() }
         runCatching { playbackTracker.reset() }
         runCatching { autoplayController.clearSessionHistory() }
@@ -546,7 +546,13 @@ class AppContainer(context: Context) {
         }
         runCatching { resetPoTokenForSessionChange() }
         runCatching { audioCacheProvider.clearStreamCache() }
-        authStore.completeAccountTransition()
+        // When the pending sign-out clear still could not be persisted, keep the
+        // journal pending so the next launch retries the clear instead of
+        // resurrecting the session. A failed journal removal likewise stays
+        // pending and simply replays this (idempotent) cleanup next launch.
+        if (completeJournal) {
+            authStore.completeAccountTransition()
+        }
     }
 
     internal fun adoptPersistedBrandChannelScopeIfPresent() {
@@ -583,13 +589,25 @@ class AppContainer(context: Context) {
         // MainViewModel/MusicaPlaybackService initial loads (#10).
         appScope.launch {
             try {
-                val hadPendingAccountClear = authStore.hasPendingAccountClear()
-                authStore.ensureLoaded()
-                if (hadPendingAccountClear) {
+                val pendingReason = authStore.pendingAccountTransitionReason()
+                if (pendingReason == KeystoreAuthStore.REASON_SIGN_OUT) {
+                    // Finish the interrupted sign-out BEFORE loading any session:
+                    // retry removing the persisted blobs, wipe account data, and
+                    // only then drop the journal. If the clear still cannot be
+                    // persisted, stay signed out in memory, keep the journal so
+                    // the next launch retries, and never adopt the old session.
+                    // The user can still sign in fresh (saveSession overwrites
+                    // the stale blob) or keep using the app as guest.
+                    Log.w(TAG, "Completing interrupted sign-out on startup")
+                    val sessionCleared = authStore.clearSession()
+                    replayPendingAccountCleanup(completeJournal = sessionCleared)
+                } else if (pendingReason != null) {
+                    authStore.ensureLoaded()
                     Log.w(TAG, "Replaying interrupted account transition cleanup on startup")
                     replayPendingAccountCleanup()
                     adoptPersistedBrandChannelScopeIfPresent()
                 } else {
+                    authStore.ensureLoaded()
                     adoptPersistedBrandChannelScopeIfPresent()
                     lastPlayedStore.load()?.let { snapshot ->
                         MusicaPlaybackService.seedRestoredSnapshot(snapshot)
