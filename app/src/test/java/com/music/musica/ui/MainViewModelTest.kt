@@ -537,6 +537,36 @@ class MainViewModelTest {
     }
 
     @Test
+    fun removeSongFromPlaylist_doubleTapWhileInFlight_onlyOneRemovalRuns() = runTest(testDispatcher) {
+        val song = sampleSong("dup_tap").copy(setVideoId = "SET_1")
+        val gate = CompletableDeferred<Boolean>()
+        val deps = FakeMainViewModelDeps().apply {
+            library.removeSongHandler = { gate.await() }
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.removeSongFromPlaylist("VLPL_remote", song)
+        runCurrent()
+        // Second tap on the same entry while the remote removal is running.
+        vm.removeSongFromPlaylist("VLPL_remote", song)
+        runCurrent()
+
+        assertEquals(
+            "Double-tap must not start a second removal",
+            listOf("VLPL_remote" to "dup_tap"),
+            deps.library.removeSongFromPlaylistCalls,
+        )
+
+        gate.complete(true)
+        advanceUntilIdle()
+        assertEquals(
+            "res_${com.music.musica.R.string.toast_removed_from_playlist}",
+            vm.libraryNotice.value,
+        )
+    }
+
+    @Test
     fun paginationFailure_preservesContinuationTokenForRetryAndSurvivesDuplicateOnlyPage() = runTest(testDispatcher) {
         val song1 = sampleSong("p1", "Track 1")
         val song2 = sampleSong("p2", "Track 2")
@@ -1350,8 +1380,10 @@ private class FakeLibraryPort(
     override suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean = !failMutations
     val removeSongFromPlaylistCalls = mutableListOf<Pair<String, String>>()
     val invalidatedDetailIds = mutableListOf<String>()
+    var removeSongHandler: (suspend () -> Boolean)? = null
     override suspend fun removeSongFromPlaylist(playlistId: String, song: Song): Boolean {
         removeSongFromPlaylistCalls += playlistId to song.videoId
+        removeSongHandler?.let { return it() }
         if (failMutations) return false
         localPlaylistDetails[playlistId]?.let { page ->
             localPlaylistDetails[playlistId] = page.copy(

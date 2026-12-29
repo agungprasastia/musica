@@ -79,6 +79,11 @@ class DetailAndLibraryController(
     private val detailFetchJobs = ConcurrentHashMap<Long, Job>()
     private var consecutiveEmptyDetailPages = 0
     private val detailEntrySeq = AtomicLong(0L)
+    // (playlistId, videoId, setVideoId) removals currently in flight, so a
+    // double-tap on the same playlist entry cannot trigger a second
+    // removal (or a spurious failure notice) while the first is running.
+    private val inFlightPlaylistRemovals =
+        ConcurrentHashMap.newKeySet<Triple<String, String, String>>()
 
     fun consumeLibraryNotice() {
         _libraryNotice.value = null
@@ -572,15 +577,21 @@ class DetailAndLibraryController(
     }
 
     fun removeSongFromPlaylist(playlistId: String, song: Song) {
+        val key = Triple(playlistId.removePrefix("VL"), song.videoId, song.setVideoId.orEmpty())
+        if (!inFlightPlaylistRemovals.add(key)) return
         scope.launch {
-            if (!library.removeSongFromPlaylist(playlistId, song)) {
-                _libraryNotice.value = getString(R.string.library_remove_from_playlist_failed)
-                return@launch
+            try {
+                if (!library.removeSongFromPlaylist(playlistId, song)) {
+                    _libraryNotice.value = getString(R.string.library_remove_from_playlist_failed)
+                    return@launch
+                }
+                library.invalidateDetail(playlistId)
+                removeTrackFromOpenDetails(playlistId, song)
+                refreshOpenLocalPlaylist(playlistId)
+                _libraryNotice.value = getString(R.string.toast_removed_from_playlist)
+            } finally {
+                inFlightPlaylistRemovals.remove(key)
             }
-            library.invalidateDetail(playlistId)
-            removeTrackFromOpenDetails(playlistId, song)
-            refreshOpenLocalPlaylist(playlistId)
-            _libraryNotice.value = getString(R.string.toast_removed_from_playlist)
         }
     }
 

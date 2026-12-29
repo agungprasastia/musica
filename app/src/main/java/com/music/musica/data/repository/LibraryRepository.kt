@@ -256,6 +256,21 @@ class LibraryRepository internal constructor(
     private val collectionToggleGen = ConcurrentHashMap<String, Long>()
     private val playlistMutationGen = ConcurrentHashMap<String, Long>()
 
+    // Per-operation rollback tokens for removeSongFromPlaylist, keyed by
+    // (playlistId, videoId) and valued by the generation of the operation
+    // that deleted that cross-ref. A failed removal may restore its
+    // cross-ref only while its own token is still current, so unrelated
+    // playlist mutations in between (another song removed, a rename) never
+    // cancel the rollback, while a re-add of the same song (which clears
+    // the token in addSongToPlaylist) still wins.
+    private val removedCrossRefGen = ConcurrentHashMap<Pair<String, String>, Long>()
+
+    // (playlistId, videoId, setVideoId) entries with a removal currently in
+    // flight. A second removal of the exact same playlist entry is rejected
+    // instead of issuing a duplicate remote call; distinct duplicate entries
+    // (different setVideoId) are not blocked.
+    private val inFlightRemovals = ConcurrentHashMap.newKeySet<Triple<String, String, String>>()
+
     val likedSongs: Flow<List<Song>> = store.observeLikedSongs().map { list ->
         list.map { it.toSong() }
     }.flowOn(Dispatchers.Default)
@@ -776,6 +791,7 @@ class LibraryRepository internal constructor(
         artistToggleGen.clear()
         collectionToggleGen.clear()
         playlistMutationGen.clear()
+        removedCrossRefGen.clear()
         store.withTransaction {
             store.deleteRemoteYtmPlaylists()
             store.clearSubscribedArtists()
@@ -944,6 +960,8 @@ class LibraryRepository internal constructor(
             targetId = playlist.playlistId
             previousPlaylist = playlist
             previousRef = store.getCrossRef(targetId, song.videoId)
+            // A re-add supersedes any pending remove rollback for this song.
+            removedCrossRefGen.remove(targetId to song.videoId)
             upsertSongMetadataInternal(song)
             val nextPos = store.nextPlaylistPosition(targetId)
             addedPosition = nextPos
@@ -1021,62 +1039,111 @@ class LibraryRepository internal constructor(
      * Remote playlists synced from YTM only mirror playlist metadata locally, so the cross-ref may
      * legitimately be absent for tracks that were never added through Musica; in that case the
      * [Song.setVideoId] parsed from the remote detail page identifies the playlist entry.
-     * When the remote removal fails, the exact snapshotted cross-ref is restored — unless the
-     * account changed, a newer playlist mutation superseded this one, the playlist was deleted,
-     * or the song was re-added in the meantime (its newer cross-ref must not be overwritten).
+     * The clicked row's [Song.setVideoId] always wins over the stored cross-ref's: when a remote
+     * playlist contains the same song twice, the stored cross-ref describes only one of the
+     * instances, and preferring it would remove the instance the user did not click. The stored
+     * id is only a fallback for rows that carry none. For the same reason the local cross-ref is
+     * deleted only when it describes the clicked instance; if it belongs to the other duplicate
+     * instance it stays mirrored.
+     * When the remote removal fails, the exact cross-ref this operation deleted is restored —
+     * unless the account changed, the playlist was deleted, or the song was re-added in the
+     * meantime (its newer cross-ref must not be overwritten). Unrelated playlist mutations in
+     * between (removing another song, renaming) do not cancel the rollback: it is keyed to this
+     * operation via [removedCrossRefGen], not to the playlist's latest mutation.
      */
     suspend fun removeSongFromPlaylist(playlistId: String, song: Song): Boolean {
+        // Ownership guard, defense in depth behind the UI menu gating: Liked
+        // Songs removal means unliking, not playlist editing, and only
+        // playlists mirrored locally (local, or remote playlists synced from
+        // the signed-in account) may be edited. An unknown playlist id is
+        // rejected below before any remote call, so another user's playlist
+        // can never be edited through this path even if a caller bypasses
+        // the UI. (Owned-vs-saved for synced remote playlists is only known
+        // from the detail header, which the UI already checks.)
+        val cleanId = playlistId.removePrefix("VL")
+        if (cleanId == "LM" || cleanId == "LL" || playlistId == "local_liked_songs") {
+            return false
+        }
         val opAccountGen = accountGeneration.get()
         var playlist: PlaylistEntity? = null
         var previousRef: PlaylistSongCrossRef? = null
-        var targetId = playlistId.removePrefix("VL")
+        var deletedRef: PlaylistSongCrossRef? = null
+        var targetId = cleanId
         var opMutationGen = 0L
-        store.withTransaction {
-            val found = findPlaylistNormalized(playlistId) ?: return@withTransaction
-            playlist = found
-            targetId = found.playlistId
-            opMutationGen = toggleGenSeq.incrementAndGet()
-            playlistMutationGen[targetId] = opMutationGen
-            previousRef = store.getCrossRef(targetId, song.videoId)
-            if (previousRef != null) {
-                store.removeSongFromPlaylist(targetId, song.videoId)
-            }
-        }
-        val target = playlist ?: return false
-        if (!target.isRemoteYtm) {
-            return previousRef != null
-        }
-        if (!isSignedIn()) {
-            // Mirrors add/delete/rename: without a session only the local mirror can change.
-            return previousRef != null
-        }
-        val remoteOk = remote.removeSongFromRemotePlaylist(
-            targetId,
-            song.videoId,
-            previousRef?.setVideoId ?: song.setVideoId,
-        )
-        if (!remoteOk) {
-            val refToRestore = previousRef
-            if (refToRestore != null &&
-                accountGeneration.get() == opAccountGen &&
-                playlistMutationGen[targetId] == opMutationGen
-            ) {
-                store.withTransaction {
-                    if (accountGeneration.get() != opAccountGen ||
-                        playlistMutationGen[targetId] != opMutationGen
-                    ) {
-                        return@withTransaction
-                    }
-                    // Guard against concurrent playlist deletion (FK crash / resurrection) and
-                    // against overwriting a newer cross-ref from a re-add of the same song.
-                    if (store.getPlaylist(targetId) == null) return@withTransaction
-                    if (store.getCrossRef(targetId, song.videoId) != null) return@withTransaction
-                    store.addSongToPlaylist(refToRestore)
+        var effectiveSetVideoId: String? = null
+        var inFlightKey: Triple<String, String, String>? = null
+        var duplicateInFlight = false
+        try {
+            store.withTransaction {
+                val found = findPlaylistNormalized(playlistId) ?: return@withTransaction
+                playlist = found
+                targetId = found.playlistId
+                previousRef = store.getCrossRef(targetId, song.videoId)
+                val clickedSetVideoId = song.setVideoId?.takeIf { it.isNotBlank() }
+                val storedSetVideoId = previousRef?.setVideoId?.takeIf { it.isNotBlank() }
+                effectiveSetVideoId = clickedSetVideoId ?: storedSetVideoId
+                val key = Triple(targetId, song.videoId, effectiveSetVideoId.orEmpty())
+                if (!inFlightRemovals.add(key)) {
+                    duplicateInFlight = true
+                    return@withTransaction
+                }
+                inFlightKey = key
+                opMutationGen = toggleGenSeq.incrementAndGet()
+                playlistMutationGen[targetId] = opMutationGen
+                // Delete the local cross-ref only when it describes the
+                // clicked instance. When both ids are known and differ, the
+                // cross-ref belongs to the other duplicate instance, which
+                // remains in the playlist and must remain mirrored.
+                if (previousRef != null &&
+                    (clickedSetVideoId == null || storedSetVideoId == null ||
+                        clickedSetVideoId == storedSetVideoId)
+                ) {
+                    deletedRef = previousRef
+                    removedCrossRefGen[targetId to song.videoId] = opMutationGen
+                    store.removeSongFromPlaylist(targetId, song.videoId)
                 }
             }
-            return false
+            if (duplicateInFlight) return false
+            val target = playlist ?: return false
+            if (!target.isRemoteYtm || !isSignedIn()) {
+                // Local playlist, or (mirroring add/delete/rename) no session:
+                // only the local mirror can change.
+                return deletedRef != null
+            }
+            val remoteOk = remote.removeSongFromRemotePlaylist(
+                targetId,
+                song.videoId,
+                effectiveSetVideoId,
+            )
+            if (!remoteOk) {
+                val refToRestore = deletedRef
+                if (refToRestore != null &&
+                    accountGeneration.get() == opAccountGen &&
+                    removedCrossRefGen[targetId to song.videoId] == opMutationGen
+                ) {
+                    store.withTransaction {
+                        if (accountGeneration.get() != opAccountGen ||
+                            removedCrossRefGen[targetId to song.videoId] != opMutationGen
+                        ) {
+                            return@withTransaction
+                        }
+                        // Guard against concurrent playlist deletion (FK crash /
+                        // resurrection) and against overwriting a newer cross-ref
+                        // from a re-add of the same song.
+                        if (store.getPlaylist(targetId) == null) return@withTransaction
+                        if (store.getCrossRef(targetId, song.videoId) != null) return@withTransaction
+                        store.addSongToPlaylist(refToRestore)
+                    }
+                }
+                return false
+            }
+            return true
+        } finally {
+            inFlightKey?.let { inFlightRemovals.remove(it) }
+            if (deletedRef != null) {
+                removedCrossRefGen.remove(targetId to song.videoId, opMutationGen)
+            }
         }
-        return true
     }
 
     suspend fun loadLocalPlaylistDetail(playlistId: String): DetailPage? {

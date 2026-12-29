@@ -412,10 +412,17 @@ class LibraryRepositoryTest {
     }
 
     @Test
-    fun removeSongFromPlaylist_remotePlaylist_usesStoredSetVideoIdAndNormalizesVlPrefix() = runTest {
+    fun removeSongFromPlaylist_remoteDuplicate_removesClickedInstanceNotStoredOne() = runTest {
+        // Regression: the remote playlist contains s1 twice. The stored
+        // cross-ref describes instance A (SET_A); the user clicks instance B
+        // (SET_B). The remote call must carry SET_B, and instance A's
+        // cross-ref must stay mirrored because A is still in the playlist.
+        // The old code preferred the stored id, so it removed A remotely
+        // while reporting success for B.
+        val refA = PlaylistSongCrossRef("PL_remote", "s1", position = 3, setVideoId = "SET_A")
         val store = FakeLibraryStoreGateway().apply {
             playlists["PL_remote"] = PlaylistEntity("PL_remote", "Remote PL", isRemoteYtm = true)
-            crossRefs += PlaylistSongCrossRef("PL_remote", "s1", position = 3, setVideoId = "SET_STORED")
+            crossRefs += refA
         }
         val remote = FakeLibraryRemoteGateway().apply { removeSongResult = true }
         val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
@@ -423,14 +430,151 @@ class LibraryRepositoryTest {
         assertTrue(
             repo.removeSongFromPlaylist(
                 "VLPL_remote",
-                sampleSong("s1").copy(setVideoId = "SET_FROM_DETAIL"),
+                sampleSong("s1").copy(setVideoId = "SET_B"),
             ),
         )
+        assertEquals(
+            "Remote removal must target the clicked instance B, not stored instance A",
+            listOf(Triple("PL_remote", "s1", "SET_B")),
+            remote.removeSongCalls,
+        )
+        assertEquals(
+            "Instance A is still in the playlist, so its cross-ref must remain",
+            listOf(refA),
+            store.crossRefs,
+        )
+
+        // Removing instance A afterwards targets SET_A and drops the cross-ref.
+        assertTrue(
+            repo.removeSongFromPlaylist(
+                "VLPL_remote",
+                sampleSong("s1").copy(setVideoId = "SET_A"),
+            ),
+        )
+        assertEquals(
+            listOf(
+                Triple("PL_remote", "s1", "SET_B"),
+                Triple("PL_remote", "s1", "SET_A"),
+            ),
+            remote.removeSongCalls,
+        )
+        assertTrue(store.crossRefs.isEmpty())
+    }
+
+    @Test
+    fun removeSongFromPlaylist_remotePlaylistClickedRowWithoutSetVideoId_fallsBackToStored() = runTest {
+        // Rows that carry no setVideoId (e.g. local detail rows) still remove
+        // the stored instance, and the VL prefix is normalized.
+        val store = FakeLibraryStoreGateway().apply {
+            playlists["PL_remote"] = PlaylistEntity("PL_remote", "Remote PL", isRemoteYtm = true)
+            crossRefs += PlaylistSongCrossRef("PL_remote", "s1", position = 3, setVideoId = "SET_STORED")
+        }
+        val remote = FakeLibraryRemoteGateway().apply { removeSongResult = true }
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+
+        assertTrue(repo.removeSongFromPlaylist("VLPL_remote", sampleSong("s1")))
         assertTrue(store.crossRefs.isEmpty())
         assertEquals(
             listOf(Triple("PL_remote", "s1", "SET_STORED")),
             remote.removeSongCalls,
         )
+    }
+
+    @Test
+    fun removeSongFromPlaylist_twoSequentialRemoteFailures_bothCrossRefsRestored() = runTest {
+        // Regression: two removals in a row while offline. Both remote calls
+        // fail, so both cross-refs must be restored. The old rollback was
+        // keyed to the playlist's latest mutation generation, so the second
+        // removal cancelled the first one's rollback and s1 vanished from
+        // the local mirror while still existing on YouTube Music.
+        val ref1 = PlaylistSongCrossRef("PL_remote", "s1", position = 0, setVideoId = "SET_1")
+        val ref2 = PlaylistSongCrossRef("PL_remote", "s2", position = 1, setVideoId = "SET_2")
+        val gate = CompletableDeferred<Unit>()
+        val store = FakeLibraryStoreGateway().apply {
+            playlists["PL_remote"] = PlaylistEntity("PL_remote", "Remote PL", isRemoteYtm = true)
+            crossRefs += ref1
+            crossRefs += ref2
+        }
+        val remote = FakeLibraryRemoteGateway().apply {
+            removeSongHandler = { _, _, _ ->
+                gate.await()
+                false
+            }
+        }
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+
+        val first = async {
+            repo.removeSongFromPlaylist("PL_remote", sampleSong("s1").copy(setVideoId = "SET_1"))
+        }
+        yield()
+        val second = async {
+            repo.removeSongFromPlaylist("PL_remote", sampleSong("s2").copy(setVideoId = "SET_2"))
+        }
+        yield()
+
+        assertEquals(2, remote.removeSongCalls.size)
+        assertTrue("Both cross-refs are optimistically deleted", store.crossRefs.isEmpty())
+
+        gate.complete(Unit)
+        assertFalse(first.await())
+        assertFalse(second.await())
+
+        assertEquals(
+            "Both failed removals must roll back, not only the last one",
+            setOf(ref1, ref2),
+            store.crossRefs.toSet(),
+        )
+    }
+
+    @Test
+    fun removeSongFromPlaylist_sameEntryAlreadyInFlight_secondCallRejectedWithoutRemoteCall() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val store = FakeLibraryStoreGateway().apply {
+            playlists["PL_remote"] = PlaylistEntity("PL_remote", "Remote PL", isRemoteYtm = true)
+            crossRefs += PlaylistSongCrossRef("PL_remote", "s1", position = 0, setVideoId = "SET_1")
+        }
+        val remote = FakeLibraryRemoteGateway().apply {
+            removeSongHandler = { _, _, _ ->
+                gate.await()
+                true
+            }
+        }
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+        val song = sampleSong("s1").copy(setVideoId = "SET_1")
+
+        val first = async { repo.removeSongFromPlaylist("PL_remote", song) }
+        yield()
+
+        assertFalse(
+            "Duplicate removal of the same entry must be rejected while in flight",
+            repo.removeSongFromPlaylist("PL_remote", song),
+        )
+        assertEquals("Only one remote call may be issued", 1, remote.removeSongCalls.size)
+
+        gate.complete(Unit)
+        assertTrue(first.await())
+        assertTrue(store.crossRefs.isEmpty())
+    }
+
+    @Test
+    fun removeSongFromPlaylist_likedSongsAndUnknownPlaylist_rejectedWithoutRemoteCall() = runTest {
+        // Repository-level ownership guard: Liked Songs (LM/LL, local liked)
+        // is unliking, not playlist editing, and a playlist that is not
+        // mirrored locally (e.g. another user's) must never reach remote.
+        val store = FakeLibraryStoreGateway().apply {
+            playlists["LM"] = PlaylistEntity("LM", "Liked Music", isRemoteYtm = true)
+            crossRefs += PlaylistSongCrossRef("LM", "s1", position = 0, setVideoId = "SET_1")
+        }
+        val remote = FakeLibraryRemoteGateway().apply { removeSongResult = true }
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+
+        assertFalse(repo.removeSongFromPlaylist("VLLM", sampleSong("s1").copy(setVideoId = "SET_1")))
+        assertFalse(repo.removeSongFromPlaylist("VLLL", sampleSong("s1")))
+        assertFalse(repo.removeSongFromPlaylist("local_liked_songs", sampleSong("s1")))
+        assertFalse(repo.removeSongFromPlaylist("VLPL_someone_elses", sampleSong("s1")))
+
+        assertEquals(1, store.crossRefs.size)
+        assertTrue("Rejected removals must not call remote", remote.removeSongCalls.isEmpty())
     }
 
     @Test
