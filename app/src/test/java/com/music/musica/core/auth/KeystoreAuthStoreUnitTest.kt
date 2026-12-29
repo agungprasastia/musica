@@ -446,6 +446,68 @@ class KeystoreAuthStoreUnitTest {
     }
 
     @Test
+    fun pendingSignOut_failedClearCommitIsRetriedOnRestartBeforeSessionLoads() {
+        val kv = InMemoryStore()
+        val crypto = FakeCrypto()
+        val store = KeystoreAuthStore(kv, crypto)
+        assertTrue(store.saveSession(GoogleSession(cookie = "SAPISID=signout_me; SID=1")))
+        store.saveVisitorData("visitor_signout")
+        assertTrue(store.beginAccountTransition("signout"))
+
+        // Sign-out clear cannot reach disk; journal + persisted session survive.
+        kv.commitResult = false
+        assertFalse(store.clearSession())
+        assertNull(store.session.value)
+        assertNotNull(kv.data[KeystoreAuthStore.KEY_SESSION])
+        assertTrue(store.hasPendingAccountClear())
+
+        // Restart while commits still fail: the old session must NOT load
+        // (no signed-in resurrection), the journal stays pending for retry,
+        // and the failure is surfaced instead of silently signing back in.
+        val stillFailing = KeystoreAuthStore(kv, crypto, eagerLoad = false)
+        stillFailing.ensureLoaded()
+        assertNull("Pending sign-out must never load the old session", stillFailing.session.value)
+        assertFalse(stillFailing.isSignedIn)
+        assertEquals(AuthStoreNotice.SESSION_CLEAR_FAILED, stillFailing.notice.value)
+        assertTrue(stillFailing.hasPendingAccountClear())
+        assertNotNull(kv.data[KeystoreAuthStore.KEY_SESSION])
+
+        // Restart after disk recovers: clear completes before any load, the
+        // persisted blobs are gone, and only then may the journal complete.
+        kv.commitResult = true
+        val recovered = KeystoreAuthStore(kv, crypto, eagerLoad = false)
+        recovered.ensureLoaded()
+        assertNull(recovered.session.value)
+        assertFalse(recovered.isSignedIn)
+        assertNull(kv.data[KeystoreAuthStore.KEY_SESSION])
+        assertNull(kv.data[KeystoreAuthStore.KEY_VISITOR_DATA_ENC])
+        assertEquals("signout", recovered.pendingAccountTransitionReason())
+        assertTrue(recovered.completeAccountTransition())
+        assertFalse(recovered.hasPendingAccountClear())
+
+        // A fresh sign-in afterwards works normally (no lockout).
+        assertTrue(recovered.saveSession(GoogleSession(cookie = "SAPISID=fresh; SID=2")))
+        assertTrue(recovered.isSignedIn)
+    }
+
+    @Test
+    fun pendingSwitchJournal_doesNotClearSessionOnLoad() {
+        val kv = InMemoryStore()
+        val crypto = FakeCrypto()
+        val store = KeystoreAuthStore(kv, crypto)
+        assertTrue(store.saveSession(GoogleSession(cookie = "SAPISID=keep_me; SID=1")))
+        assertTrue(store.beginAccountTransition("switch"))
+
+        // Only a pending sign-out suppresses session loading; an interrupted
+        // switch keeps whichever session was persisted (startup replay wipes
+        // account data and the library re-syncs).
+        val restarted = KeystoreAuthStore(kv, crypto, eagerLoad = false)
+        restarted.ensureLoaded()
+        assertEquals("SAPISID=keep_me; SID=1", restarted.currentCookie)
+        assertEquals("switch", restarted.pendingAccountTransitionReason())
+    }
+
+    @Test
     fun accountTransitionJournal_commitFailuresPropagate() {
         val kv = InMemoryStore()
         val store = KeystoreAuthStore(kv, FakeCrypto())
