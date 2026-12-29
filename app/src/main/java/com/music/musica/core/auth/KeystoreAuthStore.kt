@@ -328,14 +328,6 @@ class KeystoreAuthStore internal constructor(
     fun hasPendingAccountClear(): Boolean =
         !store.getString(KEY_PENDING_ACCOUNT_CLEAR).isNullOrBlank()
 
-    /** Reason recorded by [beginAccountTransition] ("signin" / "switch" / "signout"),
-     *  or null when no account transition is pending. */
-    fun pendingAccountTransitionReason(): String? =
-        store.getString(KEY_PENDING_ACCOUNT_CLEAR)
-            ?.substringBefore(':')
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
-
     /** Returns false when the journal could not be removed; it then stays pending and
      *  the next launch replays account cleanup (safe, but worth surfacing in logs). */
     fun completeAccountTransition(): Boolean {
@@ -457,11 +449,9 @@ class KeystoreAuthStore internal constructor(
      * persisted blobs. Returns false and emits [AuthStoreNotice.SESSION_CLEAR_FAILED]
      * when the disk commit failed, because the persisted session may then reappear on
      * the next launch; callers should keep the account-transition journal pending in
-     * that case so the next launch retries this clear before loading any session.
+     * that case so account cleanup replays.
      */
-    fun clearSession(): Boolean = synchronized(stateLock) { clearSessionLocked() }
-
-    private fun clearSessionLocked(): Boolean {
+    fun clearSession(): Boolean = synchronized(stateLock) {
         val committed = store.removeAll(KEY_SESSION, KEY_VISITOR_DATA_ENC, KEY_LEGACY_VISITOR_DATA)
         if (!committed) {
             Log.e(TAG, "Failed to clear persisted session; it may reappear on next launch")
@@ -560,7 +550,6 @@ class KeystoreAuthStore internal constructor(
         internal const val KEY_VISITOR_DATA_ENC = "encrypted_visitor_data"
         internal const val KEY_LEGACY_VISITOR_DATA = "guest_visitor_data"
         internal const val KEY_PENDING_ACCOUNT_CLEAR = "pending_account_clear"
-        internal const val REASON_SIGN_OUT = "signout"
 
         internal fun isKeyInvalidatedFailure(err: Throwable): Boolean {
             var cur: Throwable? = err
