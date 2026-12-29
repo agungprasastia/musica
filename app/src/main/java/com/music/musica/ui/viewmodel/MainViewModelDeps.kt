@@ -243,7 +243,6 @@ interface SettingsAndUpdatesPort {
     suspend fun awaitStartupReady() = Unit
     fun beginAccountTransition(reason: String = "switch"): Boolean = true
     fun completeAccountTransition(): Boolean = true
-    fun pendingAccountTransitionReason(): String? = null
     fun adoptPersistedBrandChannelScopeIfPresent() = Unit
     fun adoptSessionScope(
         cookie: String,
