@@ -196,10 +196,9 @@ class StreamErrorAndPlayabilityTest {
     }
 
     @Test
-    fun playbackErrorPolicy_neverSpendsRetryOrAutoSkipOnPermanentError() {
+    fun playbackErrorPolicy_autoSkipsPermanentTrackErrorsWithoutRetrying() {
         val permanentErrors = listOf(
             StreamException(StreamError.AgeRestricted("age")),
-            StreamException(StreamError.LoginRequired("login")),
             StreamException(StreamError.GeoBlocked("geo")),
             StreamException(StreamError.NotFound("deleted")),
         )
@@ -215,11 +214,68 @@ class StreamErrorAndPlayabilityTest {
                 maxConsecutiveAutoSkips = 3,
                 hasDifferentNext = true,
             )
-            assertTrue("Expected StopWithError for $err", decision is PlaybackErrorDecision.StopWithError)
-            val stop = decision as PlaybackErrorDecision.StopWithError
-            assertTrue(stop.isPermanent)
-            assertEquals(err.streamError, stop.streamError)
+            assertTrue("Expected AutoSkip for $err", decision is PlaybackErrorDecision.AutoSkip)
+            assertEquals(err.streamError, (decision as PlaybackErrorDecision.AutoSkip).streamError)
         }
+    }
+
+    @Test
+    fun playbackErrorPolicy_stopsOnLoginRequired() {
+        val decision = PlaybackErrorPolicy.evaluate(
+            error = StreamException(StreamError.LoginRequired("login")),
+            isDownloaded = false,
+            retryCountForTrack = 0,
+            maxRetriesPerTrack = 1,
+            consecutiveAutoSkips = 0,
+            maxConsecutiveAutoSkips = 3,
+            hasDifferentNext = true,
+        )
+        assertTrue(decision is PlaybackErrorDecision.StopWithError)
+        val stop = decision as PlaybackErrorDecision.StopWithError
+        assertTrue(stop.isPermanent)
+        assertTrue(stop.streamError is StreamError.LoginRequired)
+    }
+
+    @Test
+    fun playbackErrorPolicy_stopsOnPermanentErrorWhenBudgetExhaustedOrNoNext() {
+        val exhausted = PlaybackErrorPolicy.evaluate(
+            error = StreamException(StreamError.AgeRestricted("age")),
+            isDownloaded = false,
+            retryCountForTrack = 0,
+            maxRetriesPerTrack = 1,
+            consecutiveAutoSkips = 3,
+            maxConsecutiveAutoSkips = 3,
+            hasDifferentNext = true,
+        )
+        assertTrue(exhausted is PlaybackErrorDecision.StopWithError)
+        assertTrue((exhausted as PlaybackErrorDecision.StopWithError).isPermanent)
+
+        val noNext = PlaybackErrorPolicy.evaluate(
+            error = StreamException(StreamError.GeoBlocked("geo")),
+            isDownloaded = false,
+            retryCountForTrack = 0,
+            maxRetriesPerTrack = 1,
+            consecutiveAutoSkips = 0,
+            maxConsecutiveAutoSkips = 3,
+            hasDifferentNext = false,
+        )
+        assertTrue(noNext is PlaybackErrorDecision.StopWithError)
+        assertTrue((noNext as PlaybackErrorDecision.StopWithError).isPermanent)
+    }
+
+    @Test
+    fun playbackErrorPolicy_autoSkipBudgetResetsOnlyAfterHealthyPlayback() {
+        assertFalse(PlaybackErrorPolicy.shouldResetAutoSkipBudget(0L))
+        assertFalse(
+            PlaybackErrorPolicy.shouldResetAutoSkipBudget(
+                PlaybackErrorPolicy.AUTO_SKIP_BUDGET_RESET_LISTENED_MS - 1L,
+            ),
+        )
+        assertTrue(
+            PlaybackErrorPolicy.shouldResetAutoSkipBudget(
+                PlaybackErrorPolicy.AUTO_SKIP_BUDGET_RESET_LISTENED_MS,
+            ),
+        )
     }
 
     @Test

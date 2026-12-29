@@ -1881,7 +1881,6 @@ class MusicaPlaybackService : MediaSessionService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
-                consecutiveAutoSkips = 0
                 playSegmentStartMs = SystemClock.elapsedRealtime()
                 queueManager.currentSong?.let { song ->
                     ensureActiveHistorySessionStarted(song)
@@ -1992,7 +1991,6 @@ class MusicaPlaybackService : MediaSessionService() {
                     playSegmentStartMs = if (activePlayer.isPlaying) SystemClock.elapsedRealtime() else 0L
                     lastRetriedVideoId = null
                     retryCountForCurrent = 0
-                    consecutiveAutoSkips = 0
 
                     queueManager.currentSong?.let { song ->
                         container.autoplayController.recordPlayed(song)
@@ -2032,7 +2030,6 @@ class MusicaPlaybackService : MediaSessionService() {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
-                consecutiveAutoSkips = 0
                 prefetchNextTrack()
             } else if (playbackState == Player.STATE_ENDED) {
                 // Guard: a 0-item ExoPlayer transitions straight to STATE_ENDED on prepare(); never skipNext.
@@ -2616,6 +2613,11 @@ class MusicaPlaybackService : MediaSessionService() {
                         if (activePlayer.isPlaying) {
                             queueManager.currentSong?.let { song ->
                                 ensureActiveHistorySessionStarted(song)
+                                if (consecutiveAutoSkips > 0 &&
+                                    PlaybackErrorPolicy.shouldResetAutoSkipBudget(currentSessionListenedMs())
+                                ) {
+                                    consecutiveAutoSkips = 0
+                                }
                                 if (currentSessionListenedMs() - lastHistoryCheckpointMs >= HISTORY_CHECKPOINT_INTERVAL_MS) {
                                     checkpointActiveHistorySession()
                                 }
@@ -2947,7 +2949,6 @@ class MusicaPlaybackService : MediaSessionService() {
         playSegmentStartMs = if (activePlayer.isPlaying) SystemClock.elapsedRealtime() else 0L
         lastRetriedVideoId = null
         retryCountForCurrent = 0
-        consecutiveAutoSkips = 0
         crossfadeStateMachine.resetAfterSwap()
 
         val incomingPos = readyIncoming.currentPosition.coerceAtLeast(0L)
