@@ -19,6 +19,9 @@ data class LastPlayedSnapshot(
     val queueEntryIds: List<String> = emptyList(),
     val canonicalIndices: List<Int> = emptyList(),
     val originalOrderKeys: List<String> = emptyList(),
+    // Per-entry played-in-session flags, parallel to [queue]. Default empty so
+    // snapshots written before this field existed still decode (all unplayed).
+    val queuePlayedFlags: List<Boolean> = emptyList(),
     val currentIndex: Int = -1,
     val positionMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
@@ -158,6 +161,11 @@ class LastPlayedStore internal constructor(
             } else {
                 emptyList()
             }
+            val boundedPlayedFlags = if (snapshot.queuePlayedFlags.size == queue.size) {
+                snapshot.queuePlayedFlags.subList(windowStart, windowEnd)
+            } else {
+                emptyList()
+            }
             val boundedOrigKeys = if (boundedEntryIds.isNotEmpty() && snapshot.originalOrderKeys.isNotEmpty()) {
                 val kept = boundedEntryIds.toHashSet()
                 snapshot.originalOrderKeys.filter { it in kept }
@@ -170,6 +178,7 @@ class LastPlayedStore internal constructor(
                 queueEntryIds = boundedEntryIds,
                 canonicalIndices = boundedCanonical,
                 originalOrderKeys = boundedOrigKeys,
+                queuePlayedFlags = boundedPlayedFlags,
                 currentIndex = safeCurrent - windowStart,
                 positionMs = snapshot.positionMs.coerceAtLeast(0L),
             )

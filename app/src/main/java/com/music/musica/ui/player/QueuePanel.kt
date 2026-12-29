@@ -1,5 +1,6 @@
 package com.music.musica.ui.player
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
@@ -87,20 +88,27 @@ import kotlin.math.abs
 
 private val QUEUE_ROW_MOTION = tween<IntOffset>(durationMillis = 200, easing = FastOutSlowInEasing)
 
-private data class QueueRowModel(
+internal data class QueueRowModel(
     val timelineIndex: Int,
     val item: QueueItem,
     val key: String,
 )
 
-private data class SectionedQueue(
+internal data class SectionedQueue(
+    val earlier: List<QueueRowModel> = emptyList(),
     val history: List<QueueRowModel> = emptyList(),
     val userQueue: List<QueueRowModel> = emptyList(),
     val context: List<QueueRowModel> = emptyList(),
     val autoplay: List<QueueRowModel> = emptyList(),
 )
 
-private fun splitQueueSections(
+/**
+ * Splits the queue around [currentIndex]. Entries before it are only
+ * "Previously played" when they were actually played this session
+ * ([QueueItem.playedInSession]); unplayed ones (e.g. tapping mid-playlist)
+ * land in "Earlier in queue" instead of masquerading as history.
+ */
+internal fun splitQueueSections(
     items: List<QueueItem>,
     currentIndex: Int,
 ): SectionedQueue {
@@ -119,7 +127,15 @@ private fun splitQueueSections(
         return QueueRowModel(timelineIndex = index, item = item, key = key)
     }
 
-    val history = (0 until currentIndex).map { row(it, "history") }
+    val earlier = ArrayList<QueueRowModel>()
+    val history = ArrayList<QueueRowModel>()
+    for (i in 0 until currentIndex) {
+        if (items[i].playedInSession) {
+            history += row(i, "history")
+        } else {
+            earlier += row(i, "earlier")
+        }
+    }
     val userQueue = ArrayList<QueueRowModel>()
     val context = ArrayList<QueueRowModel>()
     val autoplay = ArrayList<QueueRowModel>()
@@ -131,6 +147,7 @@ private fun splitQueueSections(
         }
     }
     return SectionedQueue(
+        earlier = earlier,
         history = history,
         userQueue = userQueue,
         context = context,
@@ -140,7 +157,9 @@ private fun splitQueueSections(
 
 /**
  * Interactive three-tier Queue Panel matching BitChord's `InlineQueue`:
- * - Splits the live queue into `Previously played`, `Next in queue` (`USER_QUEUE`, with Clear),
+ * - Splits the live queue into `Earlier in queue` (unplayed entries before the current
+ *   track), `Previously played` (entries actually played this session), `Next in queue`
+ *   (`USER_QUEUE`, with Clear),
  *   `Next from: <source>` (`CONTEXT`), and `AutoPlay` (`AUTOPLAY`, with ∞ header & live status).
  * - Starts anchored at the first upcoming section while keeping history smoothly scrollable above.
  * - Swipe-left-to-remove with red reveal and haptic confirmation.
@@ -185,8 +204,12 @@ fun QueuePanel(
     val reduceAnimation = LocalReduceAnimation.current
     val listState = rememberLazyListState()
 
-    val upcomingStartSlot = remember(sections.history.size) {
-        if (sections.history.isEmpty()) 0 else 1 + sections.history.size
+    // First upcoming slot sits below both past sections (header + rows each),
+    // so the panel opens anchored on what's next with earlier/history above.
+    val upcomingStartSlot = remember(sections.earlier.size, sections.history.size) {
+        val earlierSlots = if (sections.earlier.isEmpty()) 0 else 1 + sections.earlier.size
+        val historySlots = if (sections.history.isEmpty()) 0 else 1 + sections.history.size
+        earlierSlots + historySlots
     }
     var hasScrolledOnce by remember { mutableStateOf(false) }
     var activeDraggingKey by remember { mutableStateOf<String?>(null) }
@@ -305,28 +328,28 @@ fun QueuePanel(
                 },
             contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
         ) {
+            if (sections.earlier.isNotEmpty()) {
+                pastSection(
+                    headerKey = "header-earlier",
+                    titleRes = R.string.queue_earlier_in_queue,
+                    rows = sections.earlier,
+                    reduceAnimation = reduceAnimation,
+                    onSelectByEntryId = selectByEntryId,
+                    onMoveByEntryId = moveByEntryIds,
+                    onRemoveByEntryId = removeByEntryId,
+                )
+            }
+
             if (sections.history.isNotEmpty()) {
-                item(key = "header-history") {
-                    QueueSectionHeading(
-                        title = stringResource(R.string.queue_previously_played),
-                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-                    )
-                }
-                itemsIndexed(
-                    items = sections.history,
-                    key = { _, row -> row.key },
-                ) { _, row ->
-                    QueueSwipeDragRow(
-                        row = row,
-                        sectionRows = sections.history,
-                        positionInSection = -1,
-                        draggable = false,
-                        onClick = { selectByEntryId(row.item.entryId) },
-                        onMoveByEntryId = moveByEntryIds,
-                        onRemove = { removeByEntryId(row.item.entryId) },
-                        modifier = Modifier.queueRowMotion(this, reduceAnimation),
-                    )
-                }
+                pastSection(
+                    headerKey = "header-history",
+                    titleRes = R.string.queue_previously_played,
+                    rows = sections.history,
+                    reduceAnimation = reduceAnimation,
+                    onSelectByEntryId = selectByEntryId,
+                    onMoveByEntryId = moveByEntryIds,
+                    onRemoveByEntryId = removeByEntryId,
+                )
             }
 
             if (sections.userQueue.isNotEmpty()) {
@@ -422,6 +445,42 @@ private fun Modifier.queueRowMotion(
             fadeInSpec = tween(160),
             fadeOutSpec = null,
             placementSpec = QUEUE_ROW_MOTION,
+        )
+    }
+}
+
+/**
+ * Non-draggable section for entries before the current track ("Earlier in
+ * queue" / "Previously played"): tap to play, swipe to remove, no reordering.
+ */
+private fun LazyListScope.pastSection(
+    headerKey: String,
+    @StringRes titleRes: Int,
+    rows: List<QueueRowModel>,
+    reduceAnimation: Boolean,
+    onSelectByEntryId: (String) -> Unit,
+    onMoveByEntryId: (String, String) -> Unit,
+    onRemoveByEntryId: (String) -> Unit,
+) {
+    item(key = headerKey) {
+        QueueSectionHeading(
+            title = stringResource(titleRes),
+            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+        )
+    }
+    itemsIndexed(
+        items = rows,
+        key = { _, row -> row.key },
+    ) { _, row ->
+        QueueSwipeDragRow(
+            row = row,
+            sectionRows = rows,
+            positionInSection = -1,
+            draggable = false,
+            onClick = { onSelectByEntryId(row.item.entryId) },
+            onMoveByEntryId = onMoveByEntryId,
+            onRemove = { onRemoveByEntryId(row.item.entryId) },
+            modifier = Modifier.queueRowMotion(this, reduceAnimation),
         )
     }
 }
