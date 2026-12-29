@@ -33,7 +33,7 @@ sealed interface PlaybackErrorDecision {
     /** Skip to the next track in the queue (consumes 1 auto-skip slot). */
     data class AutoSkip(val streamError: StreamError?) : PlaybackErrorDecision
 
-    /** Stop on the current track and show a specific reason without spending retry or auto-skip budget. */
+    /** Stop on the current track and show a specific reason. */
     data class StopWithError(
         val streamError: StreamError?,
         val isPermanent: Boolean,
@@ -42,6 +42,18 @@ sealed interface PlaybackErrorDecision {
 
 @OptIn(UnstableApi::class)
 object PlaybackErrorPolicy {
+
+    /**
+     * A track must actually play for this long before the auto-skip budget is
+     * replenished. Merely reaching READY, starting playback, or transitioning
+     * to the next item is not enough: a track that errors a moment later must
+     * keep spending the same budget, otherwise an error/brief-success/error
+     * pattern can skip through a queue without ever hitting the limit.
+     */
+    const val AUTO_SKIP_BUDGET_RESET_LISTENED_MS = 5_000L
+
+    fun shouldResetAutoSkipBudget(listenedMs: Long): Boolean =
+        listenedMs >= AUTO_SKIP_BUDGET_RESET_LISTENED_MS
 
     private const val MAX_CAUSE_DEPTH = 8
 
@@ -67,11 +79,27 @@ object PlaybackErrorPolicy {
         hasDifferentNext: Boolean,
     ): PlaybackErrorDecision {
         val streamError = PlayabilityStatusParser.findStreamError(error)
-        if (streamError != null && streamError.isPermanent) {
+        if (streamError is StreamError.LoginRequired) {
+            // Signing in is a user action; skipping ahead would just hit the
+            // same wall on every following track and hide the real problem.
             return PlaybackErrorDecision.StopWithError(
                 streamError = streamError,
                 isPermanent = true,
             )
+        }
+        if (streamError != null && streamError.isPermanent) {
+            // Age-restricted, geo-blocked, and deleted tracks will never play,
+            // so retrying is pointless — but one such track must not stop the
+            // whole queue. Spend auto-skip budget to move past it, and only
+            // stop when the budget is exhausted or nothing follows it.
+            return if (hasDifferentNext && consecutiveAutoSkips < maxConsecutiveAutoSkips) {
+                PlaybackErrorDecision.AutoSkip(streamError = streamError)
+            } else {
+                PlaybackErrorDecision.StopWithError(
+                    streamError = streamError,
+                    isPermanent = true,
+                )
+            }
         }
         if (retryCountForTrack < maxRetriesPerTrack) {
             return if (isDownloaded && isLocalCorruptDownloadError(error, streamError)) {

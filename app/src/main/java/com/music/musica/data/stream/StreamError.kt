@@ -15,7 +15,8 @@ import java.net.UnknownHostException
 
 /**
  * Typed stream resolution and playback availability error.
- * Permanent errors must not consume retry or auto-skip budget.
+ * Permanent errors are never retried; all except [LoginRequired] may be
+ * auto-skipped past within the auto-skip budget.
  */
 sealed class StreamError(
     val isPermanent: Boolean,
