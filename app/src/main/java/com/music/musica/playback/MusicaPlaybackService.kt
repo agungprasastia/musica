@@ -674,6 +674,7 @@ class MusicaPlaybackService : MediaSessionService() {
             entryIds = restored.queueEntryIds,
             canonicalIndices = restored.canonicalIndices,
             originalOrderKeys = restored.originalOrderKeys,
+            playedFlags = restored.queuePlayedFlags,
         )
         if (lastObservedAutoplayEnabled == false && queueManager.upcomingAutoplayCount > 0) {
             queueManager.dropAutoplayTracks()
@@ -3200,6 +3201,7 @@ class MusicaPlaybackService : MediaSessionService() {
             queueEntryIds = items.map { it.entryId },
             canonicalIndices = queueManager.exportCanonicalIndices(),
             originalOrderKeys = queueManager.exportOriginalOrderKeys(),
+            queuePlayedFlags = items.map { it.playedInSession },
             currentIndex = idx,
             positionMs = position,
             shuffleEnabled = queueManager.shuffleEnabled,
@@ -3614,6 +3616,7 @@ class MusicaPlaybackService : MediaSessionService() {
                     seeded = true
                     val validTiers = snapshot.queueTiers.size == snapshot.queue.size
                     val validIds = snapshot.queueEntryIds.size == snapshot.queue.size
+                    val validPlayedFlags = snapshot.queuePlayedFlags.size == snapshot.queue.size
                     val items = snapshot.queue.mapIndexed { idx, s ->
                         QueueItem(
                             song = s,
@@ -3623,6 +3626,7 @@ class MusicaPlaybackService : MediaSessionService() {
                             } else {
                                 "restored_${s.videoId}_$idx"
                             },
+                            playedInSession = validPlayedFlags && snapshot.queuePlayedFlags[idx],
                         )
                     }
                     state.copy(

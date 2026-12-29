@@ -458,4 +458,143 @@ class QueueManagerTest {
             qm.items.take(qm.currentIndex).any { it.song.videoId == "a1" && it.tier == QueueTier.AUTOPLAY },
         )
     }
+
+    @Test
+    fun selectIndex_marksOnlyOutgoingTrackPlayed_tapMiddleLeavesEarlierUnplayed() {
+        val qm = QueueManager()
+        // Tapping track 3 of 5: nothing before it has been played yet.
+        qm.setQueue((1..5).map { song("$it") }, startIndex = 2)
+        assertTrue(qm.items.none { it.playedInSession })
+
+        // Advancing marks the track that was left, not the ones before it.
+        qm.selectIndex(3)
+        assertEquals(listOf(false, false, true, false, false), qm.items.map { it.playedInSession })
+
+        qm.selectIndex(4)
+        assertEquals(listOf(false, false, true, true, false), qm.items.map { it.playedInSession })
+
+        // Going back also marks the outgoing track.
+        qm.selectIndex(2)
+        assertEquals(listOf(false, false, true, true, true), qm.items.map { it.playedInSession })
+    }
+
+    @Test
+    fun selectIndex_sameIndexDoesNotMarkPlayed_repeatOne() {
+        val qm = QueueManager()
+        qm.setQueue(listOf(song("1"), song("2")), startIndex = 0)
+        qm.setRepeatMode(RepeatMode.ONE)
+
+        qm.selectIndex(qm.nextIndex()!!) // Repeat-One reselects the same index
+        assertFalse(qm.items[0].playedInSession)
+        assertEquals(0, qm.currentIndex)
+    }
+
+    @Test
+    fun jumpToQueueIndex_marksOutgoing_bypassedTracksStayUnplayed() {
+        val qm = QueueManager()
+        qm.setQueue(listOf(song("c1"), song("c2"), song("c3"), song("c4")), startIndex = 0)
+
+        // Jump straight to c3: c1 was played, bypassed c2 was not.
+        qm.jumpToQueueIndex(2)
+        assertEquals("c3", qm.currentSong?.videoId)
+        assertEquals(listOf(true, false, false, false), qm.items.map { it.playedInSession })
+
+        // Jumping back to c1 marks c3 as played too.
+        qm.jumpToQueueIndex(0)
+        assertEquals(listOf(true, false, true, false), qm.items.map { it.playedInSession })
+    }
+
+    @Test
+    fun jumpToUserQueueAndAutoplay_marksOutgoingAndKeepsPromotedFlag() {
+        val qm = QueueManager()
+        qm.setQueue(listOf(song("c1"), song("c2")), startIndex = 0)
+        qm.playNext(song("u1"))
+        qm.appendAutoplaySongs(listOf(song("a1")))
+        // Timeline: [c1(0,cur), u1(1,U), c2(2,C), a1(3,A)]
+
+        qm.jumpToQueueIndex(1) // onto u1
+        assertEquals(listOf(true, false, false, false), qm.items.map { it.playedInSession })
+
+        qm.jumpToQueueIndex(3) // onto a1, promoted to CONTEXT, old context c2 dropped
+        assertEquals(listOf("c1", "u1", "a1"), qm.queue.map { it.videoId })
+        assertEquals(listOf(true, true, false), qm.items.map { it.playedInSession })
+    }
+
+    @Test
+    fun setQueue_newContextStartsUnplayed_preservedUserQueueKeepsItsFlag() {
+        val qm = QueueManager()
+        qm.setQueue(listOf(song("c1"), song("c2")), startIndex = 0)
+        qm.playNext(song("u1")) // [c1, u1, c2]
+        qm.selectIndex(1) // c1 played, current u1
+        qm.playNext(song("u2")) // [c1, u1, u2, c2]
+        qm.selectIndex(0) // u1 played, now upcoming again behind c1
+
+        qm.setQueue(listOf(song("n1"), song("n2")), startIndex = 0)
+        // Preserved USER_QUEUE (u1, u2) sits right after n1 with flags intact;
+        // the fresh context starts clean.
+        assertEquals(listOf("n1", "u1", "u2", "n2"), qm.queue.map { it.videoId })
+        assertEquals(listOf(false, true, false, false), qm.items.map { it.playedInSession })
+    }
+
+    @Test
+    fun playedFlag_followsEntryThroughMoveShuffleAndRemove() {
+        val qm = QueueManager(Random(42))
+        qm.setQueue((1..6).map { song("$it") }, startIndex = 0)
+        qm.selectIndex(1) // 1 played
+        qm.selectIndex(2) // 2 played, current 3
+
+        qm.move(fromIndex = 0, toIndex = 1) // swap played history entries
+        assertEquals(listOf("2", "1", "3"), qm.queue.take(3).map { it.videoId })
+        assertEquals(listOf(true, true, false), qm.items.take(3).map { it.playedInSession })
+
+        qm.toggleShuffle()
+        assertEquals(
+            setOf("1", "2"),
+            qm.items.filter { it.playedInSession }.map { it.song.videoId }.toSet(),
+        )
+        qm.toggleShuffle()
+        assertEquals(
+            setOf("1", "2"),
+            qm.items.filter { it.playedInSession }.map { it.song.videoId }.toSet(),
+        )
+
+        val playedIdx = qm.items.indexOfFirst { it.song.videoId == "1" }
+        qm.removeAt(playedIdx)
+        assertEquals(listOf("2"), qm.items.filter { it.playedInSession }.map { it.song.videoId })
+    }
+
+    @Test
+    fun restore_preservesPlayedFlags_missingOrMismatchedFlagsRestoreUnplayed() {
+        val songs = listOf(song("1"), song("2"), song("3"))
+
+        val restored = QueueManager()
+        restored.restore(
+            songs = songs,
+            currentIndex = 2,
+            shuffleEnabled = false,
+            repeatMode = RepeatMode.OFF,
+            playedFlags = listOf(true, false, false),
+        )
+        assertEquals(listOf(true, false, false), restored.items.map { it.playedInSession })
+
+        // Snapshot from before played flags existed: no guessing from position.
+        val legacy = QueueManager()
+        legacy.restore(
+            songs = songs,
+            currentIndex = 2,
+            shuffleEnabled = false,
+            repeatMode = RepeatMode.OFF,
+        )
+        assertTrue(legacy.items.none { it.playedInSession })
+
+        val mismatched = QueueManager()
+        mismatched.restore(
+            songs = songs,
+            currentIndex = 2,
+            shuffleEnabled = false,
+            repeatMode = RepeatMode.OFF,
+            playedFlags = listOf(true),
+        )
+        assertTrue(mismatched.items.none { it.playedInSession })
+    }
 }

@@ -9,6 +9,11 @@ import com.music.musica.core.model.Song
 /**
  * One entry in the live playback queue carrying its stable identity, [QueueTier],
  * and optional canonical collection index (used for deterministic unshuffle).
+ *
+ * [playedInSession] is true only once this entry has actually been the current
+ * track and playback moved on to another entry. Tracks that merely sit before
+ * the current index (e.g. the user tapped mid-playlist) stay false, so the
+ * queue panel can tell real history apart from earlier unplayed context.
  */
 @Immutable
 data class QueueItem(
@@ -16,6 +21,7 @@ data class QueueItem(
     val tier: QueueTier = QueueTier.CONTEXT,
     val entryId: String = "",
     val canonicalIndex: Int? = null,
+    val playedInSession: Boolean = false,
 )
 
 /**
