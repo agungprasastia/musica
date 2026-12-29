@@ -291,25 +291,8 @@ class MainViewModel internal constructor(
                 val prevCookie = deps.settingsAndUpdates.currentCookie
                 val switchingAccount = deps.settingsAndUpdates.isSignedIn && prevCookie != cleanCookie
                 val reason = if (switchingAccount) "switch" else "signin"
-                // A still-pending sign-out journal (persisted session could not
-                // be cleared earlier) must not be silently dropped by this
-                // sign-in: if saving the new session fails, the sign-out journal
-                // is restored below so the old session cannot resurrect.
-                val pendingReasonBefore = withContext(ioDispatcher) {
-                    deps.settingsAndUpdates.pendingAccountTransitionReason()
-                }
-                val journalPersisted = withContext(ioDispatcher) {
+                withContext(ioDispatcher) {
                     deps.settingsAndUpdates.beginAccountTransition(reason)
-                }
-                if (!journalPersisted && switchingAccount) {
-                    // Without a persisted journal, a crash after wiping Account
-                    // A's data but before saving Account B could not be
-                    // replayed. Abort before any destructive clear; Account A
-                    // stays fully intact and the user can simply retry (the
-                    // store already emitted SESSION_SAVE_FAILED). Guest sign-in
-                    // proceeds: it wipes no account data and saveSession is a
-                    // single atomic commit, so there is nothing to replay.
-                    return@withLock
                 }
 
                 if (switchingAccount) {
@@ -337,15 +320,8 @@ class MainViewModel internal constructor(
                 if (!saved) {
                     // Cleanup already completed and previous session was preserved: clear transition
                     // journal so next cold start does not wipe Account A, then recover feeds & scope.
-                    // Exception: a sign-out journal that was pending before this
-                    // sign-in is restored instead of completed, otherwise the
-                    // not-yet-cleared old session would resurrect next launch.
                     withContext(ioDispatcher) {
-                        if (pendingReasonBefore == "signout") {
-                            deps.settingsAndUpdates.beginAccountTransition("signout")
-                        } else {
-                            deps.settingsAndUpdates.completeAccountTransition()
-                        }
+                        deps.settingsAndUpdates.completeAccountTransition()
                     }
                     if (deps.settingsAndUpdates.isSignedIn) {
                         deps.settingsAndUpdates.adoptPersistedBrandChannelScopeIfPresent()
@@ -374,17 +350,8 @@ class MainViewModel internal constructor(
                 // Notify stream sources ONLY after saveSession + adoptSessionScope so InnerTubeX
                 // prewarm runs with the NEW account's cookie & visitorData (#14).
                 deps.settingsAndUpdates.notifyStreamSessionChanged()
-                val journalCleared = withContext(ioDispatcher) {
+                withContext(ioDispatcher) {
                     deps.settingsAndUpdates.completeAccountTransition()
-                }
-                if (!journalCleared && pendingReasonBefore == "signout") {
-                    // The new session is saved but the old sign-out journal
-                    // could not be removed; downgrade it to "signin" so the
-                    // next launch replays cleanup without clearing the NEW
-                    // session as if it were the signed-out one.
-                    withContext(ioDispatcher) {
-                        deps.settingsAndUpdates.beginAccountTransition("signin")
-                    }
                 }
 
                 settingsAndUpdates.completeOnboarding()
@@ -401,9 +368,9 @@ class MainViewModel internal constructor(
         viewModelScope.launch {
             authTransitionMutex.withLock {
                 if (authTransitionSeq.get() != seq) return@withLock
-                val (journalPersisted, sessionCleared) = withContext(ioDispatcher) {
-                    val journal = deps.settingsAndUpdates.beginAccountTransition("signout")
-                    journal to deps.settingsAndUpdates.clearSession()
+                val sessionCleared = withContext(ioDispatcher) {
+                    deps.settingsAndUpdates.beginAccountTransition("signout")
+                    deps.settingsAndUpdates.clearSession()
                 }
                 deps.settingsAndUpdates.clearWebViewCookies()
                 clearAllAccountScopedStateBeforeReload(clearPlaybackQueue = true)
@@ -412,17 +379,10 @@ class MainViewModel internal constructor(
                     withContext(ioDispatcher) {
                         deps.settingsAndUpdates.completeAccountTransition()
                     }
-                } else if (!journalPersisted) {
-                    // Neither the journal nor the session clear reached disk:
-                    // retry journaling once so the next launch still knows to
-                    // finish this sign-out before loading any session.
-                    withContext(ioDispatcher) {
-                        deps.settingsAndUpdates.beginAccountTransition("signout")
-                    }
                 }
                 // If the persisted session could not be cleared, keep the transition
-                // journal pending so the next launch retries the clear before
-                // loading any session instead of resurrecting the signed-in one.
+                // journal pending so account cleanup replays on the next launch
+                // instead of silently resurrecting the signed-in session.
                 if (authTransitionSeq.get() != seq) return@withLock
                 browseFeed.reloadForContextChange(clearTopPicksCache = false, includeExplore = true)
             }
