@@ -297,8 +297,13 @@ class NowPlayingAndLyricsUiTest {
         composeRule.onNodeWithText("A".repeat(240))
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
+        // Cancel itself keeps a real coordinate click: it sits in the pick bar
+        // drawn above the lyric list, so its own center is not covered by the
+        // list, and performClick proves the 48dp target is actually touchable
+        // at its coordinates (a semantics click would not).
         composeRule.onNodeWithText(context.getString(R.string.action_cancel))
-            .performSemanticsAction(SemanticsActions.OnClick)
+            .assertIsDisplayed()
+            .performClick()
         composeRule.waitForIdle()
         assertTrue(!pickingActive)
     }
