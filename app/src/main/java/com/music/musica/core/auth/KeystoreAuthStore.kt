@@ -328,6 +328,14 @@ class KeystoreAuthStore internal constructor(
     fun hasPendingAccountClear(): Boolean =
         !store.getString(KEY_PENDING_ACCOUNT_CLEAR).isNullOrBlank()
 
+    /** Reason recorded by [beginAccountTransition] ("signin" / "switch" / "signout"),
+     *  or null when no account transition is pending. */
+    fun pendingAccountTransitionReason(): String? =
+        store.getString(KEY_PENDING_ACCOUNT_CLEAR)
+            ?.substringBefore(':')
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
     /** Returns false when the journal could not be removed; it then stays pending and
      *  the next launch replays account cleanup (safe, but worth surfacing in logs). */
     fun completeAccountTransition(): Boolean {
@@ -550,6 +558,7 @@ class KeystoreAuthStore internal constructor(
         internal const val KEY_VISITOR_DATA_ENC = "encrypted_visitor_data"
         internal const val KEY_LEGACY_VISITOR_DATA = "guest_visitor_data"
         internal const val KEY_PENDING_ACCOUNT_CLEAR = "pending_account_clear"
+        internal const val REASON_SIGN_OUT = "signout"
 
         internal fun isKeyInvalidatedFailure(err: Throwable): Boolean {
             var cur: Throwable? = err
