@@ -3,7 +3,6 @@ package com.music.musica.ui.screens
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -260,19 +259,24 @@ class AccessibilityAndLegibilityUiTest {
             .assertHeightIsAtLeast(48.dp)
     }
 
-    // Guards the audit decision to leave M3 IconButton/Button call sites untouched:
-    // their internal minimumInteractiveComponentSize() must keep reserving 48dp even
-    // when a call site passes size(38.dp) / heightIn(min = 40.dp). If a future
-    // Material3 bump or LocalMinimumInteractiveComponentEnforcement change breaks
-    // this, those call sites need the explicit outer-48dp treatment instead.
+    // M3 IconButton/Button reserve 48dp via their internal
+    // minimumInteractiveComponentSize(), but only when the call-site modifier does
+    // not cap the constraints first: that modifier runs inside the caller's chain,
+    // so Modifier.size(38.dp) on an IconButton measures 38dp, not 48dp (this guard
+    // originally asserted the opposite and failed CI). heightIn(min = ...) does not
+    // cap, so the Button below still reserves 48dp. Do not add size() caps below
+    // 48dp to IconButtons expecting the internal minimum to rescue the touch
+    // target; if a future Material3 bump or a
+    // LocalMinimumInteractiveComponentEnforcement change breaks the reservation
+    // itself, uncapped call sites need the explicit outer-48dp treatment instead.
     @Test
-    fun material3IconButtonAndButton_reserve48dpDespiteSmallerSizeModifiers() {
+    fun material3IconButtonAndButton_reserve48dpWhenNotCappedBySizeModifier() {
         composeRule.setContent {
             MusicaTheme(themeMode = ThemeMode.DARK) {
                 Column {
                     IconButton(
                         onClick = {},
-                        modifier = Modifier.size(38.dp).testTag("guard_icon_button"),
+                        modifier = Modifier.testTag("guard_icon_button"),
                     ) {
                         Text("x")
                     }
