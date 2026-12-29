@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-29
+
+### Added
+- **Remove from Playlist (`#86`, fixes `#84`):** Songs can now be removed from local playlists and owned YouTube Music playlists from the song actions menu (Liked Songs excluded). Duplicate entries remove the exact instance tapped, removals roll back locally if the remote request fails (including consecutive offline removals), and double-taps cannot trigger a second removal.
+
+### Fixed
+- **Queue History Label (`#85`, fixes `#84`):** Tapping a track mid-playlist no longer labels every preceding context track "Previously played". Only tracks actually played in the session get that label; unplayed context tracks sit under the new "Earlier in queue" section, and the labels survive app restarts.
+- **Playback Transitions (`#87`):** Crossfade into short tracks is capped by the next track's duration, the sleep-after-track timer cancels an active crossfade instead of swapping mid-fade, pressing Play after a playback error retries immediately, and cancelled AutoPlay fetches no longer append to the queue.
+- **Stream Resolve & Sign-Out (`#88`):** Stream resolution now budgets time per phase so the fallback source keeps enough of the 20-second window, permanent-error negative caching no longer blocks signed-in playback, library sync no longer prunes local items when a remote section comes back empty, and a sign-out whose session clear failed to commit is finished on next startup instead of silently signing back in with a wiped library.
+- **Accessibility (`#89`):** Queue Clear, lyrics Cancel/Share, and search add-to-queue touch targets now reach 48dp, Reduce Animation is respected in scroll behavior, headings expose proper semantics, and EQ controls have TalkBack labels (EN+ID). Six smaller icon buttons remain below 48dp and are tracked in `#90`.
+
+### Changed
+- **Dependency & CI Upgrades (`#78`–`#83`):** Kotlin (`2.4.21 -> 2.5.0`), Jetpack Compose BOM (`2026.11.01 -> 2026.12.00`), `kotlinx-serialization-json` (`1.11.0 -> 1.13.0`), DataStore Preferences (`1.1.7 -> 1.3.0`), Gradle wrapper (`9.6.0 -> 9.9.3`), and `actions/setup-node` (`v6 -> v7`). Note: the Kotlin 2.5.0 / KSP / AGP 9.5.2 pairing is outside Kotlin's fully supported AGP range; CI (unit tests, Lint, debug+release APK, emulator instrumentation) is green, but on-device verification before release is recommended.
+
 ## [1.2.0] - 2026-12-04
 
 ### Added
@@ -162,7 +176,8 @@ Initial stable release of **Musica** — a fast, lightweight, Liquid Glass YouTu
 - **Zero Kotlin compiler warnings** and **zero actionable Android Lint warnings**.
 - Automated **GitHub Actions CI** (`ci.yml`) and tag-triggered signed **Release APK** workflow (`release.yml`) with SHA-256 `checksums.txt`.
 
-[Unreleased]: https://github.com/agungprasastia/musica/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/agungprasastia/musica/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/agungprasastia/musica/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/agungprasastia/musica/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/agungprasastia/musica/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/agungprasastia/musica/releases/tag/v1.0.0
