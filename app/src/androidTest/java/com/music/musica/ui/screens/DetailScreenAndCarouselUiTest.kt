@@ -59,6 +59,8 @@ class DetailScreenAndCarouselUiTest {
                     activeVideoId = null,
                     downloadedIds = emptySet(),
                     onTrackClick = { _, _ -> },
+                    // PagedTrackCarousel keeps the single-arg onSongMore; only
+                    // DetailScreen gained the playlist-context parameter.
                     onSongMore = {},
                     rowsPerPage = 4,
                 )
