@@ -94,6 +94,7 @@ import com.music.musica.ui.components.LocalHeldMenuHost
 import com.music.musica.ui.components.LocalLiquidGlassEnabled
 import com.music.musica.ui.components.LocalReduceAnimation
 import com.music.musica.ui.components.NavTabItem
+import com.music.musica.ui.components.PlaylistMenuContext
 import com.music.musica.ui.components.TopFadeBlur
 import com.music.musica.ui.components.backdrop.LocalAppBackdrop
 import com.music.musica.ui.components.backdrop.LocalGlassPerformanceMode
@@ -358,6 +359,11 @@ internal fun MusicaAppRoot(
         }
     }
     val onOpenSongMore = remember(overlay) { { song: Song -> overlay.openSongActions(song, fromPlayer = false) } }
+    val onOpenDetailSongMore = remember(overlay) {
+        { song: Song, playlistContext: PlaylistMenuContext? ->
+            overlay.openSongActions(song, fromPlayer = false, playlistContext = playlistContext)
+        }
+    }
     val onOpenPlayerSongMore = remember(overlay) { { song: Song -> overlay.openSongActions(song, fromPlayer = true) } }
     val onOpenBrowseMore: (ShelfItem) -> Unit = remember(overlay) {
         { item: ShelfItem -> BrowseActionTarget.fromShelfItem(item)?.let { overlay.browseActionTarget = it } }
@@ -820,7 +826,7 @@ internal fun MusicaAppRoot(
                                     onBack = { navigator.pop() },
                                     onRequestNotificationsOnce = requestDownloadNotifications,
                                     onOpenBrowseMore = onOpenBrowseMore,
-                                    onOpenSongMore = onOpenSongMore,
+                                    onOpenSongMore = onOpenDetailSongMore,
                                     onPlayNext = onPlayNextWithToast,
                                     onAddToQueue = onAddToQueueWithToast,
                                     onRequestOpenSortMenu = { current, onSelect ->

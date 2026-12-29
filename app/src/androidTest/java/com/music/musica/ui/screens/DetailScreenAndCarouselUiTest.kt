@@ -59,7 +59,7 @@ class DetailScreenAndCarouselUiTest {
                     activeVideoId = null,
                     downloadedIds = emptySet(),
                     onTrackClick = { _, _ -> },
-                    onSongMore = {},
+                    onSongMore = { _, _ -> },
                     rowsPerPage = 4,
                 )
             }
@@ -126,7 +126,7 @@ class DetailScreenAndCarouselUiTest {
                     onRetry = {},
                     onPlayTracks = { _, _, _ -> },
                     onItemClick = {},
-                    onSongMore = {},
+                    onSongMore = { _, _ -> },
                     onOpenSeeAll = { id, params -> openedSeeAll = id to params },
                     onToggleSubscribeArtist = { _, _, _ -> },
                     onToggleSaveCollection = { _, _, _, _, _ -> },

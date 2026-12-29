@@ -1014,6 +1014,71 @@ class LibraryRepository internal constructor(
         return true
     }
 
+    /**
+     * Removes [song] from a local or owned remote (YouTube Music) playlist.
+     *
+     * The local cross-ref (position + setVideoId) is snapshotted and deleted in one transaction.
+     * Remote playlists synced from YTM only mirror playlist metadata locally, so the cross-ref may
+     * legitimately be absent for tracks that were never added through Musica; in that case the
+     * [Song.setVideoId] parsed from the remote detail page identifies the playlist entry.
+     * When the remote removal fails, the exact snapshotted cross-ref is restored — unless the
+     * account changed, a newer playlist mutation superseded this one, the playlist was deleted,
+     * or the song was re-added in the meantime (its newer cross-ref must not be overwritten).
+     */
+    suspend fun removeSongFromPlaylist(playlistId: String, song: Song): Boolean {
+        val opAccountGen = accountGeneration.get()
+        var playlist: PlaylistEntity? = null
+        var previousRef: PlaylistSongCrossRef? = null
+        var targetId = playlistId.removePrefix("VL")
+        var opMutationGen = 0L
+        store.withTransaction {
+            val found = findPlaylistNormalized(playlistId) ?: return@withTransaction
+            playlist = found
+            targetId = found.playlistId
+            opMutationGen = toggleGenSeq.incrementAndGet()
+            playlistMutationGen[targetId] = opMutationGen
+            previousRef = store.getCrossRef(targetId, song.videoId)
+            if (previousRef != null) {
+                store.removeSongFromPlaylist(targetId, song.videoId)
+            }
+        }
+        val target = playlist ?: return false
+        if (!target.isRemoteYtm) {
+            return previousRef != null
+        }
+        if (!isSignedIn()) {
+            // Mirrors add/delete/rename: without a session only the local mirror can change.
+            return previousRef != null
+        }
+        val remoteOk = remote.removeSongFromRemotePlaylist(
+            targetId,
+            song.videoId,
+            previousRef?.setVideoId ?: song.setVideoId,
+        )
+        if (!remoteOk) {
+            val refToRestore = previousRef
+            if (refToRestore != null &&
+                accountGeneration.get() == opAccountGen &&
+                playlistMutationGen[targetId] == opMutationGen
+            ) {
+                store.withTransaction {
+                    if (accountGeneration.get() != opAccountGen ||
+                        playlistMutationGen[targetId] != opMutationGen
+                    ) {
+                        return@withTransaction
+                    }
+                    // Guard against concurrent playlist deletion (FK crash / resurrection) and
+                    // against overwriting a newer cross-ref from a re-add of the same song.
+                    if (store.getPlaylist(targetId) == null) return@withTransaction
+                    if (store.getCrossRef(targetId, song.videoId) != null) return@withTransaction
+                    store.addSongToPlaylist(refToRestore)
+                }
+            }
+            return false
+        }
+        return true
+    }
+
     suspend fun loadLocalPlaylistDetail(playlistId: String): DetailPage? {
         val entity = findPlaylistNormalized(playlistId) ?: return null
         val targetId = entity.playlistId

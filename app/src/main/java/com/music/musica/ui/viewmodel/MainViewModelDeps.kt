@@ -135,6 +135,7 @@ interface LibraryPort {
         thumbnailUrl: String?,
     ): Boolean
     suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean
+    suspend fun removeSongFromPlaylist(playlistId: String, song: Song): Boolean
     suspend fun syncFromYouTubeMusic()
     suspend fun clearSignedInAccountData()
     suspend fun clearHistory()

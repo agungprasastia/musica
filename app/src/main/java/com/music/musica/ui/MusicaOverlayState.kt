@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import com.music.musica.core.model.Song
 import com.music.musica.ui.components.BrowseActionTarget
 import com.music.musica.ui.components.HeldMenuHostState
+import com.music.musica.ui.components.PlaylistMenuContext
 import com.music.musica.ui.player.LyricsShareLine
 import com.music.musica.ui.screens.SettingsModalRequest
 import com.music.musica.ui.screens.TrackSortOrder
@@ -46,6 +47,7 @@ internal class MusicaOverlayState(
 ) {
     var actionMenuSong by mutableStateOf<Song?>(null)
     var actionMenuFromPlayer by mutableStateOf(false)
+    var actionMenuPlaylistContext by mutableStateOf<PlaylistMenuContext?>(null)
     var browseActionTarget by mutableStateOf<BrowseActionTarget?>(null)
     var playlistPickerSong by mutableStateOf<Song?>(null)
     var showSpeedSheet by mutableStateOf(initialShowSpeedSheet)
@@ -61,14 +63,20 @@ internal class MusicaOverlayState(
     var lyricsShareRequest by mutableStateOf<LyricsShareRequest?>(null)
     val heldMenu = HeldMenuHostState()
 
-    fun openSongActions(song: Song, fromPlayer: Boolean) {
+    fun openSongActions(
+        song: Song,
+        fromPlayer: Boolean,
+        playlistContext: PlaylistMenuContext? = null,
+    ) {
         actionMenuFromPlayer = fromPlayer
+        actionMenuPlaylistContext = playlistContext
         actionMenuSong = song
     }
 
     fun dismissSongActions() {
         actionMenuSong = null
         actionMenuFromPlayer = false
+        actionMenuPlaylistContext = null
     }
 
     fun hasModalOverlay(
