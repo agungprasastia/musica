@@ -241,8 +241,9 @@ interface SettingsAndUpdatesPort {
     val currentCookie: String? get() = authSession.value?.cookie?.takeIf { it.isNotBlank() }
 
     suspend fun awaitStartupReady() = Unit
-    fun beginAccountTransition(reason: String = "switch") = Unit
-    fun completeAccountTransition() = Unit
+    fun beginAccountTransition(reason: String = "switch"): Boolean = true
+    fun completeAccountTransition(): Boolean = true
+    fun pendingAccountTransitionReason(): String? = null
     fun adoptPersistedBrandChannelScopeIfPresent() = Unit
     fun adoptSessionScope(
         cookie: String,
@@ -254,7 +255,7 @@ interface SettingsAndUpdatesPort {
         loggedIn: Boolean = true,
     ) = Unit
     fun saveSession(session: GoogleSession): Boolean
-    fun clearSession()
+    fun clearSession(): Boolean
     fun consumeAuthNotice()
     fun updateProfile(profile: AccountProfile, expectedCookie: String? = null)
     suspend fun fetchAccountProfile(): AccountProfile?

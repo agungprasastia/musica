@@ -402,6 +402,7 @@
     <string name="stream_error_network">Gangguan jaringan saat memuat audio. Periksa koneksimu.</string>
     <string name="auth_session_unreadable">Sesi akun tidak dapat dibaca. Silakan masuk kembali.</string>
     <string name="auth_session_save_failed">Gagal menyimpan sesi secara aman. Silakan coba masuk lagi.</string>
+    <string name="auth_session_clear_failed">Gagal menghapus sesi secara aman. Sesi mungkin muncul lagi saat aplikasi dimulai ulang.</string>
     <string name="settings_backup_scope_note">Cadangan JSON teks biasa mencakup pengaturan, lagu disukai, playlist, riwayat putar, koleksi tersimpan, dan artis diikuti. Unduhan offline, riwayat pencarian, cache lirik, dan antrean putar tidak ikut dicadangkan.</string>
     <string name="backup_import_dialog_title">Pilih Mode Impor</string>
     <string name="backup_import_dialog_summary">Cadangan v%1$d berisi %2$d lagu, %3$d playlist, dan %4$d riwayat putar. Gabungkan tetap menyimpan data lokal; Ganti menghapus data koleksi lokal sebelum memulihkan.</string>

@@ -50,6 +50,8 @@ enum class AuthStoreNotice {
     SESSION_UNREADABLE,
     /** Encrypting or persisting the new session failed; previous state was preserved. */
     SESSION_SAVE_FAILED,
+    /** Clearing the persisted session failed; it may reappear on next launch. */
+    SESSION_CLEAR_FAILED,
 }
 
 internal interface AuthKeyValueStore {
@@ -275,6 +277,17 @@ class KeystoreAuthStore internal constructor(
 
     private fun ensureLoadedLocked() {
         if (loaded) return
+        // A pending sign-out journal means the previous process intended to be
+        // signed out but the persisted session may not have been removed (e.g.
+        // its disk commit failed). Finish that clear BEFORE loading anything:
+        // loading first would resurrect the signed-in session while startup
+        // replay wipes the account library. The journal itself stays pending
+        // until startup replay completes it (or retries the clear if this
+        // attempt also fails), so a failed clear here never loads the session.
+        if (pendingAccountTransitionReason() == REASON_SIGN_OUT) {
+            clearSession()
+            return
+        }
         _session.value = loadSession()
         cachedVisitorData = loadVisitorData()
         _isLoaded.value = true
@@ -307,17 +320,41 @@ class KeystoreAuthStore internal constructor(
      * Call [beginAccountTransition] BEFORE mutating session or clearing Room on sign-out / account
      * switch, and [completeAccountTransition] AFTER Room account data and caches are wiped.
      * If the process dies in the middle, [hasPendingAccountClear] stays `true` on the next launch.
+     * Returns false (and emits [AuthStoreNotice.SESSION_SAVE_FAILED]) when the journal
+     * could not be persisted, so crash-mid-transition recovery cannot be relied on.
      */
-    fun beginAccountTransition(reason: String = "switch") {
+    fun beginAccountTransition(reason: String = "switch"): Boolean {
         val cleanReason = reason.trim().ifBlank { "switch" }
-        store.putString(KEY_PENDING_ACCOUNT_CLEAR, "$cleanReason:${System.currentTimeMillis()}")
+        val committed = store.putString(
+            KEY_PENDING_ACCOUNT_CLEAR,
+            "$cleanReason:${System.currentTimeMillis()}",
+        )
+        if (!committed) {
+            Log.e(TAG, "Failed to persist account transition journal")
+            _notice.value = AuthStoreNotice.SESSION_SAVE_FAILED
+        }
+        return committed
     }
 
     fun hasPendingAccountClear(): Boolean =
         !store.getString(KEY_PENDING_ACCOUNT_CLEAR).isNullOrBlank()
 
-    fun completeAccountTransition() {
-        store.remove(KEY_PENDING_ACCOUNT_CLEAR)
+    /** Reason recorded by [beginAccountTransition] ("signin" / "switch" / "signout"),
+     *  or null when no account transition is pending. */
+    fun pendingAccountTransitionReason(): String? =
+        store.getString(KEY_PENDING_ACCOUNT_CLEAR)
+            ?.substringBefore(':')
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
+    /** Returns false when the journal could not be removed; it then stays pending and
+     *  the next launch replays account cleanup (safe, but worth surfacing in logs). */
+    fun completeAccountTransition(): Boolean {
+        val committed = store.remove(KEY_PENDING_ACCOUNT_CLEAR)
+        if (!committed) {
+            Log.e(TAG, "Failed to clear account transition journal; cleanup will replay next launch")
+        }
+        return committed
     }
 
     fun consumeNotice() {
@@ -395,17 +432,27 @@ class KeystoreAuthStore internal constructor(
         saveSession(current.copy(profile = profile))
     }
 
-    fun saveVisitorData(visitorData: String) = synchronized(stateLock) {
+    /**
+     * Persists [visitorData] encrypted. Returns false when encryption or the disk commit
+     * failed; the fresh value is still kept in memory for this process, and any legacy
+     * plaintext entry is only removed in the same atomic commit that stores the
+     * encrypted replacement, so a failed commit loses neither.
+     */
+    fun saveVisitorData(visitorData: String): Boolean = synchronized(stateLock) {
         ensureLoadedLocked()
         val clean = visitorData.trim()
-        if (clean.isBlank()) return@synchronized
+        if (clean.isBlank()) return@synchronized false
         val encrypted = runCatching { encryptWithInvalidationRecovery(clean) }.getOrElse { err ->
             Log.w(TAG, "Failed to encrypt visitorData; keeping in memory only", err)
             cachedVisitorData = clean
-            return@synchronized
+            return@synchronized false
         }
-        store.putStringAndRemove(KEY_VISITOR_DATA_ENC, encrypted, KEY_LEGACY_VISITOR_DATA)
+        val committed = store.putStringAndRemove(KEY_VISITOR_DATA_ENC, encrypted, KEY_LEGACY_VISITOR_DATA)
+        if (!committed) {
+            Log.e(TAG, "Failed to persist encrypted visitorData; keeping in memory only")
+        }
         cachedVisitorData = clean
+        committed
     }
 
     /**
@@ -416,12 +463,24 @@ class KeystoreAuthStore internal constructor(
         cachedVisitorData?.takeIf { it.isNotBlank() }
             ?: _session.value?.visitorData?.takeIf { it.isNotBlank() }
 
-    fun clearSession() = synchronized(stateLock) {
-        store.removeAll(KEY_SESSION, KEY_VISITOR_DATA_ENC, KEY_LEGACY_VISITOR_DATA)
+    /**
+     * Clears the session in memory unconditionally (sign-out intent) and removes the
+     * persisted blobs. Returns false and emits [AuthStoreNotice.SESSION_CLEAR_FAILED]
+     * when the disk commit failed, because the persisted session may then reappear on
+     * the next launch; callers should keep the account-transition journal pending in
+     * that case so the next launch retries this clear before loading any session.
+     */
+    fun clearSession(): Boolean = synchronized(stateLock) {
+        val committed = store.removeAll(KEY_SESSION, KEY_VISITOR_DATA_ENC, KEY_LEGACY_VISITOR_DATA)
+        if (!committed) {
+            Log.e(TAG, "Failed to clear persisted session; it may reappear on next launch")
+            _notice.value = AuthStoreNotice.SESSION_CLEAR_FAILED
+        }
         cachedVisitorData = null
         _session.value = null
         _isLoaded.value = true
         loaded = true
+        committed
     }
 
     private fun loadSession(): GoogleSession? {
@@ -482,10 +541,17 @@ class KeystoreAuthStore internal constructor(
         }
 
         // One-time migration of legacy plaintext visitorData to encrypted storage.
+        // Encrypt first and remove the legacy entry only in the same atomic commit
+        // that stores the encrypted replacement: if encryption or the commit fails,
+        // the legacy value survives for a retry on the next launch instead of being
+        // deleted before its replacement exists.
         val legacy = store.getString(KEY_LEGACY_VISITOR_DATA)?.takeIf { it.isNotBlank() } ?: return null
-        store.remove(KEY_LEGACY_VISITOR_DATA)
-        runCatching { encryptWithInvalidationRecovery(legacy) }.getOrNull()?.let { enc ->
-            store.putString(KEY_VISITOR_DATA_ENC, enc)
+        val encrypted = runCatching { encryptWithInvalidationRecovery(legacy) }.getOrElse { err ->
+            Log.w(TAG, "Failed to encrypt legacy visitorData; keeping legacy entry for retry", err)
+            return legacy
+        }
+        if (!store.putStringAndRemove(KEY_VISITOR_DATA_ENC, encrypted, KEY_LEGACY_VISITOR_DATA)) {
+            Log.e(TAG, "Failed to persist migrated visitorData; keeping legacy entry for retry")
         }
         return legacy
     }
@@ -503,6 +569,7 @@ class KeystoreAuthStore internal constructor(
         internal const val KEY_VISITOR_DATA_ENC = "encrypted_visitor_data"
         internal const val KEY_LEGACY_VISITOR_DATA = "guest_visitor_data"
         internal const val KEY_PENDING_ACCOUNT_CLEAR = "pending_account_clear"
+        internal const val REASON_SIGN_OUT = "signout"
 
         internal fun isKeyInvalidatedFailure(err: Throwable): Boolean {
             var cur: Throwable? = err

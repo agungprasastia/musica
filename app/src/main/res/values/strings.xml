@@ -408,6 +408,7 @@
     <string name="stream_error_network">Network error while loading audio. Check your connection.</string>
     <string name="auth_session_unreadable">Session could not be read. Please sign in again.</string>
     <string name="auth_session_save_failed">Could not securely save your session. Please try signing in again.</string>
+    <string name="auth_session_clear_failed">Could not securely clear your session. It may reappear when the app restarts.</string>
     <string name="settings_backup_scope_note">Plaintext JSON backup includes settings, likes, playlists, history, saved collections, and followed artists. Offline downloads, search history, cached lyrics, and playback queue are not included.</string>
     <string name="backup_import_dialog_title">Choose Import Mode</string>
     <string name="backup_import_dialog_summary" tools:ignore="PluralsCandidate">Backup v%1$d contains %2$d songs, %3$d playlists, and %4$d history entries. Merge keeps existing local items; Replace clears local library data before restoring.</string>
