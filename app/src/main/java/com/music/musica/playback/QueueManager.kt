@@ -12,8 +12,11 @@ import kotlin.random.Random
  * - "Play Next" inserts at the head of `USER_QUEUE` (immediately after `currentIndex`)
  * - "Add to Queue" inserts at the tail of `USER_QUEUE` (ahead of `CONTEXT` and `AUTOPLAY`)
  * - Starting a new queue preserves unplayed upcoming `USER_QUEUE` right after the tapped song
- * - Shuffle leaves history & current track untouched, pins `USER_QUEUE` in exact order,
- *   shuffles upcoming `CONTEXT` with anti-identity protection, and keeps `AUTOPLAY` at the tail
+ * - Shuffle pins `USER_QUEUE` in exact order, shuffles upcoming `CONTEXT` with anti-identity
+ *   protection, and keeps `AUTOPLAY` at the tail. Played history stays put; unplayed `CONTEXT`
+ *   stranded before the current track is pulled into the shuffled upcoming only when fewer
+ *   than two upcoming `CONTEXT` tracks can be shuffled (e.g. current track at the queue end),
+ *   so Shuffle never appears dead while mid-queue history semantics stay unchanged
  * - Unshuffle restores canonical collection order around the active track without resurrecting
  *   removed/trimmed tracks or interrupting playback
  * - Repeat-All stashes upcoming `AUTOPLAY` tracks and restores them cleanly when Repeat-All ends
@@ -486,12 +489,17 @@ class QueueManager(
     }
 
     /**
-     * BitChord-exact in-place Shuffle / Unshuffle toggle:
-     * - Turning Shuffle ON leaves history (`0..currentIndex`) untouched, pins `USER_QUEUE`
-     *   immediately after `currentIndex`, shuffles upcoming `CONTEXT` with anti-identity
-     *   protection, and leaves `AUTOPLAY` at the tail.
+     * In-place Shuffle / Unshuffle toggle:
+     * - Turning Shuffle ON pins `USER_QUEUE` immediately after the current track, shuffles
+     *   upcoming `CONTEXT` with anti-identity protection, and leaves `AUTOPLAY` at the tail.
+     *   Played history (`playedInSession`) always stays before the current track. Unplayed
+     *   `CONTEXT` stranded before it (the "Earlier in queue" section) is pulled into the
+     *   shuffled upcoming only when fewer than two upcoming `CONTEXT` tracks are shuffleable
+     *   — otherwise Shuffle would visibly do nothing, e.g. when the current track sits at the
+     *   very end of the queue. Mid-queue, earlier tracks keep their place exactly as before.
      * - Turning Shuffle OFF restores canonical collection order around the active track without
      *   resurrecting removed/trimmed history, keeping `USER_QUEUE` pinned and `AUTOPLAY` at tail.
+     *   Pulled earlier tracks return to their canonical slots before the current track.
      * - When [preserveImmediateNext] is true (e.g. within 5s of track end or crossfade active),
      *   `currentIndex + 1` is kept in place to avoid tearing down a prebuffered/blending transition.
      */
@@ -687,9 +695,8 @@ class QueueManager(
 
     private fun applyShuffle(preserveImmediateNext: Boolean) {
         originalOrderKeys = _items.map { it.entryId }
-        val from = if (preserveImmediateNext) currentIndex + 2 else currentIndex + 1
 
-        if (currentIndex !in _items.indices || from >= _items.size) {
+        if (currentIndex !in _items.indices) {
             shuffleEnabled = true
             return
         }
@@ -698,21 +705,50 @@ class QueueManager(
             rebuildCanonicalFromCurrentContext()
         }
 
-        val upcoming = _items.subList(from, _items.size).toList()
+        val cur = currentIndex
+        val currentEntry = _items[cur]
+        // The imminent next track stays exactly where it is; it is excluded
+        // from the shuffleable pool below just like before.
+        val pinnedNext = if (preserveImmediateNext) _items.getOrNull(cur + 1) else null
+        val upcoming = _items.subList(cur + 1, _items.size)
+            .filter { it.entryId != pinnedNext?.entryId }
         val userQueue = upcoming.filter { it.tier == QueueTier.USER_QUEUE }
-        val context = upcoming.filter { it.tier == QueueTier.CONTEXT }
+        val upcomingContext = upcoming.filter { it.tier == QueueTier.CONTEXT }
         val autoplay = upcoming.filter { it.tier == QueueTier.AUTOPLAY }
 
-        val shuffledContext = if (context.size > 1) {
-            avoidIdentityShuffle(context, context.shuffled(random))
+        // Shuffle must never appear dead: with fewer than two shuffleable
+        // upcoming CONTEXT tracks (current track at/near the queue end, or
+        // only USER_QUEUE/AUTOPLAY ahead), pull unplayed CONTEXT stranded
+        // before the current track into the shuffled upcoming. Played
+        // history and non-CONTEXT entries before the current track stay put,
+        // and mid-queue (two or more shuffleable) nothing is pulled, so the
+        // established history semantics are unchanged there.
+        val before = _items.subList(0, cur).toList()
+        val pulledEarlier = if (upcomingContext.size < 2) {
+            before.filter { it.tier == QueueTier.CONTEXT && !it.playedInSession }
         } else {
-            context
+            emptyList()
+        }
+        val pulledIds = pulledEarlier.mapTo(HashSet()) { it.entryId }
+        val history = before.filter { it.entryId !in pulledIds }
+
+        // Anti-identity is judged against the pre-shuffle relative order of
+        // the whole shuffleable pool (pulled earlier tracks came first).
+        val contextPool = pulledEarlier + upcomingContext
+        val shuffledContext = if (contextPool.size > 1) {
+            avoidIdentityShuffle(contextPool, contextPool.shuffled(random))
+        } else {
+            contextPool
         }
 
-        _items.subList(from, _items.size).clear()
+        _items.clear()
+        _items.addAll(history)
+        _items.add(currentEntry)
+        if (pinnedNext != null) _items.add(pinnedNext)
         _items.addAll(userQueue)
         _items.addAll(shuffledContext)
         _items.addAll(autoplay)
+        currentIndex = history.size
         shuffleEnabled = true
     }
 

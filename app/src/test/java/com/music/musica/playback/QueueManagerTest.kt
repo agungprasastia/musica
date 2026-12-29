@@ -597,4 +597,125 @@ class QueueManagerTest {
         )
         assertTrue(mismatched.items.none { it.playedInSession })
     }
+
+    @Test
+    fun shuffleAtQueueEnd_pullsUnplayedEarlierContextIntoShuffledUpcoming() {
+        // Regression: current track is the last playlist entry (just added),
+        // six unplayed tracks sit before it. Shuffle used to change nothing.
+        val qm = QueueManager(Random(42))
+        val original = (1..7).map { song("$it") }
+        qm.setQueue(original, startIndex = 6)
+        assertEquals("7", qm.currentSong?.videoId)
+        assertTrue(qm.items.none { it.playedInSession })
+
+        qm.toggleShuffle()
+        assertTrue(qm.shuffleEnabled)
+        assertEquals("7", qm.currentSong?.videoId)
+        assertEquals(0, qm.currentIndex)
+        val upcoming = qm.queue.drop(1).map { it.videoId }
+        assertEquals(setOf("1", "2", "3", "4", "5", "6"), upcoming.toSet())
+        assertNotEquals(listOf("1", "2", "3", "4", "5", "6"), upcoming)
+
+        // Shuffle OFF restores the original playlist order, current back at the end.
+        qm.toggleShuffle()
+        assertFalse(qm.shuffleEnabled)
+        assertEquals(original.map { it.videoId }, qm.queue.map { it.videoId })
+        assertEquals(6, qm.currentIndex)
+        assertEquals("7", qm.currentSong?.videoId)
+    }
+
+    @Test
+    fun shuffleAtQueueEnd_playedHistoryStaysPutOnlyUnplayedEarlierIsPulled() {
+        val qm = QueueManager(Random(42))
+        qm.restore(
+            songs = (1..6).map { song("$it") },
+            currentIndex = 5,
+            shuffleEnabled = false,
+            repeatMode = RepeatMode.OFF,
+            playedFlags = listOf(true, false, true, false, false, false),
+        )
+
+        qm.toggleShuffle()
+        assertTrue(qm.shuffleEnabled)
+        // Played tracks 1 and 3 remain history before the current track.
+        assertEquals(listOf("1", "3", "6"), qm.queue.take(3).map { it.videoId })
+        assertEquals(2, qm.currentIndex)
+        assertEquals(listOf(true, true, false), qm.items.take(3).map { it.playedInSession })
+        // Unplayed earlier tracks 2, 4, 5 become the shuffled upcoming.
+        assertEquals(setOf("2", "4", "5"), qm.queue.drop(3).map { it.videoId }.toSet())
+
+        qm.toggleShuffle()
+        assertFalse(qm.shuffleEnabled)
+        assertEquals(listOf("1", "2", "3", "4", "5", "6"), qm.queue.map { it.videoId })
+        assertEquals(5, qm.currentIndex)
+        assertEquals(
+            listOf(true, false, true, false, false, false),
+            qm.items.map { it.playedInSession },
+        )
+    }
+
+    @Test
+    fun shuffleAtQueueEnd_userQueuePinnedAndAutoplayTailUntouched() {
+        val qm = QueueManager(Random(42))
+        qm.setQueue(listOf(song("c1"), song("c2"), song("c3")), startIndex = 2)
+        qm.playNext(song("u1"))
+        qm.appendAutoplaySongs(listOf(song("a1")))
+        // Timeline: [c1, c2, c3(cur), u1(U), a1(A)] — no upcoming CONTEXT to shuffle.
+        assertEquals(listOf("c1", "c2", "c3", "u1", "a1"), qm.queue.map { it.videoId })
+
+        qm.toggleShuffle()
+        assertTrue(qm.shuffleEnabled)
+        assertEquals("c3", qm.currentSong?.videoId)
+        assertEquals(0, qm.currentIndex)
+        // USER_QUEUE stays pinned right after current, pulled CONTEXT shuffles
+        // behind it, AUTOPLAY stays at the tail.
+        assertEquals("u1", qm.queue[1].videoId)
+        assertEquals(QueueTier.USER_QUEUE, qm.items[1].tier)
+        assertEquals(setOf("c1", "c2"), qm.queue.subList(2, 4).map { it.videoId }.toSet())
+        assertEquals("a1", qm.queue[4].videoId)
+        assertEquals(QueueTier.AUTOPLAY, qm.items[4].tier)
+
+        qm.toggleShuffle()
+        assertFalse(qm.shuffleEnabled)
+        assertEquals(listOf("c1", "c2", "c3", "u1", "a1"), qm.queue.map { it.videoId })
+        assertEquals(2, qm.currentIndex)
+    }
+
+    @Test
+    fun shuffleAtQueueEnd_preserveImmediateNextKeepsPinnedTrackInPlace() {
+        val qm = QueueManager(Random(42))
+        qm.setQueue((1..5).map { song("$it") }, startIndex = 3) // current 4, imminent next 5
+
+        qm.toggleShuffle(preserveImmediateNext = true)
+        assertTrue(qm.shuffleEnabled)
+        assertEquals("4", qm.currentSong?.videoId)
+        assertEquals(0, qm.currentIndex)
+        // Pinned next stays immediately after current; pulled earlier tracks follow.
+        assertEquals("5", qm.queue[1].videoId)
+        assertEquals(setOf("1", "2", "3"), qm.queue.drop(2).map { it.videoId }.toSet())
+
+        qm.toggleShuffle(preserveImmediateNext = true)
+        assertFalse(qm.shuffleEnabled)
+        assertEquals(listOf("1", "2", "3", "4", "5"), qm.queue.map { it.videoId })
+        assertEquals(3, qm.currentIndex)
+    }
+
+    @Test
+    fun shuffleMidQueue_unplayedEarlierTracksAreNotPulledWhenUpcomingCanShuffle() {
+        val qm = QueueManager(Random(42))
+        val original = (1..6).map { song("$it") }
+        qm.setQueue(original, startIndex = 2) // current 3, earlier 1..2 unplayed, upcoming 4..6
+
+        qm.toggleShuffle()
+        assertTrue(qm.shuffleEnabled)
+        // Established mid-queue semantics unchanged: earlier tracks keep their place.
+        assertEquals(2, qm.currentIndex)
+        assertEquals(listOf("1", "2", "3"), qm.queue.take(3).map { it.videoId })
+        assertEquals(setOf("4", "5", "6"), qm.queue.drop(3).map { it.videoId }.toSet())
+
+        qm.toggleShuffle()
+        assertFalse(qm.shuffleEnabled)
+        assertEquals(original.map { it.videoId }, qm.queue.map { it.videoId })
+        assertEquals(2, qm.currentIndex)
+    }
 }
