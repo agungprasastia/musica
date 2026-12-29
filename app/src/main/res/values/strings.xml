@@ -529,6 +529,7 @@
     <string name="a11y_repeat_one">Repeat one</string>
     <string name="a11y_autoplay_on">Autoplay on</string>
     <string name="a11y_autoplay_off">Autoplay off</string>
+    <string name="queue_earlier_in_queue">Earlier in queue</string>
     <string name="queue_previously_played">Previously played</string>
     <string name="queue_next_in_queue">Next in queue</string>
     <string name="queue_next_from">Next from: %1$s</string>

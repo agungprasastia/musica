@@ -523,6 +523,7 @@
     <string name="a11y_repeat_one">Ulangi satu lagu</string>
     <string name="a11y_autoplay_on">Putar otomatis aktif</string>
     <string name="a11y_autoplay_off">Putar otomatis nonaktif</string>
+    <string name="queue_earlier_in_queue">Sebelumnya di antrean</string>
     <string name="queue_previously_played">Sebelumnya diputar</string>
     <string name="queue_next_in_queue">Berikutnya di antrean</string>
     <string name="queue_next_from">Berikutnya dari: %1$s</string>

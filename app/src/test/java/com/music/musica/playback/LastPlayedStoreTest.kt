@@ -150,4 +150,54 @@ class LastPlayedStoreTest {
         )
         assertEquals("vid_101", store.load()?.currentSong?.videoId)
     }
+
+    @Test
+    fun playedFlagsRoundTripAndLegacySnapshotWithoutFieldLoadsUnplayed() {
+        val file = File(tempFolder.root, "last_played_flags.json")
+        val store = LastPlayedStore(file)
+        store.save(
+            LastPlayedSnapshot(
+                queue = listOf(song(0), song(1), song(2)),
+                queuePlayedFlags = listOf(true, false, false),
+                currentIndex = 2,
+                positionMs = 1_000L,
+            ),
+        )
+        assertEquals(listOf(true, false, false), store.load()?.queuePlayedFlags)
+
+        // Snapshot written before queuePlayedFlags existed must still load,
+        // with no played history guessed from track position.
+        val legacyFile = File(tempFolder.root, "last_played_legacy.json")
+        legacyFile.writeText(
+            """{"version":1,"queue":[{"videoId":"a","title":"A"},{"videoId":"b","title":"B"}],""" +
+                """"currentIndex":1,"positionMs":1000}""",
+        )
+        val legacy = LastPlayedStore(legacyFile).load()
+        assertNotNull(legacy)
+        assertEquals("b", legacy?.currentSong?.videoId)
+        assertEquals(emptyList<Boolean>(), legacy?.queuePlayedFlags)
+    }
+
+    @Test
+    fun largeQueueBoundingCutsPlayedFlagsWithTheQueueWindow() {
+        val file = File(tempFolder.root, "last_played_large_flags.json")
+        val store = LastPlayedStore(file)
+        store.save(
+            LastPlayedSnapshot(
+                queue = (0 until 250).map(::song),
+                queuePlayedFlags = (0 until 250).map { it < 140 },
+                currentIndex = 140,
+                positionMs = 0L,
+            ),
+        )
+
+        val loaded = store.load()
+        assertNotNull(loaded)
+        assertEquals(LastPlayedStore.MAX_PERSISTED_TRACKS, loaded!!.queuePlayedFlags.size)
+        // Window starts at vid_115 (25 before current), flags stay parallel.
+        assertEquals("vid_115", loaded.queue.first().videoId)
+        assertEquals(true, loaded.queuePlayedFlags.first())
+        assertEquals(false, loaded.queuePlayedFlags[loaded.currentIndex])
+        assertEquals(true, loaded.queuePlayedFlags[loaded.currentIndex - 1])
+    }
 }
