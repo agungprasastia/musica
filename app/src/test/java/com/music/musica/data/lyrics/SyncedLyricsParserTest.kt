@@ -317,4 +317,74 @@ class SyncedLyricsParserTest {
         assertEquals(40_500L, lines[1].words[1].startMs)
         assertEquals(41_000L, lines[1].words[1].endMs)
     }
+
+    @Test
+    fun stripHeaderCredits_removesProviderTitleAndCreditHeaderLines() {
+        val lines = listOf(
+            LyricLine(startMs = 0L, endMs = 1_000L, text = "Stuck - LANY"),
+            LyricLine(
+                startMs = 1_000L,
+                endMs = 2_000L,
+                text = "Lyrics by： Paul Jason Klein/Steph Jones/David Hodges",
+            ),
+            LyricLine(
+                startMs = 2_000L,
+                endMs = 3_000L,
+                text = "Composed by： Paul Jason Klein/Steph Jones/David Hodges",
+            ),
+            LyricLine(startMs = 11_000L, endMs = 14_000L, text = "Take a deep breath"),
+            LyricLine(startMs = 14_000L, endMs = 17_000L, text = "Drive around town"),
+            LyricLine(startMs = 17_000L, endMs = 20_000L, text = "Let the credits roll"),
+        )
+
+        val stripped = SyncedLyricsParser.stripHeaderCredits(lines, title = "Stuck", artist = "LANY")
+
+        assertEquals(
+            listOf("Take a deep breath", "Drive around town", "Let the credits roll"),
+            stripped.map { it.text },
+        )
+    }
+
+    @Test
+    fun stripHeaderCredits_removesCreditVariantsWithPlainAndFullwidthColons() {
+        val credits = listOf(
+            "Lyrics by: A Writer",
+            "Music by： A Composer",
+            "Words by: A Writer",
+            "Arranged by： An Arranger",
+            "Produced by: A Producer",
+        )
+        val lines = credits.mapIndexed { idx, text ->
+            LyricLine(startMs = idx * 1_000L, endMs = (idx + 1) * 1_000L, text = text)
+        } + listOf(
+            LyricLine(startMs = 10_000L, endMs = 13_000L, text = "First real line"),
+            LyricLine(startMs = 13_000L, endMs = 16_000L, text = "Second real line"),
+            LyricLine(startMs = 16_000L, endMs = 19_000L, text = "Third real line"),
+            LyricLine(startMs = 19_000L, endMs = 22_000L, text = "Fourth real line"),
+        )
+
+        val stripped = SyncedLyricsParser.stripHeaderCredits(lines, title = "Song", artist = "Artist")
+
+        assertEquals(
+            listOf("First real line", "Second real line", "Third real line", "Fourth real line"),
+            stripped.map { it.text },
+        )
+    }
+
+    @Test
+    fun stripHeaderCredits_keepsRealLyricLinesThatResembleCredits() {
+        val lines = listOf(
+            LyricLine(startMs = 0L, endMs = 3_000L, text = "She wrote lyrics by the river"),
+            LyricLine(startMs = 3_000L, endMs = 6_000L, text = "Lyrics by the river, we sang all night"),
+            LyricLine(startMs = 6_000L, endMs = 9_000L, text = "Composed by the firelight, I found my name"),
+            LyricLine(startMs = 9_000L, endMs = 12_000L, text = "Stuck - LANY"),
+            LyricLine(startMs = 12_000L, endMs = 15_000L, text = "Take a deep breath"),
+        )
+
+        val stripped = SyncedLyricsParser.stripHeaderCredits(lines, title = "Stuck", artist = "LANY")
+
+        // No colon after the credit-like phrases, and the title/artist line is
+        // not the opening line, so nothing is removed.
+        assertEquals(lines.map { it.text }, stripped.map { it.text })
+    }
 }

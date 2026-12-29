@@ -57,7 +57,7 @@ object SyncedLyricsParser {
         """(?i)\b(?:lyrics?\s+(?:not\s+found|unavailable)|no\s+lyrics\s+(?:found|available)|just\s+a\s+moment|access\s+denied|bad\s+gateway|service\s+unavailable|rate\s+limit(?:ed)?|too\s+many\s+requests|cloudflare|404\s+not\s+found|502\s+bad\s+gateway|503\s+service\s+unavailable)\b""",
     )
     private val SHORT_ERROR_REGEX = Regex("""(?i)\b(?:error|not\s+found|forbidden|unauthorized|unavailable)\b""")
-    private val CREDIT_LINE_REGEX = Regex("""^(?:作词|作曲|编曲|制作人|混音|母带|词|曲|演唱|歌手|lyricist|composer|arranger|producer|written\s+by|mixed\s+by|mastered\s+by)\s*[:：].+$""", RegexOption.IGNORE_CASE)
+    private val CREDIT_LINE_REGEX = Regex("""^(?:作词|作曲|编曲|制作人|混音|母带|词|曲|演唱|歌手|lyricist|composer|arranger|producer|songwriter|(?:lyrics|music|words|composed|arranged|produced|written|mixed|mastered)\s+by)\s*[:：].+$""", RegexOption.IGNORE_CASE)
     private val INSTRUMENTAL_NOTICE_REGEX = Regex("""纯音乐.*欣赏|instrumental\s+only|no\s+lyrics\s+available""", RegexOption.IGNORE_CASE)
     private val SECTION_HEADER_REGEX = Regex("""^\[[^\]]{1,58}]$""")
     private val LRC_METADATA_TAG_REGEX = Regex("""^\[[A-Za-z]{2,12}:.*]$""")
@@ -960,11 +960,37 @@ object SyncedLyricsParser {
         return out
     }
 
-    fun stripHeaderCredits(lines: List<LyricLine>): List<LyricLine> {
+    /**
+     * Drops provider credit lines near the edges (e.g. "Lyrics by： ..." /
+     * "Composed by： ..." headers some catalogs embed as timed lines) and a
+     * leading "Title - Artist" header line when [title]/[artist] are known.
+     * Credit patterns are anchored to the start of a line and require a
+     * colon, so real lyric lines that merely mention those words survive.
+     */
+    fun stripHeaderCredits(
+        lines: List<LyricLine>,
+        title: String? = null,
+        artist: String? = null,
+    ): List<LyricLine> {
         if (lines.size <= 3) return lines
+        val titleArtistKeys = if (!title.isNullOrBlank() && !artist.isNullOrBlank()) {
+            val cleanTitle = cleanTitleForLyrics(title)
+            val cleanArtist = cleanArtistForLyrics(artist)
+            setOf(
+                normalizeCore("$cleanTitle $cleanArtist"),
+                normalizeCore("$cleanArtist $cleanTitle"),
+            ).filter { it.isNotEmpty() }.toSet()
+        } else {
+            emptySet()
+        }
+        val firstContentIdx = lines.indexOfFirst { it.text.isNotBlank() }
         val filtered = lines.filterIndexed { idx, line ->
             val nearEdges = idx < 12 || idx >= lines.size - 10
-            !(nearEdges && CREDIT_LINE_REGEX.matches(line.text.trim()))
+            val isCredit = nearEdges && CREDIT_LINE_REGEX.matches(line.text.trim())
+            val isTitleArtistHeader = idx == firstContentIdx &&
+                titleArtistKeys.isNotEmpty() &&
+                normalizeCore(line.text) in titleArtistKeys
+            !isCredit && !isTitleArtistHeader
         }
         return filtered.ifEmpty { lines }
     }
