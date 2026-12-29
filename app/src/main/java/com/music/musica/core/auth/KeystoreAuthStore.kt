@@ -468,7 +468,7 @@ class KeystoreAuthStore internal constructor(
      * persisted blobs. Returns false and emits [AuthStoreNotice.SESSION_CLEAR_FAILED]
      * when the disk commit failed, because the persisted session may then reappear on
      * the next launch; callers should keep the account-transition journal pending in
-     * that case so account cleanup replays.
+     * that case so the next launch retries this clear before loading any session.
      */
     fun clearSession(): Boolean = synchronized(stateLock) { clearSessionLocked() }
 
