@@ -277,6 +277,17 @@ class KeystoreAuthStore internal constructor(
 
     private fun ensureLoadedLocked() {
         if (loaded) return
+        // A pending sign-out journal means the previous process intended to be
+        // signed out but the persisted session may not have been removed (e.g.
+        // its disk commit failed). Finish that clear BEFORE loading anything:
+        // loading first would resurrect the signed-in session while startup
+        // replay wipes the account library. The journal itself stays pending
+        // until startup replay completes it (or retries the clear if this
+        // attempt also fails), so a failed clear here never loads the session.
+        if (pendingAccountTransitionReason() == REASON_SIGN_OUT) {
+            clearSession()
+            return
+        }
         _session.value = loadSession()
         cachedVisitorData = loadVisitorData()
         _isLoaded.value = true
@@ -457,7 +468,7 @@ class KeystoreAuthStore internal constructor(
      * persisted blobs. Returns false and emits [AuthStoreNotice.SESSION_CLEAR_FAILED]
      * when the disk commit failed, because the persisted session may then reappear on
      * the next launch; callers should keep the account-transition journal pending in
-     * that case so account cleanup replays.
+     * that case so the next launch retries this clear before loading any session.
      */
     fun clearSession(): Boolean = synchronized(stateLock) {
         val committed = store.removeAll(KEY_SESSION, KEY_VISITOR_DATA_ENC, KEY_LEGACY_VISITOR_DATA)
