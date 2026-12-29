@@ -17,6 +17,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -186,6 +187,8 @@ class StreamResolver(
     private val cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
     private val probeOnFirstResolve: Boolean = true,
     private val resolveTimeoutMs: Long = DEFAULT_RESOLVE_TIMEOUT_MS,
+    private val primaryBudgetMs: Long = DEFAULT_PRIMARY_BUDGET_MS,
+    private val isSignedInProvider: () -> Boolean = { false },
     private val staleProbeThresholdMs: Long = DEFAULT_STALE_PROBE_THRESHOLD_MS,
     private val unplayableTtlMs: Long = DEFAULT_UNPLAYABLE_TTL_MS,
     resolverDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -283,7 +286,10 @@ class StreamResolver(
 
         if (!forceRefresh) {
             unplayableCache[videoId]?.let { neg ->
-                if (neg.expiresAtMs > now) {
+                // A permanent verdict reached anonymously (e.g. age-restricted for the
+                // signed-out fallback) must never block a signed-in session, whose
+                // authenticated primary may well succeed. Drop it and resolve afresh.
+                if (neg.expiresAtMs > now && !isSignedInProvider()) {
                     return Result.failure(neg.error)
                 }
                 unplayableCache.remove(videoId, neg)
@@ -313,6 +319,15 @@ class StreamResolver(
                             putCache(key, refreshed, refreshedAt + cacheTtlMs)
                         }
                         return Result.success(refreshed)
+                    }
+                    if (verdict == ProbeVerdict.TRANSIENT) {
+                        // A transient probe failure (timeout/5xx/network hiccup) says
+                        // nothing about the cached URL itself: keep the entry and serve
+                        // it instead of discarding a probably-good stream and paying a
+                        // full re-resolve that may fail the same way. Only a definitive
+                        // refusal below evicts it. resolvedAtMs is left untouched so the
+                        // next resolve re-probes rather than treating it as fresh.
+                        return Result.success(cached.stream)
                     }
                     cache.remove(key, cached)
                 }
@@ -389,6 +404,28 @@ class StreamResolver(
         }
     }
 
+    /** Outcome of one source's attempts: a terminal [result] (success, or a permanent
+     *  failure that short-circuits the walk) or `null` when the source was exhausted,
+     *  carrying the most recent error for the final failure. */
+    private class SourceOutcome(
+        val result: Result<ResolvedStream>?,
+        val lastError: Throwable?,
+    )
+
+    /**
+     * Budget for every source except the last one. Capped at [primaryBudgetMs] and at
+     * 3/5 of the total so the fallback always keeps a meaningful
+     * remainder of [resolveTimeoutMs] instead of being starved by a slow primary
+     * (InnerTubeX attempts + PoToken minting + probes). The last source needs no inner
+     * cap: the caller's `withTimeout(resolveTimeoutMs)` bounds it to whatever remains,
+     * which is more than the reserved share when the primary failed fast. Probes run
+     * inside the owning source's budget.
+     */
+    private fun nonFinalSourceBudgetMs(): Long {
+        val fractionCap = resolveTimeoutMs * PRIMARY_BUDGET_NUMERATOR / PRIMARY_BUDGET_DENOMINATOR
+        return minOf(primaryBudgetMs, fractionCap).coerceAtLeast(1L)
+    }
+
     private suspend fun executeResolve(
         videoId: String,
         key: CacheKey,
@@ -401,70 +438,114 @@ class StreamResolver(
         val candidates = listOfNotNull(primary, fallback)
         var lastError: Throwable? = null
 
-        for (source in candidates) {
-            val attempts = source.maxResolveAttempts.coerceAtLeast(1)
-            for (attemptIdx in 0 until attempts) {
-                val resolved = try {
-                    source.resolve(videoId, ceilingKbps)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (se: StreamException) {
-                    if (se.streamError.isPermanent) {
-                        if (isGenerationCurrent(videoId, startCacheGen, startVideoGen)) {
-                            recordUnplayable(videoId, se)
-                        }
-                        return Result.failure(se)
-                    }
-                    lastError = se
-                    null
-                } catch (e: Exception) {
-                    lastError = e
-                    null
-                } ?: break
-
-                val verdict = if (!shouldProbe) {
-                    ProbeVerdict.PASS
-                } else {
-                    try {
-                        prober.probe(resolved)
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Exception) {
-                        ProbeVerdict.TRANSIENT
-                    }
-                }
-
-                when (verdict) {
-                    ProbeVerdict.PASS -> {
-                        val stamped = resolved.copy(resolvedAtMs = clockMs())
-                        if (isGenerationCurrent(videoId, startCacheGen, startVideoGen)) {
-                            recordRecentUrl(stamped)
-                            if (cacheResult) {
-                                putCache(key, stamped, stamped.resolvedAtMs + cacheTtlMs)
-                            }
-                        }
-                        return Result.success(stamped)
-                    }
-                    ProbeVerdict.HARD_REFUSED -> {
-                        source.onStreamRefused(videoId, resolved)
-                        lastError = StreamException(
-                            StreamError.Expired("Probe refused stream from ${source.name} for $videoId"),
-                        )
-                    }
-                    ProbeVerdict.TRANSIENT -> {
-                        // Never ban a healthy client profile on transient timeout/5xx/network hiccups.
-                        lastError = StreamException(
-                            StreamError.Network("Probe transiently failed for ${source.name} ($videoId)"),
-                        )
-                        break
-                    }
+        for ((index, source) in candidates.withIndex()) {
+            val budgetMs = if (index == candidates.lastIndex) null else nonFinalSourceBudgetMs()
+            val outcome = if (budgetMs == null) {
+                resolveFromSource(
+                    source, videoId, key, ceilingKbps, shouldProbe, cacheResult, startCacheGen, startVideoGen,
+                )
+            } else {
+                withTimeoutOrNull(budgetMs) {
+                    resolveFromSource(
+                        source, videoId, key, ceilingKbps, shouldProbe, cacheResult, startCacheGen, startVideoGen,
+                    )
                 }
             }
+            if (outcome == null) {
+                // Source blew its phase budget; the fallback still owns the remainder
+                // of the total resolve timeout.
+                lastError = StreamException(
+                    StreamError.Network(
+                        "Stream source ${source.name} exceeded its ${budgetMs}ms budget for $videoId",
+                    ),
+                )
+                continue
+            }
+            outcome.lastError?.let { lastError = it }
+            outcome.result?.let { return it }
         }
 
         return Result.failure(
             lastError ?: IOException("Unable to resolve playable audio stream for $videoId"),
         )
+    }
+
+    private suspend fun resolveFromSource(
+        source: StreamSource,
+        videoId: String,
+        key: CacheKey,
+        ceilingKbps: Int,
+        shouldProbe: Boolean,
+        cacheResult: Boolean,
+        startCacheGen: Long,
+        startVideoGen: Long,
+    ): SourceOutcome {
+        var lastError: Throwable? = null
+        val attempts = source.maxResolveAttempts.coerceAtLeast(1)
+        for (attemptIdx in 0 until attempts) {
+            val resolved = try {
+                source.resolve(videoId, ceilingKbps)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (se: StreamException) {
+                if (se.streamError.isPermanent) {
+                    // Never negative-cache a permanent verdict while signed in: it may
+                    // come from the anonymous fallback (e.g. age-restricted signed-out)
+                    // while the authenticated primary would succeed on a later attempt.
+                    // Guests keep the negative cache exactly as before.
+                    if (!isSignedInProvider() &&
+                        isGenerationCurrent(videoId, startCacheGen, startVideoGen)
+                    ) {
+                        recordUnplayable(videoId, se)
+                    }
+                    return SourceOutcome(Result.failure(se), se)
+                }
+                lastError = se
+                null
+            } catch (e: Exception) {
+                lastError = e
+                null
+            } ?: break
+
+            val verdict = if (!shouldProbe) {
+                ProbeVerdict.PASS
+            } else {
+                try {
+                    prober.probe(resolved)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    ProbeVerdict.TRANSIENT
+                }
+            }
+
+            when (verdict) {
+                ProbeVerdict.PASS -> {
+                    val stamped = resolved.copy(resolvedAtMs = clockMs())
+                    if (isGenerationCurrent(videoId, startCacheGen, startVideoGen)) {
+                        recordRecentUrl(stamped)
+                        if (cacheResult) {
+                            putCache(key, stamped, stamped.resolvedAtMs + cacheTtlMs)
+                        }
+                    }
+                    return SourceOutcome(Result.success(stamped), lastError)
+                }
+                ProbeVerdict.HARD_REFUSED -> {
+                    source.onStreamRefused(videoId, resolved)
+                    lastError = StreamException(
+                        StreamError.Expired("Probe refused stream from ${source.name} for $videoId"),
+                    )
+                }
+                ProbeVerdict.TRANSIENT -> {
+                    // Never ban a healthy client profile on transient timeout/5xx/network hiccups.
+                    lastError = StreamException(
+                        StreamError.Network("Probe transiently failed for ${source.name} ($videoId)"),
+                    )
+                    break
+                }
+            }
+        }
+        return SourceOutcome(null, lastError)
     }
 
     private fun recordRecentUrl(stream: ResolvedStream) {
@@ -570,6 +651,15 @@ class StreamResolver(
         const val DEFAULT_CACHE_TTL_MS = 45 * 60 * 1000L
         const val DEFAULT_STALE_PROBE_THRESHOLD_MS = 10 * 60 * 1000L
         const val DEFAULT_RESOLVE_TIMEOUT_MS = 20_000L
+
+        /**
+         * Phase budget for the primary source within [DEFAULT_RESOLVE_TIMEOUT_MS]:
+         * at most 12s for all of its attempts and probes combined, always leaving
+         * the fallback at least the remaining ~8s (more when the primary fails fast).
+         */
+        const val DEFAULT_PRIMARY_BUDGET_MS = 12_000L
+        private const val PRIMARY_BUDGET_NUMERATOR = 3L
+        private const val PRIMARY_BUDGET_DENOMINATOR = 5L
         const val DEFAULT_UNPLAYABLE_TTL_MS = 5 * 60 * 1000L
         private const val MAX_CACHE_ENTRIES = 128
         private const val MAX_URL_MAP_ENTRIES = 256

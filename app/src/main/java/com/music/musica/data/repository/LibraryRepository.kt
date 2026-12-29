@@ -554,6 +554,11 @@ class LibraryRepository internal constructor(
      * Safety invariants:
      * - Destructive pruning of local rows is STRICTLY gated on `reachedEnd == true` so partial
      *   paginations or truncated network responses never wipe page 2+ items (#12).
+     * - Pruning is also skipped when the remote section comes back empty while local rows
+     *   exist: an empty-but-successful response is indistinguishable from a parser/session
+     *   break, and wiping the whole local library on it is unrecoverable. Deliberate
+     *   trade-off: deleting every item of a section on YouTube Music itself no longer
+     *   propagates locally until at least one item exists remotely again.
      * - Guarded by [accountGeneration] so a slow sync from Account A never re-inserts data after
      *   [clearSignedInAccountData] / account switch (#10, L-16).
      * - Guarded by per-item optimistic toggle generations so in-flight user taps are never clobbered.
@@ -611,7 +616,7 @@ class LibraryRepository internal constructor(
                         likedAtMs = preservedLikedAt,
                     )
                 }
-                if (reachedEnd) {
+                if (reachedEnd && remoteLikedIds.isNotEmpty()) {
                     existingById.values
                         .filter { it.isLiked && it.videoId !in remoteLikedIds }
                         .forEach { stale ->
@@ -652,7 +657,7 @@ class LibraryRepository internal constructor(
                             ),
                         )
                     }
-                    if (reachedEnd) {
+                    if (reachedEnd && remoteIds.isNotEmpty()) {
                         existingById.values
                             .filter { it.type == BrowseType.ALBUM.name && it.browseId !in remoteIds }
                             .forEach { stale ->
@@ -692,7 +697,7 @@ class LibraryRepository internal constructor(
                             ),
                         )
                     }
-                    if (reachedEnd) {
+                    if (reachedEnd && remoteIds.isNotEmpty()) {
                         existingById.values
                             .filter { it.browseId !in remoteIds }
                             .forEach { stale ->
@@ -743,7 +748,7 @@ class LibraryRepository internal constructor(
                             ),
                         )
                     }
-                    if (browseResult.reachedEnd) {
+                    if (browseResult.reachedEnd && remoteIds.isNotEmpty()) {
                         existingAll
                             .filter {
                                 it.isRemoteYtm &&

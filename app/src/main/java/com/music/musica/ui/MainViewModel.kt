@@ -368,16 +368,21 @@ class MainViewModel internal constructor(
         viewModelScope.launch {
             authTransitionMutex.withLock {
                 if (authTransitionSeq.get() != seq) return@withLock
-                withContext(ioDispatcher) {
+                val sessionCleared = withContext(ioDispatcher) {
                     deps.settingsAndUpdates.beginAccountTransition("signout")
                     deps.settingsAndUpdates.clearSession()
                 }
                 deps.settingsAndUpdates.clearWebViewCookies()
                 clearAllAccountScopedStateBeforeReload(clearPlaybackQueue = true)
                 deps.settingsAndUpdates.notifyStreamSessionChanged()
-                withContext(ioDispatcher) {
-                    deps.settingsAndUpdates.completeAccountTransition()
+                if (sessionCleared) {
+                    withContext(ioDispatcher) {
+                        deps.settingsAndUpdates.completeAccountTransition()
+                    }
                 }
+                // If the persisted session could not be cleared, keep the transition
+                // journal pending so account cleanup replays on the next launch
+                // instead of silently resurrecting the signed-in session.
                 if (authTransitionSeq.get() != seq) return@withLock
                 browseFeed.reloadForContextChange(clearTopPicksCache = false, includeExplore = true)
             }

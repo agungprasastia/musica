@@ -364,4 +364,108 @@ class KeystoreAuthStoreUnitTest {
         assertEquals("vis_race_1", t2Visitor.get())
         assertEquals(true, t2Loaded.get())
     }
+    @Test
+    fun clearSession_commitFailureReturnsFalseEmitsNoticeAndClearsMemoryOnly() {
+        val kv = InMemoryStore()
+        val store = KeystoreAuthStore(kv, FakeCrypto())
+        assertTrue(store.saveSession(GoogleSession(cookie = "SAPISID=clear_me; SID=1")))
+        store.saveVisitorData("visitor_clear")
+
+        kv.commitResult = false
+        assertFalse("Failed disk commit must propagate", store.clearSession())
+        assertNull("In-memory session is cleared on sign-out intent", store.session.value)
+        assertNull(store.getVisitorData())
+        assertEquals(AuthStoreNotice.SESSION_CLEAR_FAILED, store.notice.value)
+        assertNotNull(
+            "Persisted blob survives a failed commit (hence the notice)",
+            kv.data[KeystoreAuthStore.KEY_SESSION],
+        )
+
+        kv.commitResult = true
+        assertTrue(store.clearSession())
+        assertNull(kv.data[KeystoreAuthStore.KEY_SESSION])
+        assertNull(kv.data[KeystoreAuthStore.KEY_VISITOR_DATA_ENC])
+    }
+
+    @Test
+    fun legacyVisitorDataMigration_encryptOrCommitFailureKeepsLegacyEntry() {
+        // Encryption failure: legacy plaintext must not be deleted before a
+        // replacement exists.
+        val kvEncFail = InMemoryStore()
+        kvEncFail.data[KeystoreAuthStore.KEY_LEGACY_VISITOR_DATA] = "legacy_keep_1"
+        val crypto = FakeCrypto(failEncryptWith = ProviderException("Keystore busy"))
+        val encFailStore = KeystoreAuthStore(kvEncFail, crypto)
+        assertEquals("legacy_keep_1", encFailStore.getVisitorData())
+        assertEquals(
+            "Legacy entry must survive failed migration encryption",
+            "legacy_keep_1",
+            kvEncFail.data[KeystoreAuthStore.KEY_LEGACY_VISITOR_DATA],
+        )
+        assertNull(kvEncFail.data[KeystoreAuthStore.KEY_VISITOR_DATA_ENC])
+
+        // Commit failure: same guarantee, and the next launch retries cleanly.
+        val kvCommitFail = InMemoryStore()
+        kvCommitFail.data[KeystoreAuthStore.KEY_LEGACY_VISITOR_DATA] = "legacy_keep_2"
+        kvCommitFail.commitResult = false
+        val commitFailStore = KeystoreAuthStore(kvCommitFail, FakeCrypto())
+        assertEquals("legacy_keep_2", commitFailStore.getVisitorData())
+        assertEquals(
+            "Legacy entry must survive failed migration commit",
+            "legacy_keep_2",
+            kvCommitFail.data[KeystoreAuthStore.KEY_LEGACY_VISITOR_DATA],
+        )
+        assertNull(kvCommitFail.data[KeystoreAuthStore.KEY_VISITOR_DATA_ENC])
+
+        kvCommitFail.commitResult = true
+        val retried = KeystoreAuthStore(kvCommitFail, FakeCrypto())
+        assertEquals("legacy_keep_2", retried.getVisitorData())
+        assertNull(kvCommitFail.data[KeystoreAuthStore.KEY_LEGACY_VISITOR_DATA])
+        assertNotNull(kvCommitFail.data[KeystoreAuthStore.KEY_VISITOR_DATA_ENC])
+    }
+
+    @Test
+    fun saveVisitorData_commitFailureReturnsFalseAndKeepsLegacyEntry() {
+        val kv = InMemoryStore()
+        kv.data[KeystoreAuthStore.KEY_LEGACY_VISITOR_DATA] = "legacy_old"
+        val store = KeystoreAuthStore(kv, FakeCrypto())
+        // Construction migrated the legacy entry; restore it to prove a failed
+        // saveVisitorData commit does not delete it without a replacement.
+        kv.data[KeystoreAuthStore.KEY_LEGACY_VISITOR_DATA] = "legacy_old"
+        kv.data.remove(KeystoreAuthStore.KEY_VISITOR_DATA_ENC)
+
+        kv.commitResult = false
+        assertFalse(store.saveVisitorData("visitor_new"))
+        assertEquals("visitor_new", store.getVisitorData())
+        assertEquals("legacy_old", kv.data[KeystoreAuthStore.KEY_LEGACY_VISITOR_DATA])
+        assertNull(kv.data[KeystoreAuthStore.KEY_VISITOR_DATA_ENC])
+
+        kv.commitResult = true
+        assertTrue(store.saveVisitorData("visitor_new"))
+        assertNull(kv.data[KeystoreAuthStore.KEY_LEGACY_VISITOR_DATA])
+        assertNotNull(kv.data[KeystoreAuthStore.KEY_VISITOR_DATA_ENC])
+    }
+
+    @Test
+    fun accountTransitionJournal_commitFailuresPropagate() {
+        val kv = InMemoryStore()
+        val store = KeystoreAuthStore(kv, FakeCrypto())
+
+        kv.commitResult = false
+        assertFalse(store.beginAccountTransition("signout"))
+        assertFalse(store.hasPendingAccountClear())
+        assertEquals(AuthStoreNotice.SESSION_SAVE_FAILED, store.notice.value)
+
+        kv.commitResult = true
+        assertTrue(store.beginAccountTransition("signout"))
+        assertTrue(store.hasPendingAccountClear())
+
+        kv.commitResult = false
+        assertFalse(store.completeAccountTransition())
+        assertTrue("Journal stays pending when its removal fails", store.hasPendingAccountClear())
+
+        kv.commitResult = true
+        assertTrue(store.completeAccountTransition())
+        assertFalse(store.hasPendingAccountClear())
+    }
+
 }

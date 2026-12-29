@@ -340,6 +340,10 @@ class AppContainer(context: Context) {
                 }
             },
             probeOnFirstResolve = true,
+            isSignedInProvider = {
+                ensureAuthLoadedOffMain()
+                authStore.isSignedIn
+            },
         )
     }
     val streamResolver: StreamResolver by streamResolverLazy

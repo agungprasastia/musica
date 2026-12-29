@@ -237,6 +237,7 @@ internal fun MusicaAppRoot(
         val message = when (notice) {
             AuthStoreNotice.SESSION_UNREADABLE -> resources.getString(R.string.auth_session_unreadable)
             AuthStoreNotice.SESSION_SAVE_FAILED -> resources.getString(R.string.auth_session_save_failed)
+            AuthStoreNotice.SESSION_CLEAR_FAILED -> resources.getString(R.string.auth_session_clear_failed)
         }
         showSnackbar(message, null, null)
         vm.consumeAuthNotice()

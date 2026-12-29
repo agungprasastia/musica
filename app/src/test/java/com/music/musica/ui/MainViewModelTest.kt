@@ -326,6 +326,26 @@ class MainViewModelTest {
     }
 
     @Test
+    fun signOut_clearSessionFailureKeepsTransitionJournalPending() = runTest(testDispatcher) {
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.authSessionFlow.value = GoogleSession(cookie = "SAPISID=signed_in")
+            settingsPort.clearSessionShouldSucceed = false
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.signOut()
+        advanceUntilIdle()
+
+        assertTrue("beginAccountTransition:signout" in deps.eventLog)
+        assertTrue("clearSession" in deps.eventLog)
+        assertFalse(
+            "Journal must stay pending when the persisted session could not be cleared",
+            "completeAccountTransition" in deps.eventLog,
+        )
+    }
+
+    @Test
     fun equalizerDragMutations_debounceDataStoreWritesAndCancelStaleDragOnPreset() = runTest(testDispatcher) {
         val deps = FakeMainViewModelDeps()
         val (vm, _) = createVm(deps)
@@ -1416,6 +1436,7 @@ private class FakeSettingsAndUpdatesPort(
     val updateDownloadStateFlow = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
 
     var saveSessionShouldSucceed = true
+    var clearSessionShouldSucceed = true
     var clearWebViewCookiesCount = 0
     var clearStreamCacheCount = 0
     var clearStreamDiskCacheCount = 0
@@ -1465,11 +1486,13 @@ private class FakeSettingsAndUpdatesPort(
         startupReadyGate?.await()
     }
 
-    override fun beginAccountTransition(reason: String) {
+    override fun beginAccountTransition(reason: String): Boolean {
         eventLog += "beginAccountTransition:$reason"
+        return true
     }
-    override fun completeAccountTransition() {
+    override fun completeAccountTransition(): Boolean {
         eventLog += "completeAccountTransition"
+        return true
     }
     override fun adoptPersistedBrandChannelScopeIfPresent() {
         eventLog += "adoptPersistedBrandChannelScope"
@@ -1497,9 +1520,10 @@ private class FakeSettingsAndUpdatesPort(
         eventLog += "saveSession:${session.cookie}"
         return true
     }
-    override fun clearSession() {
+    override fun clearSession(): Boolean {
         authSessionFlow.value = null
         eventLog += "clearSession"
+        return clearSessionShouldSucceed
     }
     override fun consumeAuthNotice() { authNoticeFlow.value = null }
     override fun updateProfile(profile: AccountProfile, expectedCookie: String?) {
