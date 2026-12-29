@@ -542,6 +542,8 @@ class MainViewModel internal constructor(
     fun downloadBrowseTarget(target: BrowseActionTarget, onResult: ((Boolean) -> Unit)? = null) =
         detailAndLibrary.downloadBrowseTarget(target, onResult)
     fun addSongToPlaylist(playlistId: String, song: Song) = detailAndLibrary.addSongToPlaylist(playlistId, song)
+    fun removeSongFromPlaylist(playlistId: String, song: Song) =
+        detailAndLibrary.removeSongFromPlaylist(playlistId, song)
     fun createPlaylistAndAddSong(title: String, song: Song) = detailAndLibrary.createPlaylistAndAddSong(title, song)
     fun toggleDownload(song: Song) = detailAndLibrary.toggleDownload(song)
     fun downloadAll(songs: List<Song>, collectionId: String? = null, collectionTitle: String? = null) =

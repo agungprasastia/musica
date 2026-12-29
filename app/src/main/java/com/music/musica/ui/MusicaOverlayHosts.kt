@@ -22,6 +22,7 @@ import com.music.musica.core.model.UiState
 import com.music.musica.core.settings.UserSettings
 import com.music.musica.playback.AudioOutputSnapshot
 import com.music.musica.playback.PlayerUiState
+import com.music.musica.ui.components.PlaylistMenuContext
 import com.music.musica.ui.navigation.AppRoute
 import com.music.musica.ui.player.LyricsShareLine
 import com.music.musica.ui.player.NowPlayingSheet
@@ -338,7 +339,7 @@ internal fun DetailOverlayHost(
     onBack: () -> Unit,
     onRequestNotificationsOnce: () -> Unit,
     onOpenBrowseMore: (ShelfItem) -> Unit,
-    onOpenSongMore: (Song) -> Unit,
+    onOpenSongMore: (Song, PlaylistMenuContext?) -> Unit,
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     onRequestOpenSortMenu: (TrackSortOrder, (TrackSortOrder) -> Unit) -> Unit,

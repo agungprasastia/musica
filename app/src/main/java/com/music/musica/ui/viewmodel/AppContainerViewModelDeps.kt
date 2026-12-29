@@ -206,6 +206,8 @@ internal class AppContainerViewModelDeps(
         ): Boolean = container.libraryRepository.toggleSaveCollection(browseId, type, title, subtitle, thumbnailUrl)
         override suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean =
             container.libraryRepository.addSongToPlaylist(playlistId, song)
+        override suspend fun removeSongFromPlaylist(playlistId: String, song: Song): Boolean =
+            container.libraryRepository.removeSongFromPlaylist(playlistId, song)
         override suspend fun syncFromYouTubeMusic() = container.libraryRepository.syncFromYouTubeMusic()
         override suspend fun clearSignedInAccountData() = container.libraryRepository.clearSignedInAccountData()
         override suspend fun clearHistory() = container.libraryRepository.clearHistory()

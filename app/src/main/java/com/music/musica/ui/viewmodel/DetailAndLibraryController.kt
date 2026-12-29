@@ -79,6 +79,11 @@ class DetailAndLibraryController(
     private val detailFetchJobs = ConcurrentHashMap<Long, Job>()
     private var consecutiveEmptyDetailPages = 0
     private val detailEntrySeq = AtomicLong(0L)
+    // (playlistId, videoId, setVideoId) removals currently in flight, so a
+    // double-tap on the same playlist entry cannot trigger a second
+    // removal (or a spurious failure notice) while the first is running.
+    private val inFlightPlaylistRemovals =
+        ConcurrentHashMap.newKeySet<Triple<String, String, String>>()
 
     fun consumeLibraryNotice() {
         _libraryNotice.value = null
@@ -568,6 +573,57 @@ class DetailAndLibraryController(
             }
             library.invalidateDetail(playlistId)
             refreshOpenLocalPlaylist(playlistId)
+        }
+    }
+
+    fun removeSongFromPlaylist(playlistId: String, song: Song) {
+        val key = Triple(playlistId.removePrefix("VL"), song.videoId, song.setVideoId.orEmpty())
+        if (!inFlightPlaylistRemovals.add(key)) return
+        scope.launch {
+            try {
+                if (!library.removeSongFromPlaylist(playlistId, song)) {
+                    _libraryNotice.value = getString(R.string.library_remove_from_playlist_failed)
+                    return@launch
+                }
+                library.invalidateDetail(playlistId)
+                removeTrackFromOpenDetails(playlistId, song)
+                refreshOpenLocalPlaylist(playlistId)
+                _libraryNotice.value = getString(R.string.toast_removed_from_playlist)
+            } finally {
+                inFlightPlaylistRemovals.remove(key)
+            }
+        }
+    }
+
+    /**
+     * Drops the removed entry from every open detail page for [playlistId] (local `local_…` or
+     * remote `VL…` route) so the list updates immediately without a refetch. Only one instance is
+     * removed: a remote playlist may contain the same videoId twice, distinguished by setVideoId.
+     */
+    private fun removeTrackFromOpenDetails(playlistId: String, song: Song) {
+        val cleanId = playlistId.removePrefix("VL")
+        val matchingIds = navigator.entries.map { it.route }
+            .filterIsInstance<AppRoute.Detail>()
+            .filter { it.browseId.removePrefix("VL") == cleanId }
+            .map { it.entryId }
+        if (matchingIds.isEmpty()) return
+        _detailStates.update { map ->
+            var next = map
+            matchingIds.forEach { id ->
+                val page = (next[id] as? UiState.Success)?.data ?: return@forEach
+                val removeIndex = page.tracks.indexOfFirst { track ->
+                    track.videoId == song.videoId &&
+                        (song.setVideoId.isNullOrBlank() || track.setVideoId == song.setVideoId)
+                }.takeIf { it >= 0 }
+                    ?: page.tracks.indexOfFirst { it.videoId == song.videoId }.takeIf { it >= 0 }
+                    ?: return@forEach
+                next = next + (
+                    id to UiState.Success(
+                        page.copy(tracks = page.tracks.filterIndexed { index, _ -> index != removeIndex }),
+                    )
+                    )
+            }
+            next
         }
     }
 

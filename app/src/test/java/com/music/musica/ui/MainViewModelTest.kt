@@ -561,6 +561,136 @@ class MainViewModelTest {
     }
 
     @Test
+    fun removeSongFromPlaylist_localDetail_updatesTracksAndShowsSuccessNotice() = runTest(testDispatcher) {
+        val keep = sampleSong("keep_1")
+        val remove = sampleSong("remove_1")
+        val deps = FakeMainViewModelDeps().apply {
+            library.localPlaylistDetails["local_7"] = DetailPage(
+                browseId = "local_7",
+                type = BrowseType.PLAYLIST,
+                title = "Road Trip",
+                tracks = listOf(remove, keep),
+            )
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.openDetail("local_7")
+        advanceUntilIdle()
+        val route = vm.navigator.currentRoute() as AppRoute.Detail
+
+        vm.removeSongFromPlaylist("local_7", remove)
+        advanceUntilIdle()
+
+        val page = (vm.detailStates.value[route.entryId] as UiState.Success).data
+        assertEquals(listOf(keep), page.tracks)
+        assertEquals(listOf("local_7" to "remove_1"), deps.library.removeSongFromPlaylistCalls)
+        assertEquals(
+            "res_${com.music.musica.R.string.toast_removed_from_playlist}",
+            vm.libraryNotice.value,
+        )
+    }
+
+    @Test
+    fun removeSongFromPlaylist_remoteDetail_removesOneInstanceAndInvalidates() = runTest(testDispatcher) {
+        val duplicateA = sampleSong("dup_1").copy(setVideoId = "SET_A")
+        val duplicateB = sampleSong("dup_1").copy(setVideoId = "SET_B")
+        val keep = sampleSong("keep_2")
+        val deps = FakeMainViewModelDeps().apply {
+            library.detailPages["VLPL_remote"] = Result.success(
+                DetailPage(
+                    browseId = "VLPL_remote",
+                    type = BrowseType.PLAYLIST,
+                    title = "Remote Mix",
+                    tracks = listOf(duplicateA, keep, duplicateB),
+                    isOwnedPlaylist = true,
+                ),
+            )
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.openDetail("VLPL_remote")
+        advanceUntilIdle()
+        val route = vm.navigator.currentRoute() as AppRoute.Detail
+
+        vm.removeSongFromPlaylist("VLPL_remote", duplicateB)
+        advanceUntilIdle()
+
+        val page = (vm.detailStates.value[route.entryId] as UiState.Success).data
+        assertEquals(
+            "Only the instance with the matching setVideoId may be removed",
+            listOf(duplicateA, keep),
+            page.tracks,
+        )
+        assertTrue("VLPL_remote" in deps.library.invalidatedDetailIds)
+        assertEquals(
+            "res_${com.music.musica.R.string.toast_removed_from_playlist}",
+            vm.libraryNotice.value,
+        )
+    }
+
+    @Test
+    fun removeSongFromPlaylist_failure_keepsTracksAndShowsFailureNotice() = runTest(testDispatcher) {
+        val song = sampleSong("stay_1")
+        val deps = FakeMainViewModelDeps().apply {
+            library.failMutations = true
+            library.localPlaylistDetails["local_8"] = DetailPage(
+                browseId = "local_8",
+                type = BrowseType.PLAYLIST,
+                title = "Keep Mix",
+                tracks = listOf(song),
+            )
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.openDetail("local_8")
+        advanceUntilIdle()
+        val route = vm.navigator.currentRoute() as AppRoute.Detail
+
+        vm.removeSongFromPlaylist("local_8", song)
+        advanceUntilIdle()
+
+        val page = (vm.detailStates.value[route.entryId] as UiState.Success).data
+        assertEquals(listOf(song), page.tracks)
+        assertEquals(
+            "res_${com.music.musica.R.string.library_remove_from_playlist_failed}",
+            vm.libraryNotice.value,
+        )
+    }
+
+    @Test
+    fun removeSongFromPlaylist_doubleTapWhileInFlight_onlyOneRemovalRuns() = runTest(testDispatcher) {
+        val song = sampleSong("dup_tap").copy(setVideoId = "SET_1")
+        val gate = CompletableDeferred<Boolean>()
+        val deps = FakeMainViewModelDeps().apply {
+            library.removeSongHandler = { gate.await() }
+        }
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.removeSongFromPlaylist("VLPL_remote", song)
+        runCurrent()
+        // Second tap on the same entry while the remote removal is running.
+        vm.removeSongFromPlaylist("VLPL_remote", song)
+        runCurrent()
+
+        assertEquals(
+            "Double-tap must not start a second removal",
+            listOf("VLPL_remote" to "dup_tap"),
+            deps.library.removeSongFromPlaylistCalls,
+        )
+
+        gate.complete(true)
+        advanceUntilIdle()
+        assertEquals(
+            "res_${com.music.musica.R.string.toast_removed_from_playlist}",
+            vm.libraryNotice.value,
+        )
+    }
+
+    @Test
     fun paginationFailure_preservesContinuationTokenForRetryAndSurvivesDuplicateOnlyPage() = runTest(testDispatcher) {
         val song1 = sampleSong("p1", "Track 1")
         val song2 = sampleSong("p2", "Track 2")
@@ -1337,7 +1467,9 @@ private class FakeLibraryPort(
         loadRemoteLibraryCalls++
         return Result.success(emptyList())
     }
-    override fun invalidateDetail(browseId: String) = Unit
+    override fun invalidateDetail(browseId: String) {
+        invalidatedDetailIds += browseId
+    }
     override suspend fun toggleLike(song: Song): Boolean = !failMutations
     override suspend fun toggleDislike(song: Song): Boolean = !failMutations
     override suspend fun upNext(videoId: String, playlistId: String?): List<Song> = emptyList()
@@ -1370,6 +1502,20 @@ private class FakeLibraryPort(
         thumbnailUrl: String?,
     ): Boolean = !failMutations
     override suspend fun addSongToPlaylist(playlistId: String, song: Song): Boolean = !failMutations
+    val removeSongFromPlaylistCalls = mutableListOf<Pair<String, String>>()
+    val invalidatedDetailIds = mutableListOf<String>()
+    var removeSongHandler: (suspend () -> Boolean)? = null
+    override suspend fun removeSongFromPlaylist(playlistId: String, song: Song): Boolean {
+        removeSongFromPlaylistCalls += playlistId to song.videoId
+        removeSongHandler?.let { return it() }
+        if (failMutations) return false
+        localPlaylistDetails[playlistId]?.let { page ->
+            localPlaylistDetails[playlistId] = page.copy(
+                tracks = page.tracks.filterNot { it.videoId == song.videoId },
+            )
+        }
+        return true
+    }
     override suspend fun syncFromYouTubeMusic() {
         syncCount++
         eventLog += "syncFromYouTubeMusic"

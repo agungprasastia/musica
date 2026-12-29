@@ -134,6 +134,9 @@ internal fun MusicaModalSheetsHost(
             onToggleLike = { vm.toggleLike(song) },
             onToggleDislike = { vm.toggleDislike(song) },
             onAddToPlaylist = { overlay.playlistPickerSong = song },
+            onRemoveFromPlaylist = overlay.actionMenuPlaylistContext?.let { playlistContext ->
+                { vm.removeSongFromPlaylist(playlistContext.playlistId, song) }
+            },
             onToggleDownload = {
                 if (song.videoId !in downloadedIds) {
                     onRequestNotificationsOnce()
@@ -621,6 +624,17 @@ internal fun MusicaModalSheetsHost(
                         overlay.playlistPickerSong = song
                     },
                 )
+                target.playlistContext?.let { playlistContext ->
+                    HeldMenuActionRow(
+                        label = stringResource(R.string.menu_remove_from_playlist),
+                        icon = Icons.Rounded.DeleteOutline,
+                        destructive = true,
+                        onClick = {
+                            overlay.heldMenu.dismiss()
+                            vm.removeSongFromPlaylist(playlistContext.playlistId, song)
+                        },
+                    )
+                }
                 HeldMenuActionRow(
                     label = stringResource(if (isDownloaded) R.string.action_delete else R.string.action_download),
                     icon = if (isDownloaded) Icons.Rounded.DeleteOutline else Icons.Rounded.Download,

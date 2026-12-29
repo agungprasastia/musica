@@ -185,6 +185,7 @@ fun SongRow(
     onMoreClick: (() -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
     onAddToQueue: (() -> Unit)? = null,
+    playlistMenuContext: PlaylistMenuContext? = null,
 ) {
     val haptics = LocalMusicaHaptics.current
     val heldHost = LocalHeldMenuHost.current
@@ -207,7 +208,12 @@ fun SongRow(
                                 haptics.play(MusicaHaptic.Expand)
                                 if (heldHost != null) {
                                     capture.triggerCapture { snap ->
-                                        heldHost.openSong(song = song, snapshot = snap, onPreviewClick = onClick)
+                                        heldHost.openSong(
+                                            song = song,
+                                            snapshot = snap,
+                                            onPreviewClick = onClick,
+                                            playlistContext = playlistMenuContext,
+                                        )
                                     }
                                 } else {
                                     menu()
@@ -984,6 +990,7 @@ fun SongActionsSheet(
     onToggleLike: () -> Unit,
     onToggleDislike: (() -> Unit)? = null,
     onAddToPlaylist: () -> Unit,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
     onToggleDownload: () -> Unit,
     onGoToArtist: (() -> Unit)?,
     onGoToAlbum: (() -> Unit)?,
@@ -1080,6 +1087,15 @@ fun SongActionsSheet(
             }
             SheetActionRow(Icons.AutoMirrored.Rounded.PlaylistAdd, stringResource(R.string.menu_add_playlist), tint = fg) {
                 onDismiss(); onAddToPlaylist()
+            }
+            if (onRemoveFromPlaylist != null) {
+                SheetActionRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = stringResource(R.string.menu_remove_from_playlist),
+                    tint = MusicaAccentRed,
+                ) {
+                    onDismiss(); onRemoveFromPlaylist()
+                }
             }
             if (onToggleDislike != null) {
                 SheetActionRow(

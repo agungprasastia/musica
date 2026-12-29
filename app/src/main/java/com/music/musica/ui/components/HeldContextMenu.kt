@@ -102,6 +102,17 @@ data class HeldItemSnapshot(
     val image: ImageBitmap?,
 )
 
+/**
+ * Identifies the playlist a track row belongs to, when the user may remove tracks from it:
+ * a local playlist (`local_…`, never Liked Songs) or an owned remote YouTube Music playlist
+ * (`VL…`). Carried into song menus so "Remove from Playlist" only appears in that context.
+ */
+@Immutable
+data class PlaylistMenuContext(
+    val playlistId: String,
+    val isLocal: Boolean,
+)
+
 /** Payload for the root-mounted Apple Haptic Touch lifted context menu. */
 sealed interface HeldMenuTarget {
     val snapshot: HeldItemSnapshot
@@ -111,6 +122,7 @@ sealed interface HeldMenuTarget {
         val song: Song,
         override val snapshot: HeldItemSnapshot,
         override val onPreviewClick: (() -> Unit)? = null,
+        val playlistContext: PlaylistMenuContext? = null,
     ) : HeldMenuTarget
 
     data class Browse(
@@ -133,9 +145,14 @@ class HeldMenuHostState {
     val isOverlayVisible: Boolean
         get() = activeTarget != null || isAnimatingOut
 
-    fun openSong(song: Song, snapshot: HeldItemSnapshot, onPreviewClick: (() -> Unit)? = null) {
+    fun openSong(
+        song: Song,
+        snapshot: HeldItemSnapshot,
+        onPreviewClick: (() -> Unit)? = null,
+        playlistContext: PlaylistMenuContext? = null,
+    ) {
         isAnimatingOut = false
-        activeTarget = HeldMenuTarget.Track(song, snapshot, onPreviewClick)
+        activeTarget = HeldMenuTarget.Track(song, snapshot, onPreviewClick, playlistContext)
     }
 
     fun openBrowse(target: BrowseActionTarget, snapshot: HeldItemSnapshot, onPreviewClick: (() -> Unit)? = null) {

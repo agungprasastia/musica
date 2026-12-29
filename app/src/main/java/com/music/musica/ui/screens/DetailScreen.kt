@@ -94,6 +94,7 @@ import com.music.musica.ui.components.ArtworkImage
 import com.music.musica.ui.components.DetailSkeleton
 import com.music.musica.ui.components.FrostedCircleButton
 import com.music.musica.ui.components.PagedTrackCarousel
+import com.music.musica.ui.components.PlaylistMenuContext
 import com.music.musica.ui.components.ShelfSection
 import com.music.musica.ui.components.SongRow
 import com.music.musica.ui.components.glassCard
@@ -141,7 +142,7 @@ fun DetailScreen(
     onOpenSeeAll: (String, String?) -> Unit = { _, _ -> },
     onItemClick: (ShelfItem) -> Unit,
     onBrowseLongClick: ((ShelfItem) -> Unit)? = null,
-    onSongMore: (Song) -> Unit,
+    onSongMore: (Song, PlaylistMenuContext?) -> Unit,
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     onRequestOpenSortMenu: ((TrackSortOrder, (TrackSortOrder) -> Unit) -> Unit)? = null,
@@ -230,6 +231,22 @@ fun DetailScreen(
             is UiState.Success -> {
                 val detail = state.data
                 val isArtist = detail.type == BrowseType.ARTIST
+                // "Remove from Playlist" is only offered for playlists the user can edit: local
+                // playlists and owned remote ones. Liked Songs is excluded (local and the remote
+                // LM/LL lists) because removing there means unliking, not playlist editing.
+                val playlistMenuContext = remember(detail.browseId, detail.type, detail.isOwnedPlaylist) {
+                    val cleanId = detail.browseId.removePrefix("VL")
+                    val isLocalPlaylist = detail.browseId.startsWith("local_") &&
+                        detail.browseId != com.music.musica.ui.LOCAL_LIKED_SONGS_BROWSE_ID
+                    if (detail.type == BrowseType.PLAYLIST &&
+                        cleanId != "LM" && cleanId != "LL" &&
+                        (isLocalPlaylist || detail.isOwnedPlaylist)
+                    ) {
+                        PlaylistMenuContext(playlistId = detail.browseId, isLocal = isLocalPlaylist)
+                    } else {
+                        null
+                    }
+                }
                 val isCategoryDirectory = detail.thumbnailUrl.isNullOrBlank() && detail.tracks.isEmpty()
 
                 val indexedTracks = remember(detail.tracks, filterQuery, sortOrder) {
@@ -456,7 +473,7 @@ fun DetailScreen(
                                     isPlaying = isPlaying,
                                     downloadedIds = downloadedIds,
                                     onTrackClick = { _, idx -> onPlayTracks(detail.tracks, idx, null) },
-                                    onSongMore = onSongMore,
+                                    onSongMore = { song -> onSongMore(song, null) },
                                     onPlayNext = onPlayNext,
                                     onAddToQueue = onAddToQueue,
                                     rowsPerPage = 4,
@@ -477,9 +494,10 @@ fun DetailScreen(
                                 indexNumber = if (detail.type == BrowseType.ALBUM) originalNumber else null,
                                 showDivider = listIdx < indexedTracks.lastIndex,
                                 onClick = { onPlayTracks(detail.tracks, playIdx, null) },
-                                onMoreClick = { onSongMore(song) },
+                                onMoreClick = { onSongMore(song, playlistMenuContext) },
                                 onPlayNext = { onPlayNext(song) },
                                 onAddToQueue = { onAddToQueue(song) },
+                                playlistMenuContext = playlistMenuContext,
                             )
                         }
                     } else if (!isArtist && detail.tracks.isNotEmpty() && filterQuery.isNotBlank()) {
@@ -530,7 +548,7 @@ fun DetailScreen(
                                 isPlaying = isPlaying,
                                 downloadedIds = downloadedIds,
                                 onItemClick = onItemClick,
-                                onSongMore = onSongMore,
+                                onSongMore = { song -> onSongMore(song, null) },
                                 onBrowseLongClick = onBrowseLongClick,
                                 onPlayNext = onPlayNext,
                                 onAddToQueue = onAddToQueue,
