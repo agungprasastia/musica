@@ -343,6 +343,7 @@ internal class AppContainerViewModelDeps(
         }
         override fun beginAccountTransition(reason: String) = container.authStore.beginAccountTransition(reason)
         override fun completeAccountTransition() = container.authStore.completeAccountTransition()
+        override fun pendingAccountTransitionReason() = container.authStore.pendingAccountTransitionReason()
         override fun adoptPersistedBrandChannelScopeIfPresent() = container.adoptPersistedBrandChannelScopeIfPresent()
         override fun adoptSessionScope(
             cookie: String,
