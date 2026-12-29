@@ -311,6 +311,13 @@
     <string name="equalizer_balance_right">R</string>
     <string name="equalizer_balance_footer">Mengatur keseimbangan volume saluran stereo kiri dan kanan.</string>
     <string name="equalizer_system_footer">Membuka panel efek audio bawaan perangkat untuk sesi pemutaran yang sedang aktif.</string>
+    <string name="equalizer_tone_state">Hangat %1$+d, Presensi %2$+d</string>
+    <string name="equalizer_tone_warmer">Lebih hangat</string>
+    <string name="equalizer_tone_brighter">Lebih cerah</string>
+    <string name="equalizer_tone_more_presence">Presensi mid lebih banyak</string>
+    <string name="equalizer_tone_less_presence">Presensi mid lebih sedikit</string>
+    <string name="equalizer_tone_reset">Atur ulang nada</string>
+    <string name="equalizer_band_description">Pita %1$s Hz</string>
     <string name="eq_preset_flat">Flat</string>
     <string name="eq_preset_acoustic">Akustik</string>
     <string name="eq_preset_bass_boost">Bass Boost</string>
@@ -517,6 +524,7 @@
     <string name="a11y_repeat_one">Ulangi satu lagu</string>
     <string name="a11y_autoplay_on">Putar otomatis aktif</string>
     <string name="a11y_autoplay_off">Putar otomatis nonaktif</string>
+    <string name="queue_earlier_in_queue">Sebelumnya di antrean</string>
     <string name="queue_previously_played">Sebelumnya diputar</string>
     <string name="queue_next_in_queue">Berikutnya di antrean</string>
     <string name="queue_next_from">Berikutnya dari: %1$s</string>

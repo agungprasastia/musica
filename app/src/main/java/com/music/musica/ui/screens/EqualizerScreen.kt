@@ -615,7 +615,12 @@ private fun TonePad(
     )
 
     val tonePadDescription = stringResource(R.string.equalizer_tone)
-    val toneStateDescription = "Warmth %+d, Presence %+d".format(draftX, draftY)
+    val toneStateDescription = stringResource(R.string.equalizer_tone_state, draftX, draftY)
+    val toneWarmerLabel = stringResource(R.string.equalizer_tone_warmer)
+    val toneBrighterLabel = stringResource(R.string.equalizer_tone_brighter)
+    val toneMorePresenceLabel = stringResource(R.string.equalizer_tone_more_presence)
+    val toneLessPresenceLabel = stringResource(R.string.equalizer_tone_less_presence)
+    val toneResetLabel = stringResource(R.string.equalizer_tone_reset)
 
     Canvas(
         modifier = Modifier
@@ -630,7 +635,7 @@ private fun TonePad(
                     disabled()
                 } else {
                     customActions = listOf(
-                        CustomAccessibilityAction("Warmer") {
+                        CustomAccessibilityAction(toneWarmerLabel) {
                             if (x > -steps) {
                                 onChange(x - 1, y)
                                 true
@@ -638,7 +643,7 @@ private fun TonePad(
                                 false
                             }
                         },
-                        CustomAccessibilityAction("Brighter") {
+                        CustomAccessibilityAction(toneBrighterLabel) {
                             if (x < steps) {
                                 onChange(x + 1, y)
                                 true
@@ -646,7 +651,7 @@ private fun TonePad(
                                 false
                             }
                         },
-                        CustomAccessibilityAction("More mid presence") {
+                        CustomAccessibilityAction(toneMorePresenceLabel) {
                             if (y < steps) {
                                 onChange(x, y + 1)
                                 true
@@ -654,7 +659,7 @@ private fun TonePad(
                                 false
                             }
                         },
-                        CustomAccessibilityAction("Less mid presence") {
+                        CustomAccessibilityAction(toneLessPresenceLabel) {
                             if (y > -steps) {
                                 onChange(x, y - 1)
                                 true
@@ -662,7 +667,7 @@ private fun TonePad(
                                 false
                             }
                         },
-                        CustomAccessibilityAction("Reset tone") {
+                        CustomAccessibilityAction(toneResetLabel) {
                             if (x != 0 || y != 0) {
                                 onChange(0, 0)
                                 true
@@ -894,6 +899,7 @@ private fun BandFader(
     val currentOnChange by rememberUpdatedState(onChange)
     val currentOnDragStateChange by rememberUpdatedState(onDragStateChange)
     val dbStateText = "%+.1f dB".format(value)
+    val bandDescription = stringResource(R.string.equalizer_band_description, bandLabel)
 
     Canvas(
         modifier = Modifier
@@ -901,7 +907,7 @@ private fun BandFader(
             .height(FADER_HEIGHT)
             .testTag("eq_band_$bandLabel")
             .semantics(mergeDescendants = true) {
-                contentDescription = "$bandLabel Hz band"
+                contentDescription = bandDescription
                 stateDescription = dbStateText
                 progressBarRangeInfo = ProgressBarRangeInfo(
                     current = value.coerceIn(-range, range),

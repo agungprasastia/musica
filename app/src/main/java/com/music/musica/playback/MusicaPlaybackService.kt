@@ -75,6 +75,7 @@ import com.music.musica.core.network.toFriendlyMessage
 import com.music.musica.data.stream.ResolvedStream
 import com.music.musica.data.stream.StreamError
 import com.music.musica.data.stream.StreamException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -611,15 +612,24 @@ class MusicaPlaybackService : MediaSessionService() {
             runCatching { am?.unregisterAudioDeviceCallback(cb) }
         }
         audioDeviceCallback = null
+        // onDestroy can run before onCreate finished initializing the lateinit
+        // players (e.g. createExoPlayer threw); never touch them unguarded here.
+        val activeSessionId = if (::activePlayer.isInitialized) {
+            activePlayer.audioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET && it > 0 }
+        } else {
+            null
+        }
         val closingSessionId = lastBroadcastAudioSessionId.takeIf { it > 0 }
-            ?: activePlayer.audioSessionId.takeIf { it != C.AUDIO_SESSION_ID_UNSET && it > 0 }
+            ?: activeSessionId
             ?: sharedAudioSessionId.takeIf { it > 0 }
             ?: 0
         if (closingSessionId > 0) {
             broadcastAudioEffectSession(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION, closingSessionId)
             lastBroadcastAudioSessionId = 0
         }
-        activePlayer.release()
+        if (::activePlayer.isInitialized) {
+            activePlayer.release()
+        }
         standbyPlayer?.release()
         standbyPlayer = null
         serviceScope.cancel()
@@ -664,6 +674,7 @@ class MusicaPlaybackService : MediaSessionService() {
             entryIds = restored.queueEntryIds,
             canonicalIndices = restored.canonicalIndices,
             originalOrderKeys = restored.originalOrderKeys,
+            playedFlags = restored.queuePlayedFlags,
         )
         if (lastObservedAutoplayEnabled == false && queueManager.upcomingAutoplayCount > 0) {
             queueManager.dropAutoplayTracks()
@@ -1005,6 +1016,17 @@ class MusicaPlaybackService : MediaSessionService() {
     }
 
     fun clearPlaybackQueue() {
+        // Finalize the listening session while the queue still knows the track;
+        // clearing first would lose the history record and leak session state
+        // (accumulated time / token) into whatever plays next.
+        recordCompletedListeningSession()
+        accumulatedPlayMs = 0L
+        playSegmentStartMs = 0L
+        activeHistorySessionToken = 0L
+        activeHistorySong = null
+        lastHistoryCheckpointMs = 0L
+        lastSampledPositionMs = 0L
+        pendingResumeHistoryContinuation = false
         failedCrossfadeTargetKey = null
         cancelCrossfade()
         resolveGeneration++
@@ -1035,6 +1057,7 @@ class MusicaPlaybackService : MediaSessionService() {
 
     private fun isLoadedTrackCurrent(): Boolean {
         val currentVid = queueManager.currentSong?.videoId ?: return false
+        if (!::activePlayer.isInitialized) return false
         return !isResolvingCurrent &&
             activePlayer.mediaItemCount > 0 &&
             activePlayer.currentMediaItem?.mediaId == currentVid
@@ -1085,25 +1108,36 @@ class MusicaPlaybackService : MediaSessionService() {
             syncUiState()
             return
         }
-        if (isLoadedTrackCurrent() && activePlayer.playWhenReady && activePlayer.playbackState != Player.STATE_ENDED) {
-            activePlayer.pause()
-            scheduleSaveLastPlayed(immediate = true)
-        } else {
-            when {
-                queueManager.currentSong != null &&
-                    (!isLoadedTrackCurrent() || activePlayer.playbackState == Player.STATE_IDLE) -> {
-                    val resumeMs = pendingResumePositionMs
-                    pendingResumePositionMs = 0L
-                    consecutiveAutoSkips = 0
-                    loadCurrentFromQueue(autoPlay = true, resumeAtMs = resumeMs)
-                    maybeFetchAutoplay()
-                }
-                activePlayer.playbackState == Player.STATE_ENDED && queueManager.currentSong != null -> {
-                    activePlayer.seekTo(0L)
-                    activePlayer.play()
-                }
-                isLoadedTrackCurrent() -> activePlayer.play()
+        // After StopWithError the player is STATE_IDLE with playWhenReady still
+        // true; the decision policy routes that tap to LOAD_CURRENT (retry)
+        // instead of a no-visible-effect pause. See PlaybackTransitionPolicy.
+        when (
+            PlaybackTransitionPolicy.decideTogglePlayPause(
+                isLoadedTrackCurrent = isLoadedTrackCurrent(),
+                playWhenReady = activePlayer.playWhenReady,
+                isIdle = activePlayer.playbackState == Player.STATE_IDLE,
+                isEnded = activePlayer.playbackState == Player.STATE_ENDED,
+                hasPlayerError = activePlayer.playerError != null,
+                hasCurrentSong = queueManager.currentSong != null,
+            )
+        ) {
+            PlaybackTransitionPolicy.TogglePlayPauseAction.PAUSE -> {
+                activePlayer.pause()
+                scheduleSaveLastPlayed(immediate = true)
             }
+            PlaybackTransitionPolicy.TogglePlayPauseAction.LOAD_CURRENT -> {
+                val resumeMs = pendingResumePositionMs
+                pendingResumePositionMs = 0L
+                consecutiveAutoSkips = 0
+                loadCurrentFromQueue(autoPlay = true, resumeAtMs = resumeMs)
+                maybeFetchAutoplay()
+            }
+            PlaybackTransitionPolicy.TogglePlayPauseAction.RESTART_ENDED -> {
+                activePlayer.seekTo(0L)
+                activePlayer.play()
+            }
+            PlaybackTransitionPolicy.TogglePlayPauseAction.PLAY_LOADED -> activePlayer.play()
+            PlaybackTransitionPolicy.TogglePlayPauseAction.NO_OP -> Unit
         }
         syncUiState()
     }
@@ -1391,7 +1425,9 @@ class MusicaPlaybackService : MediaSessionService() {
         if (sleepFadeJob != null) {
             sleepFadeJob?.cancel()
             sleepFadeJob = null
-            if (crossfadeStateMachine.status.phase == CrossfadePhase.IDLE) {
+            if (crossfadeStateMachine.status.phase == CrossfadePhase.IDLE &&
+                ::activePlayer.isInitialized
+            ) {
                 activePlayer.volume = 1f
             }
         }
@@ -1404,6 +1440,16 @@ class MusicaPlaybackService : MediaSessionService() {
         // Cancel any in-progress fade-out whether the timer was cleared OR extended/restarted.
         if ((remainingMs == null && !afterTrack) || (remainingMs != null && remainingMs > 0L) || afterTrack) {
             cancelSleepFade()
+        }
+        if (PlaybackTransitionPolicy.shouldCancelCrossfadeForSleepAfterTrack(
+                previousAfterTrack = prevAfterTrack,
+                newAfterTrack = afterTrack,
+                crossfadeActive = crossfadeStateMachine.isActive,
+            )
+        ) {
+            // canStart() only blocks new fades; a fade already arming/fading
+            // would still swap into the next track and defeat sleep-after-track.
+            cancelCrossfade()
         }
         if (prevAfterTrack != afterTrack) {
             syncUpcomingTimelineItems()
@@ -2621,7 +2667,15 @@ class MusicaPlaybackService : MediaSessionService() {
         if (targetKey == failedCrossfadeTargetKey) return
         val standby = standbyPlayer ?: return
         val wallRemainingMs = ((durationMs - positionMs) / speed).toLong().coerceAtLeast(500L)
-        val fadeMs = (fadeSec * 1000L).coerceAtMost((wallRemainingMs - 150L).coerceAtLeast(500L))
+        val requestedFadeMs = (fadeSec * 1000L).coerceAtMost((wallRemainingMs - 150L).coerceAtLeast(500L))
+        // Cap by the incoming track's own duration: a short interlude must not
+        // end mid-fade, or the fade guard cancels and the advance reloads it.
+        // Null = too short to fade into; let it play once via gapless advance.
+        val fadeMs = PlaybackTransitionPolicy.cappedCrossfadeFadeMs(
+            requestedFadeMs = requestedFadeMs,
+            nextDurationMs = nextItem.song.durationMs,
+            playbackSpeed = speed,
+        ) ?: return
         startDualPlayerCrossfade(standby, nextIdx, nextItem, targetKey, fadeMs)
     }
 
@@ -2820,6 +2874,13 @@ class MusicaPlaybackService : MediaSessionService() {
         fallbackIdx: Int,
         expectedEntryId: String? = null,
     ) {
+        if (appliedSleepAfterTrack) {
+            // Sleep-after-track was enabled after this fade started (the
+            // updateSleepTimerUi cancel normally catches it first); never swap
+            // into the next track — the outgoing track must be the last one.
+            cancelCrossfade()
+            return
+        }
         val incoming = standbyPlayer
         if (!isStandbyReadyForSwap(incoming)) {
             cancelCrossfade()
@@ -2932,8 +2993,14 @@ class MusicaPlaybackService : MediaSessionService() {
         crossfadeJob = null
         crossfadeStateMachine.cancel()
         detachStandbyListener()
-        activePlayer.volume = 1f
-        activeEqProcessor.setBlendHeadroomTrim(1f)
+        // Guarded: cancelCrossfade is reachable from onDestroy even when
+        // onCreate never finished initializing the lateinit player/EQ.
+        if (::activePlayer.isInitialized) {
+            activePlayer.volume = 1f
+        }
+        if (::activeEqProcessor.isInitialized) {
+            activeEqProcessor.setBlendHeadroomTrim(1f)
+        }
         standbyEqProcessor?.setBlendHeadroomTrim(1f)
         standbyPlayer?.let {
             it.setAudioAttributes(mediaAudioAttributes, /* handleAudioFocus = */ false)
@@ -2990,9 +3057,15 @@ class MusicaPlaybackService : MediaSessionService() {
                                 existingQueue = queueSnapshot,
                                 limit = remaining,
                             )
-                        }.getOrDefault(emptyList())
+                        }.getOrElse { error ->
+                            // Never swallow cancellation: a superseded fetch must
+                            // not fall through and append stale suggestions.
+                            if (error is CancellationException) throw error
+                            emptyList()
+                        }
                     }
-                    if (!_uiState.value.autoplayEnabled ||
+                    if (!isActive ||
+                        !_uiState.value.autoplayEnabled ||
                         queueManager.repeatMode == RepeatMode.ALL ||
                         queueManager.currentSong?.videoId != current.videoId
                     ) {
@@ -3128,6 +3201,7 @@ class MusicaPlaybackService : MediaSessionService() {
             queueEntryIds = items.map { it.entryId },
             canonicalIndices = queueManager.exportCanonicalIndices(),
             originalOrderKeys = queueManager.exportOriginalOrderKeys(),
+            queuePlayedFlags = items.map { it.playedInSession },
             currentIndex = idx,
             positionMs = position,
             shuffleEnabled = queueManager.shuffleEnabled,
@@ -3542,6 +3616,7 @@ class MusicaPlaybackService : MediaSessionService() {
                     seeded = true
                     val validTiers = snapshot.queueTiers.size == snapshot.queue.size
                     val validIds = snapshot.queueEntryIds.size == snapshot.queue.size
+                    val validPlayedFlags = snapshot.queuePlayedFlags.size == snapshot.queue.size
                     val items = snapshot.queue.mapIndexed { idx, s ->
                         QueueItem(
                             song = s,
@@ -3551,6 +3626,7 @@ class MusicaPlaybackService : MediaSessionService() {
                             } else {
                                 "restored_${s.videoId}_$idx"
                             },
+                            playedInSession = validPlayedFlags && snapshot.queuePlayedFlags[idx],
                         )
                     }
                     state.copy(

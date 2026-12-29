@@ -317,6 +317,13 @@
     <string name="equalizer_balance_right">R</string>
     <string name="equalizer_balance_footer">Adjusts left and right stereo output level.</string>
     <string name="equalizer_system_footer">Opens your device’s built-in audio effects panel for the active playback session.</string>
+    <string name="equalizer_tone_state">Warmth %1$+d, Presence %2$+d</string>
+    <string name="equalizer_tone_warmer">Warmer</string>
+    <string name="equalizer_tone_brighter">Brighter</string>
+    <string name="equalizer_tone_more_presence">More mid presence</string>
+    <string name="equalizer_tone_less_presence">Less mid presence</string>
+    <string name="equalizer_tone_reset">Reset tone</string>
+    <string name="equalizer_band_description">%1$s Hz band</string>
     <string name="eq_preset_flat">Flat</string>
     <string name="eq_preset_acoustic">Acoustic</string>
     <string name="eq_preset_bass_boost">Bass Boost</string>
@@ -523,6 +530,7 @@
     <string name="a11y_repeat_one">Repeat one</string>
     <string name="a11y_autoplay_on">Autoplay on</string>
     <string name="a11y_autoplay_off">Autoplay off</string>
+    <string name="queue_earlier_in_queue">Earlier in queue</string>
     <string name="queue_previously_played">Previously played</string>
     <string name="queue_next_in_queue">Next in queue</string>
     <string name="queue_next_from">Next from: %1$s</string>

@@ -435,6 +435,12 @@ internal fun MusicaAppRoot(
     }
 
     val predictiveBackProgress = remember { Animatable(0f) }
+    // Boolean gate only: reading raw progress in composition would recompose the whole
+    // destination host on every gesture frame. Translation/dim read progress in
+    // graphicsLayer/drawBehind instead, which stay deferred.
+    val predictiveBackBackdropVisible by remember {
+        derivedStateOf { predictiveBackProgress.value > 0.002f }
+    }
     var predictiveBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     val skipNextPopAnim = remember { AtomicBoolean(false) }
 
@@ -603,12 +609,17 @@ internal fun MusicaAppRoot(
                     navigator.clear()
                 } else {
                     scope.launch {
-                        when (idx) {
-                            0 -> homeListState.animateScrollToItem(0)
-                            1 -> exploreListState.animateScrollToItem(0)
-                            2 -> mixesListState.animateScrollToItem(0)
-                            3 -> libraryListState.animateScrollToItem(0)
-                            else -> searchListState.animateScrollToItem(0)
+                        val listState = when (idx) {
+                            0 -> homeListState
+                            1 -> exploreListState
+                            2 -> mixesListState
+                            3 -> libraryListState
+                            else -> searchListState
+                        }
+                        if (effectiveReduceAnimation) {
+                            listState.scrollToItem(0)
+                        } else {
+                            listState.animateScrollToItem(0)
                         }
                     }
                 }
@@ -957,7 +968,7 @@ internal fun MusicaAppRoot(
                             )
                             .then(if (rootHazeSourceActive) Modifier.hazeSource(state = hazeState) else Modifier),
                     ) {
-                        if (predictiveBackProgress.value > 0.002f && previousDestination != null && !isRouteTransitionRunning) {
+                        if (predictiveBackBackdropVisible && previousDestination != null && !isRouteTransitionRunning) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
