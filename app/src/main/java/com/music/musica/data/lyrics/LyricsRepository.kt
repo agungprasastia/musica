@@ -154,7 +154,9 @@ class LyricsRepository(
         }
         val preservedOffsetMs = existingCached?.offsetMs ?: 0L
         val cachedFallback: LyricsResult? = if (!forceRefresh) {
-            existingCached?.takeIf { it.source in enabledSources && it.lines.isNotEmpty() }
+            existingCached
+                ?.takeIf { it.source in enabledSources && it.lines.isNotEmpty() }
+                ?.withoutHeaderCredits(query)
         } else {
             null
         }
@@ -271,9 +273,11 @@ class LyricsRepository(
                     } else {
                         recordSuccess(provider.sourceId)
                     }
-                    val validResult = outcome.result?.takeUnless {
-                        it.lines.isEmpty() || SyncedLyricsParser.isInstrumentalNotice(it.lines)
-                    }
+                    val validResult = outcome.result
+                        ?.withoutHeaderCredits(enrichedQuery)
+                        ?.takeUnless {
+                            it.lines.isEmpty() || SyncedLyricsParser.isInstrumentalNotice(it.lines)
+                        }
                     onProviderStatus?.invoke(
                         provider.sourceId,
                         if (validResult != null) LyricsProviderStatus.FOUND else LyricsProviderStatus.NOT_FOUND,
@@ -433,6 +437,17 @@ class LyricsRepository(
             allFailedDueToTransport = allTransportFailed,
             lastError = if (allTransportFailed) lastTransportError else null,
         )
+    }
+
+    /**
+     * Strips provider header credits (title/artist line, "Lyrics by： ...",
+     * "Composed by： ...") from a result. Applied to fresh provider results
+     * before they are cached and to cached results on read, so lyrics cached
+     * before this filtering existed are cleaned without a refresh.
+     */
+    private fun LyricsResult.withoutHeaderCredits(query: LyricsQuery): LyricsResult {
+        val cleaned = SyncedLyricsParser.stripHeaderCredits(lines, query.title, query.artist)
+        return if (cleaned === lines || cleaned == lines) this else copy(lines = cleaned)
     }
 
     private fun isUpgradeOverCached(
