@@ -98,6 +98,57 @@ class LibraryRepositoryTest {
     }
 
     @Test
+    fun parseRemotePlaylistSongCount_readsEnglishAndIndonesianSubtitles() {
+        assertEquals(24, parseRemotePlaylistSongCount("Playlist • 24 songs"))
+        assertEquals(24, parseRemotePlaylistSongCount("Playlist • 24 lagu"))
+        assertEquals(1, parseRemotePlaylistSongCount("1 song"))
+        assertEquals(1234, parseRemotePlaylistSongCount("Playlist • 1.234 lagu"))
+        assertEquals(null, parseRemotePlaylistSongCount("Playlist"))
+        assertEquals(null, parseRemotePlaylistSongCount(null))
+    }
+
+    @Test
+    fun syncFromYouTubeMusic_storesRemoteSongCountFromSubtitle() = runTest {
+        val store = FakeLibraryStoreGateway().apply {
+            // Only 3 tracks were ever added through Musica, so the local
+            // cross-ref count understates this 24-song remote playlist.
+            playlists["PL_mine"] = PlaylistEntity("PL_mine", "Lagu Saya", isRemoteYtm = true)
+            repeat(3) { i ->
+                crossRefs.add(PlaylistSongCrossRef("PL_mine", "v$i", i))
+            }
+        }
+        val remote = FakeLibraryRemoteGateway().apply {
+            remotePlaylistsResult = Result.success(
+                LibraryBrowseResult(
+                    shelves = listOf(
+                        HomeShelf(
+                            title = "Playlists",
+                            items = listOf(
+                                ShelfItem.Playlist("VLPL_mine", "Lagu Saya", "Playlist • 24 lagu", null),
+                            ),
+                        ),
+                    ),
+                    reachedEnd = true,
+                ),
+            )
+        }
+
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+        repo.syncFromYouTubeMusic()
+
+        val synced = store.playlists.getValue("PL_mine")
+        assertEquals(24, synced.remoteSongCount)
+        // Display count prefers the remote total over the 3 local cross-refs.
+        assertEquals(24, synced.toUserPlaylist(songCount = 3).songCount)
+        // Local playlists keep using their local count.
+        assertEquals(
+            3,
+            PlaylistEntity("local_x", "Local", isRemoteYtm = false)
+                .toUserPlaylist(songCount = 3).songCount,
+        )
+    }
+
+    @Test
     fun syncFromYouTubeMusic_reachedEndTrue_prunesStaleRemoteRowsWhileKeepingLocalPlaylists() = runTest {
         val store = FakeLibraryStoreGateway().apply {
             savedCollections["MPREb_stale"] = SavedCollectionEntity("MPREb_stale", BrowseType.ALBUM.name, "Stale Album")

@@ -68,13 +68,21 @@ data class PlaylistEntity(
     val updatedAtMs: Long = System.currentTimeMillis(),
     @ColumnInfo(defaultValue = "0") val isPinned: Boolean = false,
     @ColumnInfo(defaultValue = "0") val pinnedAtMs: Long = 0L,
+    /**
+     * Song count reported by YouTube Music for remote playlists, parsed from the
+     * library item subtitle during sync. Remote playlists only mirror metadata
+     * locally (their tracks are not stored as cross-refs unless added through
+     * Musica), so the local cross-ref count understates the real size. Null when
+     * unknown (local playlists, or remote playlists not yet synced with a count).
+     */
+    val remoteSongCount: Int? = null,
 ) {
     fun toUserPlaylist(songCount: Int = 0): UserPlaylist = UserPlaylist(
         playlistId = playlistId,
         title = title,
         description = description,
         thumbnailUrl = thumbnailUrl,
-        songCount = songCount,
+        songCount = if (isRemoteYtm) remoteSongCount ?: songCount else songCount,
         isRemoteYtm = isRemoteYtm,
         isPinned = isPinned,
     )

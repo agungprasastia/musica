@@ -760,6 +760,8 @@ class LibraryRepository internal constructor(
                                 updatedAtMs = existing?.updatedAtMs ?: (now - idx * 1_000L),
                                 isPinned = existing?.isPinned ?: false,
                                 pinnedAtMs = existing?.pinnedAtMs ?: 0L,
+                                remoteSongCount = parseRemotePlaylistSongCount(pl.subtitle)
+                                    ?: existing?.remoteSongCount,
                             ),
                         )
                     }
@@ -985,6 +987,7 @@ class LibraryRepository internal constructor(
                 playlist.copy(
                     thumbnailUrl = playlist.thumbnailUrl ?: song.thumbnailUrl,
                     updatedAtMs = clockMs(),
+                    remoteSongCount = playlist.remoteSongCount?.plus(1),
                 ),
             )
             playlist.takeIf { it.isRemoteYtm }
@@ -1008,13 +1011,20 @@ class LibraryRepository internal constructor(
                         } else {
                             store.removeSongFromPlaylist(targetId, song.videoId)
                         }
-                        if (assignedThumbnail != null && currentPlaylist.thumbnailUrl == assignedThumbnail) {
-                            store.upsertPlaylist(
-                                currentPlaylist.copy(
-                                    thumbnailUrl = previousPlaylist?.thumbnailUrl,
-                                ),
-                            )
-                        }
+                        store.upsertPlaylist(
+                            currentPlaylist.copy(
+                                thumbnailUrl = if (
+                                    assignedThumbnail != null &&
+                                    currentPlaylist.thumbnailUrl == assignedThumbnail
+                                ) {
+                                    previousPlaylist?.thumbnailUrl
+                                } else {
+                                    currentPlaylist.thumbnailUrl
+                                },
+                                remoteSongCount = currentPlaylist.remoteSongCount
+                                    ?.minus(1)?.coerceAtLeast(0),
+                            ),
+                        )
                     }
                 }
                 return false
@@ -1120,6 +1130,18 @@ class LibraryRepository internal constructor(
                 song.videoId,
                 effectiveSetVideoId,
             )
+            if (remoteOk) {
+                store.withTransaction {
+                    val current = store.getPlaylist(targetId) ?: return@withTransaction
+                    if (current.remoteSongCount != null) {
+                        store.upsertPlaylist(
+                            current.copy(
+                                remoteSongCount = (current.remoteSongCount - 1).coerceAtLeast(0),
+                            ),
+                        )
+                    }
+                }
+            }
             if (!remoteOk) {
                 val refToRestore = deletedRef
                 if (refToRestore != null &&
@@ -1279,4 +1301,17 @@ class LibraryRepository internal constructor(
         const val MAX_SYNC_PAGES = 20
         const val MAX_SEARCH_HISTORY_ENTRIES = 100
     }
+}
+
+private val REMOTE_PLAYLIST_SONG_COUNT_REGEX =
+    Regex("""(\d[\d.,]*)\s*(?:songs?|lagu|tracks?)\b""", RegexOption.IGNORE_CASE)
+
+/**
+ * Extracts the song count YouTube Music reports in a library playlist subtitle
+ * (e.g. "Playlist • 24 songs" or "Playlist • 24 lagu"). Returns null when the
+ * subtitle carries no count, so callers can keep the previously synced value.
+ */
+internal fun parseRemotePlaylistSongCount(subtitle: String?): Int? {
+    val match = subtitle?.let { REMOTE_PLAYLIST_SONG_COUNT_REGEX.find(it) } ?: return null
+    return match.groupValues[1].replace(".", "").replace(",", "").toIntOrNull()
 }
