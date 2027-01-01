@@ -222,6 +222,15 @@ class MusicaPlaybackService : MediaSessionService() {
         .build()
 
     private val sessionCallback = object : MediaSession.Callback {
+        private fun isControllerSystemApp(controllerPackage: String): Boolean {
+            if (controllerPackage.isBlank()) return false
+            val flags = runCatching {
+                packageManager.getApplicationInfo(controllerPackage, 0).flags
+            }.getOrNull() ?: return false
+            return (flags and (android.content.pm.ApplicationInfo.FLAG_SYSTEM or
+                android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+        }
+
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -239,6 +248,7 @@ class MusicaPlaybackService : MediaSessionService() {
                 isAutomotive = session.isAutomotiveController(controller),
                 isAutoCompanion = session.isAutoCompanionController(controller),
                 isPackageNameVerified = controller.isPackageNameVerified,
+                isSystemApp = isControllerSystemApp(controller.packageName),
             )
             return when (access) {
                 ControllerAccess.SELF -> {
@@ -284,6 +294,7 @@ class MusicaPlaybackService : MediaSessionService() {
                 isAutomotive = session.isAutomotiveController(controller),
                 isAutoCompanion = session.isAutoCompanionController(controller),
                 isPackageNameVerified = controller.isPackageNameVerified,
+                isSystemApp = isControllerSystemApp(controller.packageName),
             )
             if (access == ControllerAccess.NOTIFICATION || access == ControllerAccess.TRUSTED_SYSTEM) {
                 refreshNotificationCustomLayout(force = true, targetController = controller)
@@ -306,6 +317,7 @@ class MusicaPlaybackService : MediaSessionService() {
                 isAutomotive = session.isAutomotiveController(controller),
                 isAutoCompanion = session.isAutoCompanionController(controller),
                 isPackageNameVerified = controller.isPackageNameVerified,
+                isSystemApp = isControllerSystemApp(controller.packageName),
             )
             val action = customCommand.customAction
             val permitted = when (access) {
@@ -3561,13 +3573,14 @@ class MusicaPlaybackService : MediaSessionService() {
             isAutomotive: Boolean = false,
             isAutoCompanion: Boolean = false,
             isPackageNameVerified: Boolean = false,
+            isSystemApp: Boolean = false,
             sdkInt: Int = android.os.Build.VERSION.SDK_INT,
         ): ControllerAccess = when {
             isMediaNotificationController && uid == ownUid -> ControllerAccess.NOTIFICATION
             uid == ownUid && controllerPackage == ownPackage -> ControllerAccess.SELF
             isTrusted ||
                 uid == Process.SYSTEM_UID ||
-                (isPackageNameVerified && (isAutomotive || isAutoCompanion || controllerPackage in TRUSTED_SYSTEM_PACKAGES)) ||
+                (isPackageNameVerified && (isAutomotive || isAutoCompanion || (isSystemApp && controllerPackage in TRUSTED_SYSTEM_PACKAGES))) ||
                 (sdkInt < android.os.Build.VERSION_CODES.P && uid == -1 && controllerPackage == LEGACY_CONTROLLER_PACKAGE) ->
                 ControllerAccess.TRUSTED_SYSTEM
             else -> ControllerAccess.REJECTED

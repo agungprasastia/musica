@@ -67,18 +67,8 @@ private const val YTM_ORIGIN = "https://music.youtube.com"
 private const val YTM_SIGN_IN_URL =
     "https://accounts.google.com/ServiceLogin?service=youtube&ltmpl=music&prompt=select_account&continue=https%3A%2F%2Fmusic.youtube.com%2F"
 
-private val LOGIN_WEB_STORAGE_ORIGINS = listOf(
-    "https://music.youtube.com",
-    "https://www.youtube.com",
-    "https://accounts.google.com",
-)
-
 private val ALLOWED_EXACT_OR_SUBDOMAIN_HOSTS = listOf(
     "youtube.com",
-    "gstatic.com",
-    "googleusercontent.com",
-    "googleapis.com",
-    "youtu.be",
 )
 
 private val GOOGLE_SUPPORTED_DOMAIN_SUFFIXES = setOf(
@@ -166,7 +156,7 @@ internal data class YtCfgIdentity(
 internal fun isAllowedLoginUrl(rawUrl: String?): Boolean {
     if (rawUrl.isNullOrBlank()) return false
     val url = rawUrl.trim().toHttpUrlOrNull() ?: return false
-    if (!url.isHttps) return false
+    if (!url.isHttps || url.port != 443) return false
     if (url.username.isNotEmpty() || url.password.isNotEmpty()) return false
     val host = url.host.trimEnd('.').lowercase(Locale.ROOT).takeIf { it.isNotEmpty() } ?: return false
     if (isOfficialGoogleHost(host)) return true
@@ -200,9 +190,10 @@ internal fun parseYtCfgProbeJson(rawJsResult: String?): YtCfgIdentity? {
 }
 
 internal fun clearGoogleWebSession(onComplete: (() -> Unit)? = null) {
-    runCatching {
-        val storage = WebStorage.getInstance()
-        LOGIN_WEB_STORAGE_ORIGINS.forEach { origin -> storage.deleteOrigin(origin) }
+    try {
+        WebStorage.getInstance().deleteAllData()
+    } catch (_: Throwable) {
+        // Ignore if WebView storage is unavailable on minimal devices.
     }
     val callbackInvoked = AtomicBoolean(false)
     val finish = {
@@ -213,7 +204,10 @@ internal fun clearGoogleWebSession(onComplete: (() -> Unit)? = null) {
     val started = runCatching {
         val cm = CookieManager.getInstance()
         cm.removeAllCookies {
-            runCatching { cm.flush() }
+            try {
+                cm.flush()
+            } catch (_: Throwable) {
+            }
             finish()
         }
     }.isSuccess
@@ -263,8 +257,20 @@ fun YtMusicLoginWebView(
 
     fun captureCurrentSession(view: WebView) {
         if (captured || view !== webViewRef) return
+        val currentUrl = view.url?.trim()?.toHttpUrlOrNull()
+        val onMusicOrigin = currentUrl != null &&
+            currentUrl.isHttps &&
+            currentUrl.port == 443 &&
+            currentUrl.host.equals("music.youtube.com", ignoreCase = true)
+        if (!onMusicOrigin) {
+            readyToConfirm = false
+            return
+        }
         val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
-        runCatching { cm.flush() }
+        try {
+            cm.flush()
+        } catch (_: Throwable) {
+        }
         val cookie = cm.getCookie(YTM_ORIGIN)
         if (cookie.isNullOrBlank() || SapisidHashSigner.extractSapisid(cookie) == null) {
             readyToConfirm = false
@@ -469,6 +475,12 @@ fun YtMusicLoginWebView(
                     val webView = view as? WebView ?: return@AndroidView
                     if (webViewRef === webView) webViewRef = null
                     webView.stopLoading()
+                    try {
+                        webView.clearCache(true)
+                        webView.clearHistory()
+                        webView.clearFormData()
+                    } catch (_: Throwable) {
+                    }
                     webView.destroy()
                 },
             )

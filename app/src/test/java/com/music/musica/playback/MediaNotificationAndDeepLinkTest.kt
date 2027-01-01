@@ -151,7 +151,7 @@ class MediaNotificationAndDeepLinkTest {
                 isPackageNameVerified = false,
             ),
         )
-        // Verified system package is allowed; unverified spoofed com.android.bluetooth MUST be REJECTED!
+        // Verified system package is allowed; unverified or non-system spoofed package MUST be REJECTED!
         assertEquals(
             MusicaPlaybackService.Companion.ControllerAccess.TRUSTED_SYSTEM,
             MusicaPlaybackService.evaluateControllerAccess(
@@ -161,6 +161,19 @@ class MediaNotificationAndDeepLinkTest {
                 uid = 1002,
                 ownUid = ownUid,
                 isPackageNameVerified = true,
+                isSystemApp = true,
+            ),
+        )
+        assertEquals(
+            MusicaPlaybackService.Companion.ControllerAccess.REJECTED,
+            MusicaPlaybackService.evaluateControllerAccess(
+                controllerPackage = "com.samsung.android.app.watchmanager",
+                ownPackage = ownPkg,
+                isMediaNotificationController = false,
+                uid = 10999,
+                ownUid = ownUid,
+                isPackageNameVerified = true,
+                isSystemApp = false,
             ),
         )
         assertEquals(

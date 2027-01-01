@@ -695,4 +695,71 @@ class FullBackupSerializerTest {
         assertTrue("V2 backup with onboardingCompleted=false must keep onboarded user inside app", settings.current.onboardingCompleted)
         assertFalse(settings.current.frostedGlassEnabled)
     }
+
+    @Test
+    fun parse_sanitizesUntrustedFieldsPreservesRemoteSongCountAndAvoidsQuadraticSettingsDecode() {
+        val unknownKeys = (1..5_000).joinToString(",") { "\"unknown_$it\":$it" }
+        val payload = """
+            {
+              "schemaVersion": 2,
+              "exportedAtMs": 1700000000000,
+              "settings": {
+                "themeMode": "FUTURE_UNKNOWN_MODE",
+                "frostedGlassEnabled": false,
+                "translationLanguage": "${"x".repeat(500)}",
+                $unknownKeys
+              },
+              "songs": [
+                {
+                  "videoId": "valid_id_1",
+                  "title": "Safe Song",
+                  "durationMs": -5000,
+                  "thumbnailUrl": "file:///data/data/com.music.musica/databases/musica.db",
+                  "isLiked": true,
+                  "isDisliked": true
+                },
+                {
+                  "videoId": "bad&id=evil",
+                  "title": "Injected ID"
+                }
+              ],
+              "playlists": [
+                {
+                  "playlistId": "VLPL123",
+                  "title": "Remote List",
+                  "isRemoteYtm": true,
+                  "remoteSongCount": 42,
+                  "thumbnailUrl": "content://com.android.providers/secret",
+                  "trackVideoIds": ["valid_id_1", "bad&id=evil"]
+                }
+              ],
+              "playHistory": [
+                {"videoId": "valid_id_1", "playedAtMs": 1700000001000, "listenedDurationMs": -999}
+              ]
+            }
+        """.trimIndent()
+
+        val startMs = System.currentTimeMillis()
+        val parsed = FullBackupSerializer.parse(payload) as ParsedBackup.FullV2
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertTrue("Resilient settings decode with 5k unknown keys should stay fast (<2000ms), took ${elapsedMs}ms", elapsedMs < 2_000L)
+        assertFalse(parsed.data.settings.frostedGlassEnabled)
+        assertEquals(FullBackupSerializer.MAX_TRANSLATION_LANGUAGE_LENGTH, parsed.data.settings.translationLanguage.length)
+
+        assertEquals(1, parsed.data.songs.size)
+        val song = parsed.data.songs.single()
+        assertEquals("valid_id_1", song.videoId)
+        assertEquals(0L, song.durationMs)
+        assertEquals(null, song.thumbnailUrl)
+        assertTrue(song.isLiked)
+        assertFalse("isLiked && isDisliked must be normalized to mutually exclusive", song.isDisliked)
+
+        val playlist = parsed.data.playlists.single()
+        assertEquals(42, playlist.remoteSongCount)
+        assertEquals(null, playlist.thumbnailUrl)
+        assertEquals(listOf("valid_id_1"), playlist.trackVideoIds)
+
+        assertEquals(0L, parsed.data.playHistory.single().listenedDurationMs)
+    }
 }

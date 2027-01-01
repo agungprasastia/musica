@@ -25,7 +25,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.LinkedHashMap
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -302,27 +304,77 @@ class InnerTubeXSource(
 
     @Synchronized
     private fun readPlayerCache(key: String): String? =
-        File(playerCacheDir, key).takeIf { it.isFile }?.readText()
+        readSafePlayerCacheFile(playerCacheDir, key)
 
     @Synchronized
     private fun writePlayerCache(key: String, value: String?) {
-        val target = File(playerCacheDir, key)
-        if (value == null) {
-            target.delete()
-            return
-        }
-        val tmp = File(playerCacheDir, "$key.tmp")
-        tmp.writeText(value)
-        tmp.renameTo(target)
-        playerCacheDir.listFiles()
-            ?.filter { !it.name.endsWith(".tmp") }
-            ?.sortedByDescending { it.lastModified() }
-            ?.drop(3)
-            ?.forEach { it.delete() }
+        writeSafePlayerCacheFile(playerCacheDir, key, value)
     }
 
     companion object {
         private const val TAG = "MusicaITX"
+        internal const val MAX_PLAYER_CACHE_BYTES = 5 * 1024 * 1024
+
+        internal fun safePlayerCacheFileName(key: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(key.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(Locale.ROOT, it) } + ".js"
+        }
+
+        internal fun resolveSafePlayerCacheFile(cacheDir: File, key: String): File? {
+            if (key.isBlank()) return null
+            val canonicalDir = runCatching { cacheDir.canonicalFile }.getOrNull() ?: return null
+            val candidate = File(canonicalDir, safePlayerCacheFileName(key))
+            val canonicalTarget = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
+            return candidate.takeIf { canonicalTarget.parentFile == canonicalDir }
+        }
+
+        internal fun readSafePlayerCacheFile(
+            cacheDir: File,
+            key: String,
+            maxBytes: Int = MAX_PLAYER_CACHE_BYTES,
+        ): String? {
+            val target = resolveSafePlayerCacheFile(cacheDir, key) ?: return null
+            if (!target.isFile || target.length() > maxBytes.toLong()) return null
+            return runCatching { target.readText(Charsets.UTF_8) }.getOrNull()
+        }
+
+        internal fun writeSafePlayerCacheFile(
+            cacheDir: File,
+            key: String,
+            value: String?,
+            maxBytes: Int = MAX_PLAYER_CACHE_BYTES,
+            maxEntries: Int = 3,
+        ) {
+            val target = resolveSafePlayerCacheFile(cacheDir, key) ?: return
+            if (value == null) {
+                target.delete()
+                return
+            }
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            if (bytes.size > maxBytes) return
+            cacheDir.mkdirs()
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            try {
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    try {
+                        tmp.copyTo(target, overwrite = true)
+                    } catch (_: IOException) {
+                        target.delete()
+                    } finally {
+                        tmp.delete()
+                    }
+                }
+            } catch (_: IOException) {
+                tmp.delete()
+            }
+            cacheDir.listFiles()
+                ?.filter { it.isFile && !it.name.endsWith(".tmp") }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(maxEntries)
+                ?.forEach { it.delete() }
+        }
 
         /**
          * Faraday remote cipher registry URL matching `innertubex-android:v0.7.0`

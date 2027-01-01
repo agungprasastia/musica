@@ -22,9 +22,17 @@ object PlayerDeepLink {
 
     fun consume(intent: Intent?): Boolean {
         if (intent == null) return false
+        val requested = runCatching { intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false) }
+            .getOrDefault(false)
         return consumeFlag(
-            requested = intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false),
-            clearExtra = { intent.removeExtra(EXTRA_OPEN_PLAYER) },
+            requested = requested,
+            clearExtra = {
+                try {
+                    intent.removeExtra(EXTRA_OPEN_PLAYER)
+                } catch (_: RuntimeException) {
+                    // Malformed third-party Parcelable extras must never crash exported MainActivity.
+                }
+            },
         )
     }
 

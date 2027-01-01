@@ -429,8 +429,9 @@ class MusicaInnertubeClient(
 
     internal fun isAllowedTrackingUrl(url: String): Boolean {
         val parsed = runCatching { Url(url) }.getOrNull() ?: return false
+        if (parsed.user != null || parsed.password != null) return false
         val scheme = parsed.protocol.name.lowercase()
-        if (scheme == "https" && HttpClients.isTrustedGoogleHost(parsed.host)) {
+        if (scheme == "https" && parsed.port == 443 && HttpClients.isTrustedGoogleHost(parsed.host)) {
             return true
         }
         if (baseUrl != MUSIC_API_BASE) {
