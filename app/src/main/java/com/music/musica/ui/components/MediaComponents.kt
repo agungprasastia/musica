@@ -590,6 +590,8 @@ fun MediaCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        // Room for descenders (g, p, y) inside the clipped card bounds.
+        Spacer(Modifier.height(3.dp))
     }
 }
 
@@ -687,6 +689,8 @@ fun VideoShelfCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        // Room for descenders (g, p, y) inside the clipped card bounds.
+        Spacer(Modifier.height(3.dp))
     }
 }
 
