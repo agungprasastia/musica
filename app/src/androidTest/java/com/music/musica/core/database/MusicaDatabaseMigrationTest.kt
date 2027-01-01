@@ -92,12 +92,13 @@ class MusicaDatabaseMigrationTest {
         v1Helper.writableDatabase.close()
         v1Helper.close()
 
-        // 2. Open with Room at version 4 using MIGRATION_1_2 + MIGRATION_2_3 + MIGRATION_3_4 (Room validates full schema equality!)
+        // 2. Open with Room at version 5 using all migrations (Room validates full schema equality!)
         val migratedDb = Room.databaseBuilder(context, MusicaDatabase::class.java, dbName)
             .addMigrations(
                 MusicaDatabase.MIGRATION_1_2,
                 MusicaDatabase.MIGRATION_2_3,
                 MusicaDatabase.MIGRATION_3_4,
+                MusicaDatabase.MIGRATION_4_5,
             )
             .allowMainThreadQueries()
             .build()
@@ -115,6 +116,7 @@ class MusicaDatabaseMigrationTest {
             assertEquals("My Roadtrip", playlist!!.title)
             assertFalse(playlist.isPinned)
             assertEquals(0L, playlist.pinnedAtMs)
+            assertEquals(null, playlist.remoteSongCount)
             assertEquals(listOf("vid_mig_1"), migratedDb.playlistDao().getSongsInPlaylist("pl_mig_1").map { it.videoId })
 
             val history = migratedDb.historyDao().observeAllHistory().first()
