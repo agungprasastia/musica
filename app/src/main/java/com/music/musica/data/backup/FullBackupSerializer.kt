@@ -17,6 +17,8 @@ import com.music.musica.core.settings.earliestPositiveTimestamp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -26,6 +28,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 
@@ -54,6 +57,7 @@ data class PlaylistBackup(
     val updatedAtMs: Long = 0L,
     val isPinned: Boolean = false,
     val pinnedAtMs: Long = 0L,
+    val remoteSongCount: Int? = null,
     val trackVideoIds: List<String> = emptyList(),
     val trackSetVideoIds: Map<String, String> = emptyMap(),
 )
@@ -120,7 +124,6 @@ enum class BackupImportErrorKind {
     INVALID_FORMAT,
     DATABASE_ERROR,
     SETTINGS_ERROR,
-    IO_ERROR,
 }
 
 sealed interface BackupImportResult {
@@ -278,6 +281,13 @@ object FullBackupSerializer {
     internal const val MAX_HISTORY_COUNT = 100_000
     internal const val MAX_ARTISTS_COUNT = 10_000
     internal const val MAX_COLLECTIONS_COUNT = 10_000
+    internal const val MAX_ID_LENGTH = 256
+    internal const val MAX_TEXT_LENGTH = 1_024
+    internal const val MAX_URL_LENGTH = 2_048
+    internal const val MAX_ARTISTS_PER_SONG = 50
+    internal const val MAX_TRANSLATION_LANGUAGE_LENGTH = 16
+    private val importMutex = Mutex()
+    private val SAFE_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_\\-]{1,64}$")
     private val V2_COLLECTION_ARRAY_KEYS = setOf(
         "songs",
         "playlists",
@@ -329,21 +339,56 @@ object FullBackupSerializer {
         return bytes
     }
 
+    private fun sanitizeHttpsUrl(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_URL_LENGTH } ?: return null
+        val parsed = trimmed.toHttpUrlOrNull() ?: return null
+        if (!parsed.isHttps || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+        return trimmed
+    }
+
+    private fun sanitizeId(raw: String?, maxLen: Int = MAX_ID_LENGTH): String? =
+        raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= maxLen }
+
+    private fun sanitizeVideoId(raw: String?): String? =
+        raw?.trim()?.takeIf { SAFE_VIDEO_ID_REGEX.matches(it) }
+
+    private fun sanitizeText(raw: String?, maxLen: Int = MAX_TEXT_LENGTH): String =
+        raw?.trim()?.take(maxLen).orEmpty()
+
+    private fun sanitizeSettings(settings: UserSettings): UserSettings {
+        val cleanLang = settings.translationLanguage
+            .trim()
+            .take(MAX_TRANSLATION_LANGUAGE_LENGTH)
+            .ifEmpty { "en" }
+        return settings.copy(
+            translationLanguage = cleanLang,
+            audioCacheLimitMb = settings.audioCacheLimitMb.coerceIn(128, 4096),
+            crossfadeSeconds = settings.crossfadeSeconds.coerceIn(0, 12),
+            playbackSpeed = if (settings.playbackSpeed.isFinite()) settings.playbackSpeed.coerceIn(0.5f, 2.0f) else 1.0f,
+            equalizerBalance = if (settings.equalizerBalance.isFinite()) settings.equalizerBalance.coerceIn(-1f, 1f) else 0f,
+            memberSinceMs = settings.memberSinceMs.coerceAtLeast(0L),
+        )
+    }
+
     private fun decodeSettingsResilient(element: kotlinx.serialization.json.JsonElement): UserSettings {
         val direct = runCatching { HttpClients.json.decodeFromJsonElement<UserSettings>(element) }
-        if (direct.isSuccess) return direct.getOrThrow()
+        if (direct.isSuccess) return sanitizeSettings(direct.getOrThrow())
         val obj = element as? JsonObject ?: return UserSettings()
         // Drop only unrecognized/incompatible fields (e.g., future enum values) so the rest of
-        // the user's backup restores cleanly with safe defaults.
+        // the user's backup restores cleanly with safe defaults. Filter to KNOWN_V1_SETTINGS_KEYS
+        // first to avoid O(N) full UserSettings decodes on malicious/unknown keys.
         val validEntries = linkedMapOf<String, kotlinx.serialization.json.JsonElement>()
         for ((key, value) in obj) {
+            if (key !in KNOWN_V1_SETTINGS_KEYS) continue
             val probe = JsonObject(mapOf(key to value))
             if (runCatching { HttpClients.json.decodeFromJsonElement<UserSettings>(probe) }.isSuccess) {
                 validEntries[key] = value
             }
         }
-        return runCatching { HttpClients.json.decodeFromJsonElement<UserSettings>(JsonObject(validEntries)) }
-            .getOrDefault(UserSettings())
+        val decoded = runCatching {
+            HttpClients.json.decodeFromJsonElement<UserSettings>(JsonObject(validEntries))
+        }.getOrDefault(UserSettings())
+        return sanitizeSettings(decoded)
     }
 
     fun parse(rawJson: String, maxBytes: Long = MAX_BACKUP_FILE_BYTES): ParsedBackup {
@@ -415,44 +460,112 @@ object FullBackupSerializer {
         } else {
             UserSettings()
         }
-        val (songs, skippedSongs) = decodeListResilient<SongBackup>(
+        val (rawSongs, skippedSongs) = decodeListResilient<SongBackup>(
             array = obj["songs"] as? JsonArray,
             maxElements = MAX_SONGS_COUNT,
         ) {
-            it.videoId.isNotBlank() && it.title.isNotBlank()
+            sanitizeVideoId(it.videoId) != null && it.title.isNotBlank()
+        }
+        val songs = rawSongs.map { s ->
+            val cleanLiked = s.isLiked
+            val cleanDisliked = s.isDisliked && !cleanLiked
+            s.copy(
+                videoId = s.videoId.trim(),
+                title = sanitizeText(s.title),
+                artists = s.artists
+                    .take(MAX_ARTISTS_PER_SONG)
+                    .mapNotNull { a ->
+                        val name = sanitizeText(a.name, 256)
+                        if (name.isEmpty()) null else ArtistRef(name = name, browseId = sanitizeId(a.browseId))
+                    },
+                albumName = s.albumName?.let { sanitizeText(it, 512).ifEmpty { null } },
+                albumBrowseId = sanitizeId(s.albumBrowseId),
+                durationMs = s.durationMs.coerceAtLeast(0L),
+                thumbnailUrl = sanitizeHttpsUrl(s.thumbnailUrl),
+                isLiked = cleanLiked,
+                likedAtMs = s.likedAtMs.coerceAtLeast(0L),
+                isDisliked = cleanDisliked,
+            )
         }
         var skippedPlaylistTracks = 0
         val (rawPlaylists, skippedPlaylists) = decodeListResilient<PlaylistBackup>(
             array = obj["playlists"] as? JsonArray,
             maxElements = MAX_PLAYLISTS_COUNT,
         ) {
-            it.playlistId.isNotBlank() && it.title.isNotBlank()
+            sanitizeId(it.playlistId) != null && it.title.isNotBlank()
         }
         val playlists = rawPlaylists.map { pl ->
-            if (pl.trackVideoIds.size > MAX_PLAYLIST_TRACKS_COUNT) {
+            val boundedIds = if (pl.trackVideoIds.size > MAX_PLAYLIST_TRACKS_COUNT) {
                 skippedPlaylistTracks += pl.trackVideoIds.size - MAX_PLAYLIST_TRACKS_COUNT
-                pl.copy(trackVideoIds = pl.trackVideoIds.take(MAX_PLAYLIST_TRACKS_COUNT))
+                pl.trackVideoIds.take(MAX_PLAYLIST_TRACKS_COUNT)
             } else {
-                pl
+                pl.trackVideoIds
             }
+            val cleanTrackIds = boundedIds.mapNotNull { sanitizeVideoId(it) }
+            skippedPlaylistTracks += (boundedIds.size - cleanTrackIds.size)
+            val cleanTrackIdSet = cleanTrackIds.toHashSet()
+            val cleanSetVideoIds = buildMap {
+                for ((vid, setId) in pl.trackSetVideoIds) {
+                    if (size >= MAX_PLAYLIST_TRACKS_COUNT) break
+                    val cleanVid = sanitizeVideoId(vid) ?: continue
+                    if (cleanVid !in cleanTrackIdSet) continue
+                    val cleanSetId = sanitizeId(setId) ?: continue
+                    put(cleanVid, cleanSetId)
+                }
+            }
+            pl.copy(
+                playlistId = pl.playlistId.trim(),
+                title = sanitizeText(pl.title),
+                description = sanitizeText(pl.description, 4_096),
+                thumbnailUrl = sanitizeHttpsUrl(pl.thumbnailUrl),
+                updatedAtMs = pl.updatedAtMs.coerceAtLeast(0L),
+                pinnedAtMs = pl.pinnedAtMs.coerceAtLeast(0L),
+                remoteSongCount = pl.remoteSongCount?.coerceAtLeast(0),
+                trackVideoIds = cleanTrackIds,
+                trackSetVideoIds = cleanSetVideoIds,
+            )
         }
-        val (history, skippedHistory) = decodeListResilient<PlayHistoryBackup>(
+        val (rawHistory, skippedHistory) = decodeListResilient<PlayHistoryBackup>(
             array = obj["playHistory"] as? JsonArray,
             maxElements = MAX_HISTORY_COUNT,
         ) {
-            it.videoId.isNotBlank() && it.playedAtMs > 0L
+            sanitizeVideoId(it.videoId) != null && it.playedAtMs > 0L
         }
-        val (artists, skippedArtists) = decodeListResilient<SubscribedArtistBackup>(
+        val history = rawHistory.map { h ->
+            h.copy(
+                videoId = h.videoId.trim(),
+                listenedDurationMs = h.listenedDurationMs.coerceAtLeast(0L),
+            )
+        }
+        val (rawArtists, skippedArtists) = decodeListResilient<SubscribedArtistBackup>(
             array = obj["subscribedArtists"] as? JsonArray,
             maxElements = MAX_ARTISTS_COUNT,
         ) {
-            it.browseId.isNotBlank() && it.name.isNotBlank()
+            sanitizeId(it.browseId) != null && it.name.isNotBlank()
         }
-        val (collections, skippedCollections) = decodeListResilient<SavedCollectionBackup>(
+        val artists = rawArtists.map { a ->
+            a.copy(
+                browseId = a.browseId.trim(),
+                name = sanitizeText(a.name, 512),
+                thumbnailUrl = sanitizeHttpsUrl(a.thumbnailUrl),
+                subscribedAtMs = a.subscribedAtMs.coerceAtLeast(0L),
+            )
+        }
+        val (rawCollections, skippedCollections) = decodeListResilient<SavedCollectionBackup>(
             array = obj["savedCollections"] as? JsonArray,
             maxElements = MAX_COLLECTIONS_COUNT,
         ) {
-            it.browseId.isNotBlank() && it.title.isNotBlank()
+            sanitizeId(it.browseId) != null && it.title.isNotBlank()
+        }
+        val collections = rawCollections.map { c ->
+            c.copy(
+                browseId = c.browseId.trim(),
+                type = sanitizeText(c.type, 64),
+                title = sanitizeText(c.title),
+                subtitle = c.subtitle?.let { sanitizeText(it, 512).ifEmpty { null } },
+                thumbnailUrl = sanitizeHttpsUrl(c.thumbnailUrl),
+                savedAtMs = c.savedAtMs.coerceAtLeast(0L),
+            )
         }
         val totalSkipped = skippedSongs + skippedPlaylists + skippedPlaylistTracks +
             skippedHistory + skippedArtists + skippedCollections
@@ -509,6 +622,7 @@ object FullBackupSerializer {
                     updatedAtMs = pl.updatedAtMs,
                     isPinned = pl.isPinned,
                     pinnedAtMs = pl.pinnedAtMs,
+                    remoteSongCount = pl.remoteSongCount,
                     trackVideoIds = orderedRefs.map { it.videoId },
                     trackSetVideoIds = orderedRefs.mapNotNull { ref ->
                         ref.setVideoId?.takeIf { it.isNotBlank() }?.let { ref.videoId to it }
@@ -642,7 +756,8 @@ object FullBackupSerializer {
         settings: BackupSettingsGateway,
         parsed: ParsedBackup,
         mode: BackupImportMode = BackupImportMode.MERGE,
-    ): BackupImportResult = when (parsed) {
+    ): BackupImportResult = importMutex.withLock {
+        when (parsed) {
         is ParsedBackup.SettingsOnlyV1 -> {
             try {
                 val previousSettings = runCatching { settings.readCurrent() }.getOrNull()
@@ -673,6 +788,7 @@ object FullBackupSerializer {
         }
 
         is ParsedBackup.FullV2 -> importV2Atomically(db, settings, parsed.data, mode, parsed.skippedEntries)
+        }
     }
 
     private suspend fun importV2Atomically(
@@ -753,7 +869,7 @@ object FullBackupSerializer {
                             isExplicit = s.isExplicit,
                             isLiked = s.isLiked,
                             likedAtMs = s.likedAtMs,
-                            isDisliked = s.isDisliked,
+                            isDisliked = s.isDisliked && !s.isLiked,
                         )
                     } else {
                         mergeSongEntity(existing = existing, incoming = s)
@@ -778,6 +894,7 @@ object FullBackupSerializer {
                             updatedAtMs = incomingUpdatedAt,
                             isPinned = pl.isPinned,
                             pinnedAtMs = pl.pinnedAtMs,
+                            remoteSongCount = pl.remoteSongCount,
                         )
                     } else {
                         mergePlaylistEntity(existing = existing, incoming = pl, incomingUpdatedAt = incomingUpdatedAt)
@@ -925,7 +1042,7 @@ object FullBackupSerializer {
             isExplicit = existing.isExplicit || incoming.isExplicit,
             isLiked = if (useIncomingPreference) incoming.isLiked else existing.isLiked,
             likedAtMs = if (useIncomingPreference) incoming.likedAtMs else existing.likedAtMs,
-            isDisliked = if (useIncomingPreference) incoming.isDisliked else existing.isDisliked,
+            isDisliked = if (useIncomingPreference) (incoming.isDisliked && !incoming.isLiked) else (existing.isDisliked && !existing.isLiked),
         )
     }
 
@@ -944,6 +1061,7 @@ object FullBackupSerializer {
             updatedAtMs = maxOf(existing.updatedAtMs, incomingUpdatedAt),
             isPinned = if (incomingPinNewer) incoming.isPinned else existing.isPinned,
             pinnedAtMs = if (incomingPinNewer) incoming.pinnedAtMs else existing.pinnedAtMs,
+            remoteSongCount = if (incomingMetadataNewer) (incoming.remoteSongCount ?: existing.remoteSongCount) else (existing.remoteSongCount ?: incoming.remoteSongCount),
         )
     }
 }

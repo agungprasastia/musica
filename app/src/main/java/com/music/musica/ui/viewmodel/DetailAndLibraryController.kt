@@ -18,6 +18,7 @@ import com.music.musica.ui.components.BrowseActionTarget
 import com.music.musica.ui.navigation.AppNavigator
 import com.music.musica.ui.navigation.AppRoute
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,6 +77,7 @@ class DetailAndLibraryController(
     val libraryNotice: StateFlow<String?> = _libraryNotice.asStateFlow()
     private var detailLoadMoreJob: Job? = null
     private var librarySyncJob: Job? = null
+    private var pendingPlayJob: Job? = null
     private val detailFetchJobs = ConcurrentHashMap<Long, Job>()
     private var consecutiveEmptyDetailPages = 0
     private val detailEntrySeq = AtomicLong(0L)
@@ -117,11 +119,13 @@ class DetailAndLibraryController(
     val replayPeriod: StateFlow<ReplayPeriod> = _replayPeriod.asStateFlow()
     private val _replayLandingSection = MutableStateFlow(ReplayPassSection.MINUTES)
     val replayLandingSection: StateFlow<ReplayPassSection> = _replayLandingSection.asStateFlow()
-    val replaySummary: StateFlow<ReplaySummary> = _replayPeriod
-        .flatMapLatest { library.observeReplay(it) }
-        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), ReplaySummary())
     val allTimeReplaySummary: StateFlow<ReplaySummary> = library
         .observeReplay(ReplayPeriod.ALL_TIME)
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), ReplaySummary())
+    val replaySummary: StateFlow<ReplaySummary> = _replayPeriod
+        .flatMapLatest { period ->
+            if (period == ReplayPeriod.ALL_TIME) allTimeReplaySummary else library.observeReplay(period)
+        }
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), ReplaySummary())
 
     init {
@@ -166,6 +170,8 @@ class DetailAndLibraryController(
     fun prepareForAccountTransition() {
         librarySyncJob?.cancel()
         librarySyncJob = null
+        pendingPlayJob?.cancel()
+        pendingPlayJob = null
         detailLoadMoreJob?.cancel()
         cancelAllDetailFetchJobs()
         _libraryRefreshing.value = false
@@ -215,7 +221,7 @@ class DetailAndLibraryController(
 
     fun refreshLibrary() {
         librarySyncJob?.cancel()
-        librarySyncJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             _libraryRefreshing.value = true
             try {
                 if (isSignedIn()) {
@@ -226,9 +232,13 @@ class DetailAndLibraryController(
                     }
                 }
             } finally {
-                _libraryRefreshing.value = false
+                if (librarySyncJob === coroutineContext[Job]) {
+                    _libraryRefreshing.value = false
+                }
             }
         }
+        librarySyncJob = job
+        job.start()
     }
 
     fun openDetail(browseId: String, params: String? = null) {
@@ -302,7 +312,7 @@ class DetailAndLibraryController(
             AlbumRef(currentPage.title, currentPage.browseId)
         } else null
         detailLoadMoreJob?.cancel()
-        detailLoadMoreJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 library.loadDetailContinuation(
                     browseId = top.browseId,
@@ -314,8 +324,10 @@ class DetailAndLibraryController(
                     .onSuccess { (moreTracks, nextToken) ->
                         _detailStates.update { map ->
                             val latest = (map[top.entryId] as? UiState.Success)?.data ?: return@update map
-                            val seenIds = latest.tracks.map { it.videoId }.toHashSet()
-                            val fresh = moreTracks.filter { seenIds.add(it.videoId) }
+                            fun trackKey(song: Song): String =
+                                song.setVideoId?.takeIf { it.isNotBlank() } ?: song.videoId
+                            val seenIds = latest.tracks.mapTo(HashSet(latest.tracks.size)) { trackKey(it) }
+                            val fresh = moreTracks.filter { seenIds.add(trackKey(it)) }
                             if (fresh.isNotEmpty()) {
                                 consecutiveEmptyDetailPages = 0
                             } else {
@@ -336,9 +348,13 @@ class DetailAndLibraryController(
                         _detailLoadMoreError.value = formatError(err)
                     }
             } finally {
-                _detailLoadingMore.value = false
+                if (detailLoadMoreJob === coroutineContext[Job]) {
+                    _detailLoadingMore.value = false
+                }
             }
         }
+        detailLoadMoreJob = job
+        job.start()
     }
 
     private fun fetchDetailForEntry(
@@ -379,6 +395,7 @@ class DetailAndLibraryController(
     ) {
         when (item) {
             is ShelfItem.Track -> {
+                pendingPlayJob?.cancel()
                 val effectiveLabel = sourceLabel ?: item.song.album?.name
                 val effectiveBrowseId = sourceBrowseId ?: item.song.album?.browseId
                 if (contextTracks.isNotEmpty()) {
@@ -402,6 +419,7 @@ class DetailAndLibraryController(
         sourceBrowseId: String? = null,
     ) {
         if (tracks.isEmpty()) return
+        pendingPlayJob?.cancel()
         player.playQueue(tracks, startIndex, shuffled, sourceLabel, sourceBrowseId)
     }
 
@@ -422,11 +440,14 @@ class DetailAndLibraryController(
     }
 
     fun startRadio(song: Song) {
-        scope.launch {
+        pendingPlayJob?.cancel()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val related = library.upNext(song.videoId, "RDAMVM${song.videoId}")
                 .filterNot { it.videoId == song.videoId }
             player.playQueue(listOf(song) + related, 0, false, "${song.title} Radio")
         }
+        pendingPlayJob = job
+        job.start()
     }
 
     fun createPlaylist(title: String) {
@@ -536,13 +557,16 @@ class DetailAndLibraryController(
     }
 
     fun playBrowseTarget(target: BrowseActionTarget, shuffled: Boolean, onResult: ((Boolean) -> Unit)? = null) {
-        scope.launch {
+        pendingPlayJob?.cancel()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val tracks = resolveTracksForTarget(target)
             if (tracks.isNotEmpty()) {
                 player.playQueue(tracks, 0, shuffled, target.title, target.browseId)
             }
             onResult?.invoke(tracks.isNotEmpty())
         }
+        pendingPlayJob = job
+        job.start()
     }
 
     fun queueBrowseTarget(target: BrowseActionTarget, playNext: Boolean, onResult: ((Boolean) -> Unit)? = null) {
@@ -572,7 +596,7 @@ class DetailAndLibraryController(
                 return@launch
             }
             library.invalidateDetail(playlistId)
-            refreshOpenLocalPlaylist(playlistId)
+            refreshOpenPlaylistDetails(playlistId, addedSong = song)
         }
     }
 
@@ -639,6 +663,34 @@ class DetailAndLibraryController(
             }
             library.invalidateDetail(created.playlist.playlistId)
             refreshOpenLocalPlaylist(created.playlist.playlistId)
+        }
+    }
+
+    private suspend fun refreshOpenPlaylistDetails(playlistId: String, addedSong: Song? = null) {
+        refreshOpenLocalPlaylist(playlistId)
+        val cleanId = playlistId.removePrefix("VL")
+        val openRemoteRoutes = navigator.entries.map { it.route }
+            .filterIsInstance<AppRoute.Detail>()
+            .filter { !it.isLocalPlaylist && it.browseId.removePrefix("VL") == cleanId }
+        if (openRemoteRoutes.isEmpty()) return
+        if (addedSong != null) {
+            _detailStates.update { map ->
+                var next = map
+                openRemoteRoutes.forEach { route ->
+                    val page = (next[route.entryId] as? UiState.Success)?.data ?: return@forEach
+                    next = next + (route.entryId to UiState.Success(page.copy(tracks = page.tracks + addedSong)))
+                }
+                next
+            }
+        }
+        openRemoteRoutes.forEach { route ->
+            library.loadDetail(route.browseId, route.params, forceRefresh = true).onSuccess { refreshed ->
+                if (addedSong != null && refreshed.tracks.isEmpty()) return@onSuccess
+                _detailStates.update { map ->
+                    if (route.entryId !in map) return@update map
+                    map + (route.entryId to UiState.Success(refreshed))
+                }
+            }
         }
     }
 

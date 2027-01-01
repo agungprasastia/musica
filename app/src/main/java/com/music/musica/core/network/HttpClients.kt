@@ -53,7 +53,7 @@ object HttpClients {
         originPort: Int = 443,
     ): Boolean {
         if (!url.isHttps) return true
-        if (originHost == null) return false
+        if (originHost == null) return true
         if (originHost.equals(url.host, ignoreCase = true) && originPort == url.port) {
             return false
         }
@@ -82,8 +82,10 @@ object HttpClients {
                 val sanitized = req.newBuilder()
                     .removeHeader("Cookie")
                     .removeHeader("Authorization")
+                    .removeHeader("Proxy-Authorization")
                     .removeHeader("X-Goog-AuthUser")
                     .removeHeader("X-Goog-PageId")
+                    .removeHeader("X-Goog-Visitor-Id")
                     .build()
                 return@addNetworkInterceptor chain.proceed(sanitized)
             }

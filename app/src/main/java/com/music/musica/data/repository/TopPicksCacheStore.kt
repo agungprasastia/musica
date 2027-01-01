@@ -45,14 +45,23 @@ class TopPicksCacheStore(
     suspend fun save(stored: StoredTopPicks) {
         ioMutex.withLock {
             withContext(Dispatchers.IO) {
-                runCatching {
+                try {
                     cacheFile.parentFile?.mkdirs()
+                    val payload = encode(stored).toByteArray(Charsets.UTF_8)
                     val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
-                    tmp.writeText(encode(stored))
+                    java.io.FileOutputStream(tmp).use { fos ->
+                        fos.write(payload)
+                        fos.flush()
+                        try {
+                            fos.fd.sync()
+                        } catch (_: Throwable) {
+                        }
+                    }
                     if (!tmp.renameTo(cacheFile)) {
                         tmp.copyTo(cacheFile, overwrite = true)
                         tmp.delete()
                     }
+                } catch (_: Throwable) {
                 }
             }
         }

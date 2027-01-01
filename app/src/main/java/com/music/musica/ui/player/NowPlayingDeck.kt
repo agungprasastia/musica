@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -41,8 +40,6 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -185,6 +182,7 @@ internal fun NowPlayingTopHeader(
                         val velocityTracker = VelocityTracker()
                         var trackedY = 0f
                         var localDragY = 0f
+                        var activeSheetDrag = false
                         try {
                             detectVerticalDragGestures(
                                 onDragStart = {
@@ -192,12 +190,15 @@ internal fun NowPlayingTopHeader(
                                     trackedY = 0f
                                     val motion = currentSheetMotion
                                     if (motion != null) {
+                                        activeSheetDrag = true
                                         motion.beginSheetDrag()
                                     } else {
+                                        activeSheetDrag = false
                                         localDragY = dismissOffsetY.value
                                     }
                                 },
                                 onDragEnd = {
+                                    activeSheetDrag = false
                                     val vy = velocityTracker.calculateVelocity().y
                                     val motion = currentSheetMotion
                                     if (motion != null) {
@@ -219,6 +220,7 @@ internal fun NowPlayingTopHeader(
                                     }
                                 },
                                 onDragCancel = {
+                                    activeSheetDrag = false
                                     val motion = currentSheetMotion
                                     if (motion != null) {
                                         motion.cancelSheetDrag()
@@ -229,6 +231,7 @@ internal fun NowPlayingTopHeader(
                                     }
                                 },
                                 onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
                                     trackedY += dragAmount
                                     velocityTracker.addPosition(change.uptimeMillis, Offset(0f, trackedY))
                                     val motion = currentSheetMotion
@@ -241,6 +244,9 @@ internal fun NowPlayingTopHeader(
                                 },
                             )
                         } finally {
+                            if (activeSheetDrag) {
+                                currentSheetMotion?.cancelSheetDrag()
+                            }
                             if (currentSheetMotion == null) {
                                 scope.launch { dismissOffsetY.snapTo(0f) }
                             }

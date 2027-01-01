@@ -170,4 +170,24 @@ class HistoryReplayAggregatorTest {
         assertEquals(listOf("go_easy", "flower"), deduped.map { it.song.videoId })
         assertEquals(listOf(5_000L, 2_000L), deduped.map { it.playedAtMs })
     }
+
+    @Test
+    fun summarize_mergesArtistStatsByBrowseIdOrCaseInsensitiveName() {
+        val events = listOf(
+            PlayEvent(
+                song = Song("v1", "Track 1", listOf(ArtistRef("YOASOBI", "UC_yoasobi")), durationMs = 180_000L),
+                playedAtMs = 10_000L,
+                listenedDurationMs = 60_000L,
+            ),
+            PlayEvent(
+                song = Song("v2", "Track 2", listOf(ArtistRef("Yoasobi", "UC_yoasobi")), durationMs = 180_000L),
+                playedAtMs = 20_000L,
+                listenedDurationMs = 90_000L,
+            ),
+        )
+        val summary = HistoryReplayAggregator.summarize(events)
+        assertEquals(1, summary.topArtists.size)
+        assertEquals(2, summary.topArtists.single().playCount)
+        assertEquals(150_000L, summary.topArtists.single().totalListenedMs)
+    }
 }

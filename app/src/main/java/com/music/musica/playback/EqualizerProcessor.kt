@@ -170,8 +170,6 @@ class EqualizerProcessor : BaseAudioProcessor() {
 
     internal fun currentLoudnessGainSnapshot(): Float = currentLoudnessGain
 
-    internal fun currentBlendTrimSnapshot(): Float = currentBlendTrim
-
     internal fun isInBypassSnapshot(): Boolean = inBypass
 
     internal fun isFilterStateZeroed(): Boolean = state.all { it == 0f } && running.none { it }

@@ -21,7 +21,6 @@ import com.music.musica.core.model.ShelfItem
 import com.music.musica.core.model.Song
 import com.music.musica.core.model.ThemeMode
 import com.music.musica.ui.theme.MusicaTheme
-import dev.chrisbanes.haze.HazeState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -87,8 +86,6 @@ class SearchScreenUiTest {
                     activeVideoId = "vid_let_down",
                     isPlaying = true,
                     downloadedIds = emptySet(),
-                    hazeState = HazeState(),
-                    frostedGlassEnabled = false,
                     reduceAnimation = true,
                     bottomPadding = 0.dp,
                     onQueryChange = { query = it },
@@ -142,8 +139,6 @@ class SearchScreenUiTest {
                     activeVideoId = null,
                     isPlaying = false,
                     downloadedIds = emptySet(),
-                    hazeState = HazeState(),
-                    frostedGlassEnabled = false,
                     reduceAnimation = true,
                     bottomPadding = 0.dp,
                     onQueryChange = {

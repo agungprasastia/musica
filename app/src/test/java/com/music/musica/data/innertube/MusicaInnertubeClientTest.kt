@@ -627,4 +627,15 @@ class MusicaInnertubeClientTest {
             ioExecutor.shutdownNow()
         }
     }
+
+    @Test
+    fun isAllowedTrackingUrl_enforcesHttpsPort443NoUserinfoAndTrustedHost() {
+        val client = MusicaInnertubeClient(http = testHttp)
+        assertTrue(client.isAllowedTrackingUrl("https://s.youtube.com/api/stats/playback?ns=yt"))
+        assertTrue(client.isAllowedTrackingUrl("https://music.youtube.com/api/stats/atr"))
+        assertFalse(client.isAllowedTrackingUrl("https://music.youtube.com:8443/api/stats/playback"))
+        assertFalse(client.isAllowedTrackingUrl("https://user:pass@music.youtube.com/api/stats/playback"))
+        assertFalse(client.isAllowedTrackingUrl("http://music.youtube.com/api/stats/playback"))
+        assertFalse(client.isAllowedTrackingUrl("https://evil.example/api/stats/playback"))
+    }
 }

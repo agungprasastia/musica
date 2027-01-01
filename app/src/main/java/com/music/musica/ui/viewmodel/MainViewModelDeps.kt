@@ -76,7 +76,11 @@ interface BrowseFeedPort {
         isSignedIn: Boolean,
         isEnglishLocale: Boolean,
     ): List<TopPick>
-    suspend fun resolveTopPickQueue(pick: TopPick, localHistorySongs: List<Song>): Result<List<Song>>
+    suspend fun resolveTopPickQueue(
+        pick: TopPick,
+        localHistorySongs: List<Song>,
+        isSignedIn: Boolean = true,
+    ): Result<List<Song>>
     fun observeReplay(period: ReplayPeriod): Flow<ReplaySummary>
 }
 
@@ -315,7 +319,6 @@ interface SettingsAndUpdatesPort {
     fun clearStreamDiskCache()
     fun clearImageCache()
     suspend fun exportFullBackupJson(currentSettings: UserSettings): String
-    suspend fun importBackupJson(raw: String, mode: BackupImportMode): BackupImportResult
     suspend fun importParsedBackup(parsed: ParsedBackup, mode: BackupImportMode): BackupImportResult
 
     suspend fun clearStaleUpdateCache()

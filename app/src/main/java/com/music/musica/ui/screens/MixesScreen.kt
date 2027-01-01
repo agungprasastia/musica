@@ -72,7 +72,6 @@ import com.music.musica.ui.components.ShimmerBox
 import com.music.musica.ui.components.rememberBlurredArtwork
 import com.music.musica.ui.components.thumbnailBorder
 import com.music.musica.ui.theme.rememberArtworkPalette
-import dev.chrisbanes.haze.HazeState
 
 private val PAGE_GUTTER = 16.dp
 private val STATION_GAP = 12.dp
@@ -89,8 +88,6 @@ fun MixesScreen(
     isPlaying: Boolean = false,
     downloadedIds: Set<String>,
     isRefreshing: Boolean,
-    @Suppress("UNUSED_PARAMETER") hazeState: HazeState,
-    @Suppress("UNUSED_PARAMETER") frostedGlassEnabled: Boolean,
     reduceAnimation: Boolean,
     bottomPadding: Dp,
     listState: LazyListState = rememberLazyListState(),

@@ -123,6 +123,15 @@ class AppUpdateCheckerTest {
         assertTrue(AppUpdateChecker.isValidDownloadUrl("http://127.0.0.1:8080/musica.apk", allowLoopbackHttp = true))
         assertTrue(AppUpdateChecker.isValidDownloadUrl("http://localhost:8080/musica.apk", allowLoopbackHttp = true))
         assertFalse(AppUpdateChecker.isValidDownloadUrl("http://192.168.1.10:8080/musica.apk", allowLoopbackHttp = true))
+
+        // Port, userinfo, subdomain, and repository path checks
+        assertFalse(AppUpdateChecker.isValidDownloadUrl("https://github.com/otheruser/otherrepo/releases/download/v1.0.0/app.apk"))
+        assertFalse(AppUpdateChecker.isValidDownloadUrl("https://github.com:8443/agungprasastia/musica/releases/download/v1.1.0/app.apk"))
+        assertFalse(AppUpdateChecker.isValidDownloadUrl("https://user@github.com/agungprasastia/musica/releases/download/v1.1.0/app.apk"))
+        assertTrue(AppUpdateChecker.isTrustedReleasePageUrl("https://github.com/agungprasastia/musica/releases/tag/v1.1.0"))
+        assertFalse(AppUpdateChecker.isTrustedReleasePageUrl("https://gist.github.com/agungprasastia/12345"))
+        assertFalse(AppUpdateChecker.isTrustedReleasePageUrl("https://github.com/other/repo/releases/tag/v1.1.0"))
+        assertFalse(AppUpdateChecker.isTrustedReleasePageUrl("https://github.com:8443/agungprasastia/musica/releases/tag/v1.1.0"))
     }
 
     @Test

@@ -25,8 +25,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -53,7 +51,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.music.musica.R
 import com.music.musica.core.model.LyricsSourceId
@@ -218,7 +215,6 @@ fun SyncedLyricsPanel(
     modifier: Modifier = Modifier,
     blurUnfocusedLyrics: Boolean = true,
     showInlineControls: Boolean = true,
-    showInlineChips: Boolean = true,
     externalPickingActive: Boolean? = null,
     onPickingActiveChange: ((Boolean) -> Unit)? = null,
     captureBackdropBitmap: (suspend () -> Bitmap?)? = null,
@@ -344,7 +340,7 @@ fun SyncedLyricsPanel(
                         val listState = rememberLazyListState()
                         val density = LocalDensity.current
 
-                        var browsingByDrag by remember(song?.videoId) { mutableStateOf(false) }
+                        var browsingByDrag by remember(song?.videoId, result.source, lines) { mutableStateOf(false) }
                         val browsing = browsingByDrag || picking
 
                         LaunchedEffect(listState) {
@@ -400,12 +396,18 @@ fun SyncedLyricsPanel(
                             )
                         }
 
-                        val handoverRun = remember(song?.videoId) { HandoverRun() }
-                        val handoverProgress = remember(song?.videoId) { Animatable(1f) }
-                        var placedTrack by remember(song?.videoId) { mutableStateOf(false) }
+                        val handoverRun = remember(song?.videoId, result.source, lines) { HandoverRun() }
+                        val handoverProgress = remember(song?.videoId, result.source, lines) { Animatable(1f) }
+                        var placedTrack by remember(song?.videoId, result.source, lines) { mutableStateOf(false) }
                         val anchorOffsetPx = remember(density) { with(density) { 44.dp.roundToPx() } }
 
-                        LaunchedEffect(focusLine, browsing, isSynced) {
+                        LaunchedEffect(song?.videoId, result.source, lines, isSynced) {
+                            if (!isSynced) {
+                                listState.scrollToItem(0)
+                            }
+                        }
+
+                        LaunchedEffect(focusLine, browsing, isSynced, result.source, lines) {
                             if (!isSynced || focusLine !in lines.indices || browsing || listState.isScrollInProgress) return@LaunchedEffect
                             if (!placedTrack || reduceAnimation) {
                                 listState.scrollToItem(focusLine, scrollOffset = -anchorOffsetPx)
@@ -447,42 +449,6 @@ fun SyncedLyricsPanel(
                         }
 
                         Column(modifier = Modifier.fillMaxSize()) {
-                            if (showInlineChips) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 24.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    GlassChip(
-                                        label = stringResource(R.string.lyrics_source_label, result.source.displayName),
-                                        onClick = {
-                                            if (onRequestOpenProviderSheet != null) onRequestOpenProviderSheet() else showProviderSheet = true
-                                        },
-                                    )
-                                    if (isSynced) {
-                                        val sign = if (result.offsetMs > 0) "+" else ""
-                                        GlassChip(
-                                            label = "$sign${"%.1f".format(result.offsetMs / 1000f)}s",
-                                            onClick = {
-                                                if (onRequestOpenOffsetSheet != null) onRequestOpenOffsetSheet() else showOffsetSheet = true
-                                            },
-                                        )
-                                    }
-                                    if (!translationNotice.isNullOrBlank()) {
-                                        Text(
-                                            text = translationNotice,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color.White.copy(alpha = 0.72f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
-                            }
-
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                 val cardFullToast = stringResource(R.string.lyrics_share_card_full)
                                 LazyColumn(

@@ -137,6 +137,7 @@ class SettingsAndUpdatesController(
     )
 
     private var updateDownloadJob: Job? = null
+    private var updateInstallJob: Job? = null
     private var eqBandsDebounceJob: Job? = null
     private var eqToneDebounceJob: Job? = null
     private var eqBalanceDebounceJob: Job? = null
@@ -395,16 +396,6 @@ class SettingsAndUpdatesController(
 
     suspend fun exportFullBackupJson(): String = port.exportFullBackupJson(port.settings.value)
 
-    suspend fun importBackupJson(
-        raw: String,
-        mode: BackupImportMode = BackupImportMode.MERGE,
-    ): BackupImportResult {
-        val prevLanguage = port.settings.value.appLanguage
-        val result = withContext(ioDispatcher) { port.importBackupJson(raw, mode) }
-        handlePostBackupImport(result, mode, prevLanguage)
-        return result
-    }
-
     suspend fun importParsedBackup(
         parsed: ParsedBackup,
         mode: BackupImportMode = BackupImportMode.MERGE,
@@ -477,7 +468,8 @@ class SettingsAndUpdatesController(
         onFailed: () -> Unit,
     ) {
         val ready = updateDownloadState.value as? UpdateDownloadState.Ready ?: return
-        scope.launch {
+        if (updateInstallJob?.isActive == true) return
+        updateInstallJob = scope.launch {
             when (port.installUpdateApkAsync(ready.file, ready.sha256)) {
                 InstallLaunchResult.LAUNCHED_INSTALLER -> Unit
                 InstallLaunchResult.NEEDS_INSTALL_PERMISSION -> onPermissionNeeded()

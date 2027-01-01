@@ -16,6 +16,7 @@ import com.music.musica.data.repository.TopPicksEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -166,7 +167,7 @@ class BrowseFeedController(
         _homeLoadingMore.value = true
         _homeLoadMoreError.value = null
         homeLoadMoreJob?.cancel()
-        homeLoadMoreJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 port.loadHome(token)
                     .onSuccess { page ->
@@ -188,10 +189,14 @@ class BrowseFeedController(
                         _homeLoadMoreError.value = formatError(err)
                     }
             } finally {
-                loadingMoreHome = false
-                _homeLoadingMore.value = false
+                if (homeLoadMoreJob === coroutineContext[Job]) {
+                    loadingMoreHome = false
+                    _homeLoadingMore.value = false
+                }
             }
         }
+        homeLoadMoreJob = job
+        job.start()
     }
 
     companion object {
@@ -397,7 +402,7 @@ class BrowseFeedController(
         _activeTopPickLoadingKey.value = pickKey
         scope.launch {
             try {
-                val songs = port.resolveTopPickQueue(pick, recentlyPlayedSongs.value)
+                val songs = port.resolveTopPickQueue(pick, recentlyPlayedSongs.value, isSignedIn = port.isSignedIn)
                     .getOrNull()
                     .orEmpty()
                 if (topPickPlayGeneration.get() != requestId) return@launch
@@ -425,6 +430,7 @@ class BrowseFeedController(
     fun loadExplore(isRefresh: Boolean = true) {
         exploreLoaded = true
         exploreJob?.cancel()
+        exploreHydrationJob?.cancel()
         exploreJob = scope.launch {
             if (isRefresh && _exploreState.value is UiState.Success) {
                 _exploreRefreshing.value = true

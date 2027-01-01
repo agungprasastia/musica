@@ -401,6 +401,8 @@ class MainViewModel internal constructor(
         viewModelScope.launch {
             authTransitionMutex.withLock {
                 if (authTransitionSeq.get() != seq) return@withLock
+                deps.settingsAndUpdates.awaitStartupReady()
+                if (authTransitionSeq.get() != seq) return@withLock
                 val (journalPersisted, sessionCleared) = withContext(ioDispatcher) {
                     val journal = deps.settingsAndUpdates.beginAccountTransition("signout")
                     journal to deps.settingsAndUpdates.clearSession()
@@ -456,7 +458,17 @@ class MainViewModel internal constructor(
 
     // ---- Delegated Actions ----
 
-    fun ensureExploreLoaded() = browseFeed.ensureExploreLoaded()
+    fun ensureExploreLoaded() {
+        if (startupSettled) {
+            browseFeed.ensureExploreLoaded()
+        } else {
+            viewModelScope.launch {
+                deps.settingsAndUpdates.awaitStartupReady()
+                startupSettled = true
+                browseFeed.ensureExploreLoaded()
+            }
+        }
+    }
     fun ensureMixesLoaded() {
         if (startupSettled) {
             browseFeed.ensureMixesLoaded()
@@ -579,8 +591,6 @@ class MainViewModel internal constructor(
     fun setHideTopPicks(hidden: Boolean) = settingsAndUpdates.setHideTopPicks(hidden)
     fun setSyncPlaybackHistoryToYtm(enabled: Boolean) = settingsAndUpdates.setSyncPlaybackHistoryToYtm(enabled)
     suspend fun exportFullBackupJson(): String = settingsAndUpdates.exportFullBackupJson()
-    suspend fun importBackupJson(raw: String, mode: BackupImportMode = BackupImportMode.MERGE): BackupImportResult =
-        settingsAndUpdates.importBackupJson(raw, mode)
     suspend fun importParsedBackup(
         parsed: ParsedBackup,
         mode: BackupImportMode = BackupImportMode.MERGE,

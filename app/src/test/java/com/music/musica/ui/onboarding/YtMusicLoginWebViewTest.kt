@@ -17,8 +17,15 @@ class YtMusicLoginWebViewTest {
         assertTrue(isAllowedLoginUrl("https://accounts.google.co.id/signin"))
         assertTrue(isAllowedLoginUrl("https://accounts.google.com.br/signin"))
         assertTrue(isAllowedLoginUrl("https://accounts.google.de/signin"))
-        assertTrue(isAllowedLoginUrl("https://www.gstatic.com/script.js"))
         assertTrue(isAllowedLoginUrl("https://accounts.google.com/v3/signin?dsh=S-123|456&x=[1]"))
+
+        // Subresource CDN / user-content hosts and non-443 ports must be blocked for top-level login navigation
+        assertFalse(isAllowedLoginUrl("https://storage.googleapis.com/attacker-bucket/phish.html"))
+        assertFalse(isAllowedLoginUrl("https://lh3.googleusercontent.com/user-content"))
+        assertFalse(isAllowedLoginUrl("https://www.gstatic.com/script.js"))
+        assertFalse(isAllowedLoginUrl("https://youtu.be/dQw4w9WgXcQ"))
+        assertFalse(isAllowedLoginUrl("https://accounts.google.com:8443/ServiceLogin"))
+        assertFalse(isAllowedLoginUrl("https://music.youtube.com:8443/"))
 
         // Non-HTTPS schemes must be blocked
         assertFalse(isAllowedLoginUrl("http://accounts.google.com/ServiceLogin"))

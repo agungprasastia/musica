@@ -9,6 +9,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import java.io.EOFException
 import java.io.InterruptedIOException
 import java.net.URI
 import java.util.Locale
@@ -78,7 +79,9 @@ internal class ChunkedRangeEngine(
             }
             chunkRemaining = 0L
         }
-        return C.RESULT_END_OF_INPUT
+        throw EOFException(
+            "Upstream ended prematurely with $bytesRemaining bytes remaining at position $position",
+        )
     }
 
     fun close() {

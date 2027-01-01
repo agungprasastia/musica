@@ -100,7 +100,6 @@ import com.music.musica.ui.components.SongRow
 import com.music.musica.ui.components.glassCard
 import com.music.musica.ui.components.lightweightGlass
 import com.music.musica.ui.theme.rememberArtworkPalette
-import dev.chrisbanes.haze.HazeState
 
 enum class TrackSortOrder {
     DEFAULT,
@@ -126,7 +125,6 @@ fun DetailScreen(
     savedCollectionIds: Set<String> = emptySet(),
     isLoadingMore: Boolean = false,
     loadMoreError: String? = null,
-    hazeState: HazeState,
     frostedGlassEnabled: Boolean,
     fullBleedCoverArt: Boolean = false,
     reduceAnimation: Boolean,
@@ -474,8 +472,6 @@ fun DetailScreen(
                                     downloadedIds = downloadedIds,
                                     onTrackClick = { _, idx -> onPlayTracks(detail.tracks, idx, null) },
                                     onSongMore = { song -> onSongMore(song, null) },
-                                    onPlayNext = onPlayNext,
-                                    onAddToQueue = onAddToQueue,
                                     rowsPerPage = 4,
                                 )
                             }

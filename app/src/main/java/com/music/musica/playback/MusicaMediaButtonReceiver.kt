@@ -16,8 +16,19 @@ import java.io.File
 @OptIn(UnstableApi::class)
 class MusicaMediaButtonReceiver : MediaButtonReceiver() {
 
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent == null) return
+        try {
+            super.onReceive(context, intent)
+        } catch (_: RuntimeException) {
+            // Defend exported receiver against malformed third-party Parcelable extras.
+        }
+    }
+
     override fun shouldStartForegroundService(context: Context, intent: Intent): Boolean {
-        if (!super.shouldStartForegroundService(context, intent)) return false
+        val superAllows = runCatching { super.shouldStartForegroundService(context, intent) }
+            .getOrDefault(false)
+        if (!superAllows) return false
         val appContext = context.applicationContext
         val lastPlayedFile = File(appContext.filesDir, LAST_PLAYED_FILE_NAME)
         val hasPendingAccountClear = !appContext

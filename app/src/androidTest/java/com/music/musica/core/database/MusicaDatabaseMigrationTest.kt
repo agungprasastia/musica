@@ -92,13 +92,14 @@ class MusicaDatabaseMigrationTest {
         v1Helper.writableDatabase.close()
         v1Helper.close()
 
-        // 2. Open with Room at version 5 using all migrations (Room validates full schema equality!)
+        // 2. Open with Room at version 6 using all migrations (Room validates full schema equality!)
         val migratedDb = Room.databaseBuilder(context, MusicaDatabase::class.java, dbName)
             .addMigrations(
                 MusicaDatabase.MIGRATION_1_2,
                 MusicaDatabase.MIGRATION_2_3,
                 MusicaDatabase.MIGRATION_3_4,
                 MusicaDatabase.MIGRATION_4_5,
+                MusicaDatabase.MIGRATION_5_6,
             )
             .allowMainThreadQueries()
             .build()
@@ -180,6 +181,19 @@ class MusicaDatabaseMigrationTest {
                 listOf("vid_mig_1", "q:radiohead"),
                 migratedDb.searchHistoryDao().observeRecentEntities().first().map { it.id },
             )
+
+            // Verify v6 performance indices were created cleanly by MIGRATION_5_6
+            val indexNames = buildSet {
+                migratedDb.openHelper.readableDatabase.query(
+                    "SELECT name FROM sqlite_master WHERE type = 'index'",
+                ).use { cursor ->
+                    while (cursor.moveToNext()) add(cursor.getString(0))
+                }
+            }
+            assertTrue("index_songs_isLiked_likedAtMs" in indexNames)
+            assertTrue("index_songs_isDisliked" in indexNames)
+            assertTrue("index_playlist_songs_playlistId_position" in indexNames)
+            assertTrue("index_downloads_status_updatedAtMs" in indexNames)
         } finally {
             migratedDb.close()
         }

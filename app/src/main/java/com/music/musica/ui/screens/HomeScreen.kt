@@ -68,7 +68,6 @@ import com.music.musica.ui.components.TopPicksSkeleton
 import com.music.musica.ui.components.glassContentColor
 import com.music.musica.ui.components.lightweightGlass
 import com.music.musica.ui.theme.MusicaAccentRed
-import dev.chrisbanes.haze.HazeState
 
 /**
  * Musica Home feed featuring:
@@ -94,7 +93,6 @@ fun HomeScreen(
     isPlaying: Boolean = false,
     downloadedIds: Set<String>,
     isRefreshing: Boolean,
-    @Suppress("UNUSED_PARAMETER") hazeState: HazeState,
     frostedGlassEnabled: Boolean,
     reduceAnimation: Boolean,
     bottomPadding: Dp,
@@ -281,8 +279,6 @@ fun HomeScreen(
                                 downloadedIds = downloadedIds,
                                 onTrackClick = { song, _ -> onItemClick(ShelfItem.Track(song)) },
                                 onSongMore = onSongMore,
-                                onPlayNext = onPlayNext,
-                                onAddToQueue = onAddToQueue,
                                 rowsPerPage = if (recentlyPlayed.size >= 4) 4 else recentlyPlayed.size,
                             )
                         }

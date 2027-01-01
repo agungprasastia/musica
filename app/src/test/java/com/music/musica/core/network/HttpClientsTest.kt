@@ -44,8 +44,10 @@ class HttpClientsTest {
                 .url(server.url("/direct"))
                 .header("Cookie", "SAPISID=secret")
                 .header("Authorization", "SAPISIDHASH 123_abc")
+                .header("Proxy-Authorization", "Basic secret")
                 .header("X-Goog-AuthUser", "0")
                 .header("X-Goog-PageId", "12345")
+                .header("X-Goog-Visitor-Id", "CgVISITOR")
                 .header("X-Custom-Safe", "keep-me")
                 .build()
             client.newCall(directReq).execute().use { resp ->
@@ -54,8 +56,10 @@ class HttpClientsTest {
             val recordedDirect = server.takeRequest()
             assertNull(recordedDirect.getHeader("Cookie"))
             assertNull(recordedDirect.getHeader("Authorization"))
+            assertNull(recordedDirect.getHeader("Proxy-Authorization"))
             assertNull(recordedDirect.getHeader("X-Goog-AuthUser"))
             assertNull(recordedDirect.getHeader("X-Goog-PageId"))
+            assertNull(recordedDirect.getHeader("X-Goog-Visitor-Id"))
             assertTrue(recordedDirect.getHeader("X-Custom-Safe") == "keep-me")
 
             // 2. Redirect to cleartext HTTP must also strip auth headers
@@ -137,6 +141,13 @@ class HttpClientsTest {
                 originHost = "music.youtube.com",
                 originPort = 443,
                 url = "https://www.youtube.com:8443/steal".toHttpUrl(),
+            ),
+        )
+        // Missing origin tag must fail closed
+        assertTrue(
+            HttpClients.shouldStripAuthHeaders(
+                originHost = null,
+                url = "https://music.youtube.com/youtubei/v1/browse".toHttpUrl(),
             ),
         )
     }

@@ -18,14 +18,18 @@ internal class UnusableWebViewException(message: String) : RuntimeException(mess
  */
 internal object BotGuardCodec {
 
+    private const val MAX_CSV_BYTES_LENGTH = 64 * 1024
+
     fun parseChallengeData(rawChallengeData: String): String {
         val scrambled = Json.parseToJsonElement(rawChallengeData).jsonArray
+        if (scrambled.isEmpty()) throw BotGuardException("Empty BotGuard challenge array")
         val challengeData = if (scrambled.size > 1 && scrambled[1].jsonPrimitive.isString) {
             val descrambled = descramble(scrambled[1].jsonPrimitive.content)
             Json.parseToJsonElement(descrambled).jsonArray
         } else {
             scrambled[0].jsonArray
         }
+        if (challengeData.size < 6) throw BotGuardException("Truncated BotGuard challenge payload")
 
         val messageId = challengeData[0].jsonPrimitive.content
         val interpreterHash = challengeData[3].jsonPrimitive.content
@@ -66,6 +70,7 @@ internal object BotGuardCodec {
 
     fun parseIntegrityTokenData(rawIntegrityTokenData: String): Pair<String, Long> {
         val array = Json.parseToJsonElement(rawIntegrityTokenData).jsonArray
+        if (array.size < 2) throw BotGuardException("Truncated BotGuard integrity token payload")
         val tokenU8 = base64ToJsUint8Array(array[0].jsonPrimitive.content)
         val expiresInSec = array[1].jsonPrimitive.long
         return tokenU8 to expiresInSec
@@ -74,14 +79,18 @@ internal object BotGuardCodec {
     fun stringToJsUint8Array(identifier: String): String =
         bytesToJsUint8Array(identifier.toByteArray(Charsets.UTF_8))
 
-    fun u8CsvToUrlSafeBase64(csvBytes: String): String =
-        csvBytes.split(',')
+    fun u8CsvToUrlSafeBase64(csvBytes: String): String {
+        if (csvBytes.isBlank() || csvBytes.length > MAX_CSV_BYTES_LENGTH) {
+            throw BotGuardException("Invalid BotGuard byte CSV length: ${csvBytes.length}")
+        }
+        return csvBytes.split(',')
             .map { it.trim().toUByte().toByte() }
             .toByteArray()
             .toByteString()
             .base64()
             .replace('+', '-')
             .replace('/', '_')
+    }
 
     private fun descramble(scrambled: String): String =
         decodeUrlSafeBase64(scrambled)

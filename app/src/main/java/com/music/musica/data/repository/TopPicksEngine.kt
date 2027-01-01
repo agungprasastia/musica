@@ -180,6 +180,7 @@ class TopPicksEngine(
     suspend fun resolveQueue(
         pick: TopPick,
         localHistorySongs: List<Song> = emptyList(),
+        isSignedIn: Boolean = true,
     ): Result<List<Song>> {
         if (pick.kind == TopPickKind.MOOD) {
             return resolveMoodQueue(pick)
@@ -187,7 +188,7 @@ class TopPicksEngine(
         val target = pick.watch
             ?: return Result.failure(IllegalStateException("No watch target behind ${pick.kind}"))
         if (pick.kind == TopPickKind.PERSONAL_STATION || pick.kind == TopPickKind.DISCOVERY_STATION) {
-            return resolveFreshStationQueue(pick, target, localHistorySongs)
+            return resolveFreshStationQueue(pick, target, localHistorySongs, isSignedIn)
         }
         return dataSource.loadWatchQueue(target, preferAudio = false)
     }
@@ -196,9 +197,10 @@ class TopPicksEngine(
         pick: TopPick,
         target: WatchTarget,
         localHistorySongs: List<Song>,
+        isSignedIn: Boolean,
     ): Result<List<Song>> = coroutineScope {
         val mixAsync = async { dataSource.loadWatchQueue(target, preferAudio = false) }
-        val remoteHistory = dataSource.loadRemoteHistory()
+        val remoteHistory = if (isSignedIn) dataSource.loadRemoteHistory() else emptyList()
         val combinedHistory = (remoteHistory + localHistorySongs).distinctBy { it.videoId }
         val seeds = combinedHistory.take(SEED_POOL).shuffled(random).take(SEED_RADIOS)
         val radioTasks = seeds.map { seed ->

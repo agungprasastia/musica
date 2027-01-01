@@ -9,6 +9,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -91,7 +92,12 @@ class AudioCacheProvider(
     fun updateStreamCacheLimitMb(limitMb: Int) {
         val clampedBytes = limitMb.coerceIn(128, 4096).toLong() * 1024L * 1024L
         streamCacheEvictor.maxBytes = clampedBytes
-        runCatching { streamCacheEvictor.applyNow(streamCache) }
+        if (streamCacheLazy.isInitialized()) {
+            try {
+                streamCacheEvictor.applyNow(streamCache)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     // Do NOT set a factory-level User-Agent here: Media3 OkHttpDataSource.open() appends
@@ -180,7 +186,7 @@ class AudioCacheProvider(
             for (span in spans) {
                 if (!span.isCached) continue
                 val file = span.file
-                if (file != null && (!file.exists() || file.length() <= 0L)) {
+                if (file != null && (!file.exists() || file.length() <= 0L || (span.length > 0L && file.length() < span.length))) {
                     return@runCatching false
                 }
                 if (span.length > 0L) {
@@ -190,7 +196,9 @@ class AudioCacheProvider(
                     totalBytes += span.length
                 }
             }
-            startsAtZero && totalBytes > 0L
+            if (!startsAtZero || totalBytes <= 0L) return@runCatching false
+            val expectedContentLength = ContentMetadata.getContentLength(downloadCache.getContentMetadata(videoId))
+            expectedContentLength <= 0L || totalBytes >= expectedContentLength
         }.getOrDefault(false)
 
     /**
@@ -223,8 +231,7 @@ class AudioCacheProvider(
         }.getOrDefault(0)
 
     fun isStreamCached(videoId: String): Boolean =
-        if (!streamCacheLazy.isInitialized()) false
-        else runCatching { streamCache.getCachedSpans(videoId).isNotEmpty() }.getOrDefault(false)
+        streamCacheLazy.isInitialized() && streamCacheEvictor.containsKey(videoId)
 
     fun evictStreamTrack(videoId: String) {
         runCatching { streamCache.removeResource(videoId) }
@@ -364,11 +371,11 @@ class AudioCacheProvider(
                             false
                         }
                         if (migrated) {
-                            runCatching { legacy.deleteRecursively() }
+                            legacy.deleteRecursively()
                             return target
                         }
                     }
-                    return target.apply { mkdirs() }
+                    return legacy
                 }
             }
             return target.apply { mkdirs() }

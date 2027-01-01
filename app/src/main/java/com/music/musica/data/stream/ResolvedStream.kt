@@ -191,6 +191,7 @@ class StreamResolver(
     private val isSignedInProvider: () -> Boolean = { false },
     private val staleProbeThresholdMs: Long = DEFAULT_STALE_PROBE_THRESHOLD_MS,
     private val unplayableTtlMs: Long = DEFAULT_UNPLAYABLE_TTL_MS,
+    private val wallClockMs: () -> Long = System::currentTimeMillis,
     resolverDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private data class CacheKey(val videoId: String, val maxKbps: Int)
@@ -315,10 +316,13 @@ class StreamResolver(
                     if (verdict == ProbeVerdict.PASS) {
                         val refreshedAt = clockMs()
                         val refreshed = cached.stream.copy(resolvedAtMs = refreshedAt)
-                        if (isGenerationCurrent(videoId, probeStartCacheGen, probeStartVideoGen)) {
-                            putCache(key, refreshed, refreshedAt + cacheTtlMs)
+                        val refreshedExpiresAt = computeExpiresAtMs(refreshedAt, refreshed.url)
+                        if (refreshedExpiresAt > refreshedAt) {
+                            if (isGenerationCurrent(videoId, probeStartCacheGen, probeStartVideoGen)) {
+                                putCache(key, refreshed, refreshedExpiresAt)
+                            }
+                            return Result.success(refreshed)
                         }
-                        return Result.success(refreshed)
                     }
                     if (verdict == ProbeVerdict.TRANSIENT) {
                         // A transient probe failure (timeout/5xx/network hiccup) says
@@ -525,7 +529,10 @@ class StreamResolver(
                     if (isGenerationCurrent(videoId, startCacheGen, startVideoGen)) {
                         recordRecentUrl(stamped)
                         if (cacheResult) {
-                            putCache(key, stamped, stamped.resolvedAtMs + cacheTtlMs)
+                            val expiresAt = computeExpiresAtMs(stamped.resolvedAtMs, stamped.url)
+                            if (expiresAt > stamped.resolvedAtMs) {
+                                putCache(key, stamped, expiresAt)
+                            }
                         }
                     }
                     return SourceOutcome(Result.success(stamped), lastError)
@@ -546,6 +553,14 @@ class StreamResolver(
             }
         }
         return SourceOutcome(null, lastError)
+    }
+
+    private fun computeExpiresAtMs(nowMonotonicMs: Long, url: String): Long {
+        val defaultExpiry = nowMonotonicMs + cacheTtlMs
+        val urlExpireSec = extractExpireEpochSec(url) ?: return defaultExpiry
+        val remainingWallMs = (urlExpireSec * 1_000L) - wallClockMs() - URL_EXPIRE_SAFETY_MARGIN_MS
+        if (remainingWallMs <= 0L) return nowMonotonicMs
+        return minOf(defaultExpiry, nowMonotonicMs + remainingWallMs)
     }
 
     private fun recordRecentUrl(stream: ResolvedStream) {
@@ -661,7 +676,16 @@ class StreamResolver(
         private const val PRIMARY_BUDGET_NUMERATOR = 3L
         private const val PRIMARY_BUDGET_DENOMINATOR = 5L
         const val DEFAULT_UNPLAYABLE_TTL_MS = 5 * 60 * 1000L
+        internal const val URL_EXPIRE_SAFETY_MARGIN_MS = 2 * 60 * 1000L
         private const val MAX_CACHE_ENTRIES = 128
         private const val MAX_URL_MAP_ENTRIES = 256
+        private val EXPIRE_QUERY_REGEX = Regex("""(?:^|[?&])expire=(\d+)(?:&|$)""")
+
+        internal fun extractExpireEpochSec(url: String): Long? {
+            val queryStart = url.indexOf('?')
+            if (queryStart < 0 || queryStart + 1 >= url.length) return null
+            val query = url.substring(queryStart + 1)
+            return EXPIRE_QUERY_REGEX.find(query)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        }
     }
 }

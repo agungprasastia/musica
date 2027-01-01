@@ -362,6 +362,8 @@ class PoTokenWebViewProvider internal constructor(
         private val webView = WebView(context)
         private val scope = MainScope()
         private val initResumed = AtomicBoolean(false)
+        private val harnessReadyHandled = AtomicBoolean(false)
+        private val snapshotHandled = AtomicBoolean(false)
         private val pendingMints = ConcurrentHashMap<String, Continuation<String>>()
         private val requestCounter = AtomicLong()
 
@@ -399,6 +401,11 @@ class PoTokenWebViewProvider internal constructor(
                 @Suppress("DEPRECATION")
                 setGeolocationEnabled(false)
             }
+            try {
+                android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+            } catch (_: Throwable) {
+                // Ignore if CookieManager is unavailable on minimal test/ROM WebViews.
+            }
             webView.addJavascriptInterface(this, JS_BRIDGE)
 
             webView.webChromeClient = object : WebChromeClient() {
@@ -422,6 +429,11 @@ class PoTokenWebViewProvider internal constructor(
             }
 
             webView.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: android.webkit.WebResourceRequest?,
+                ): Boolean = true
+
                 override fun onRenderProcessGone(
                     view: WebView?,
                     detail: RenderProcessGoneDetail?,
@@ -449,6 +461,7 @@ class PoTokenWebViewProvider internal constructor(
 
         @JavascriptInterface
         fun onHarnessReady() {
+            if (closed || isDead || !harnessReadyHandled.compareAndSet(false, true)) return
             postBotGuardRequest(
                 url = "https://www.youtube.com/api/jnn/v1/Create",
                 bodyJson = """["$REQUEST_KEY"]""",
@@ -476,6 +489,11 @@ class PoTokenWebViewProvider internal constructor(
 
         @JavascriptInterface
         fun onBotGuardSnapshot(botguardResponse: String) {
+            if (closed || isDead || !snapshotHandled.compareAndSet(false, true)) return
+            if (botguardResponse.isBlank() || botguardResponse.length > MAX_BOTGUARD_SNAPSHOT_CHARS) {
+                failInitialization(BotGuardException("Invalid BotGuard snapshot size: ${botguardResponse.length}"))
+                return
+            }
             val encodedBody = HttpClients.json.encodeToString(listOf(REQUEST_KEY, botguardResponse))
             postBotGuardRequest(
                 url = "https://www.youtube.com/api/jnn/v1/GenerateIT",
@@ -484,7 +502,7 @@ class PoTokenWebViewProvider internal constructor(
                 val (integrityTokenJs, ttlSec) = withContext(Dispatchers.Default) {
                     BotGuardCodec.parseIntegrityTokenData(responseBody)
                 }
-                val safeTtlSec = (ttlSec - EXPIRY_MARGIN_SEC).coerceAtLeast(60L)
+                val safeTtlSec = clampIntegrityTtlSec(ttlSec)
                 expiresAtMs = monotonicNowMs() + safeTtlSec * 1_000L
 
                 if (closed || isDead) return@postBotGuardRequest
@@ -619,7 +637,12 @@ class PoTokenWebViewProvider internal constructor(
                             override fun onResponse(call: Call, response: Response) {
                                 try {
                                     response.use { resp ->
-                                        val result = resp.code to if (resp.code == 200) resp.body.string() else null
+                                        val bodyText = if (resp.code == 200) {
+                                            readBoundedResponseText(resp.body.byteStream(), MAX_BOTGUARD_RESPONSE_BYTES)
+                                        } else {
+                                            null
+                                        }
+                                        val result = resp.code to bodyText
                                         if (cont.isActive) cont.resume(result)
                                     }
                                 } catch (t: Throwable) {
@@ -682,7 +705,36 @@ class PoTokenWebViewProvider internal constructor(
             private const val REQUEST_KEY = "O43z0dpjhgX20SCx4KAo"
             private const val JS_BRIDGE = "MusicaBotGuard"
             private const val EXPIRY_MARGIN_SEC = 600L
+            private const val MIN_TTL_SEC = 60L
+            private const val MAX_TTL_SEC = 86_400L
+            private const val MAX_BOTGUARD_SNAPSHOT_CHARS = 64 * 1024
+            private const val MAX_BOTGUARD_RESPONSE_BYTES = 2 * 1024 * 1024
             private const val INIT_TIMEOUT_MS = 10_000L
+
+            internal fun clampIntegrityTtlSec(rawTtlSec: Long): Long {
+                val adjusted = if (rawTtlSec <= Long.MIN_VALUE + EXPIRY_MARGIN_SEC) {
+                    MIN_TTL_SEC
+                } else {
+                    rawTtlSec - EXPIRY_MARGIN_SEC
+                }
+                return adjusted.coerceIn(MIN_TTL_SEC, MAX_TTL_SEC)
+            }
+
+            private fun readBoundedResponseText(input: java.io.InputStream, maxBytes: Int): String? {
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                var total = 0
+                input.use { stream ->
+                    while (true) {
+                        val read = stream.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) return null
+                        out.write(buf, 0, read)
+                    }
+                }
+                return out.toString(Charsets.UTF_8.name())
+            }
             private const val MINT_TIMEOUT_MS = 5_000L
             private const val HTTP_CALL_TIMEOUT_SEC = 6L
             private const val USER_AGENT =

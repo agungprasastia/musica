@@ -97,4 +97,19 @@ class BotGuardCodecTest {
     fun parseIntegrityTokenData_throwsBotGuardExceptionOnInvalidBase64() {
         BotGuardCodec.parseIntegrityTokenData("""["!!!not_base64!!!", 3600]""")
     }
+
+    @Test(expected = BotGuardException::class)
+    fun parseChallengeData_rejectsTruncatedArray() {
+        BotGuardCodec.parseChallengeData("""[["only_one_element"]]""")
+    }
+
+    @Test(expected = BotGuardException::class)
+    fun u8CsvToUrlSafeBase64_rejectsEmptyAndOversizedCsv() {
+        BotGuardCodec.u8CsvToUrlSafeBase64("   ")
+    }
+
+    @Test(expected = BotGuardException::class)
+    fun u8CsvToUrlSafeBase64_rejectsExcessiveLength() {
+        BotGuardCodec.u8CsvToUrlSafeBase64("1,".repeat(40_000) + "1")
+    }
 }

@@ -32,7 +32,7 @@ import java.io.File
         SubscribedArtistEntity::class,
         SavedCollectionEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class MusicaDatabase : RoomDatabase() {
@@ -129,6 +129,15 @@ abstract class MusicaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_isLiked_likedAtMs` ON `songs` (`isLiked`, `likedAtMs`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_isDisliked` ON `songs` (`isDisliked`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_playlist_songs_playlistId_position` ON `playlist_songs` (`playlistId`, `position`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_downloads_status_updatedAtMs` ON `downloads` (`status`, `updatedAtMs`)")
+            }
+        }
+
         const val DB_NAME = "musica.db"
 
         @Volatile
@@ -156,7 +165,7 @@ abstract class MusicaDatabase : RoomDatabase() {
                         onRecovered = { recoveredFromMigrationFailure = true },
                     ),
                 )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
         }
     }

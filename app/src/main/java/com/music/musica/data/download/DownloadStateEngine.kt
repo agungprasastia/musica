@@ -274,29 +274,91 @@ internal class DownloadStateEngine(
         }
     }
 
-    fun reconcile(currentDownloads: List<DownloadSnapshot>) {
+    fun reconcile(
+        currentDownloads: List<DownloadSnapshot>,
+        indexedDownloads: List<DownloadSnapshot> = emptyList(),
+    ) {
         val activeIds = HashSet<String>()
         currentDownloads.forEach { dl ->
             activeIds.add(dl.videoId)
             activeDownloadEpoch.putIfAbsent(dl.videoId, epochSeq.incrementAndGet())
             mirrorDownloadState(dl)
         }
+        val indexedById = HashMap<String, DownloadSnapshot>(indexedDownloads.size)
+        indexedDownloads.forEach { dl -> indexedById[dl.videoId] = dl }
+
         ioScope.launch {
             runCatching {
                 val incomplete = store.getIncompleteIds()
-                val orphaned = incomplete.filter { it !in activeIds && !activeDownloadEpoch.containsKey(it) }
-                if (orphaned.isNotEmpty()) {
-                    orphaned.forEach { id ->
-                        cache.removeDownload(id)
+                val candidates = incomplete.filter { it !in activeIds && !activeDownloadEpoch.containsKey(it) }
+                if (candidates.isNotEmpty()) {
+                    candidates.forEach { id ->
+                        val indexed = indexedById[id]
                         val existing = store.get(id)
-                        if (existing != null) {
-                            store.upsert(
-                                existing.copy(
-                                    status = DownloadState.FAILED.name,
-                                    progressPercent = 0,
-                                    failureReason = existing.failureReason ?: DownloadFailureReason.INTERRUPTED,
-                                ),
-                            )
+                        when (indexed?.let { mapMedia3State(it.media3State) }) {
+                            DownloadState.COMPLETED -> {
+                                if (cache.hasCachedBytes(id)) {
+                                    cache.markCompleted(id)
+                                    if (existing != null) {
+                                        val sizeBytes = when {
+                                            indexed.contentLength > 0L -> indexed.contentLength
+                                            indexed.bytesDownloaded > 0L -> indexed.bytesDownloaded
+                                            else -> existing.fileSizeBytes
+                                        }
+                                        store.upsert(
+                                            existing.copy(
+                                                status = DownloadState.COMPLETED.name,
+                                                progressPercent = 100,
+                                                fileSizeBytes = sizeBytes,
+                                                updatedAtMs = clockMs(),
+                                                failureReason = null,
+                                            ),
+                                        )
+                                    }
+                                } else {
+                                    cache.removeDownload(id)
+                                    if (existing != null) {
+                                        store.upsert(
+                                            existing.copy(
+                                                status = DownloadState.FAILED.name,
+                                                progressPercent = 0,
+                                                failureReason = existing.failureReason ?: DownloadFailureReason.INTERRUPTED,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            DownloadState.FAILED -> {
+                                // Preserve partial bytes in downloadCache so retry can resume cleanly.
+                                cache.unmarkCompleted(id)
+                                if (existing != null) {
+                                    val pct = if (indexed.percentDownloaded > 0f) {
+                                        indexed.percentDownloaded.roundToInt().coerceIn(0, 99)
+                                    } else {
+                                        existing.progressPercent.coerceIn(0, 99)
+                                    }
+                                    store.upsert(
+                                        existing.copy(
+                                            status = DownloadState.FAILED.name,
+                                            progressPercent = pct,
+                                            updatedAtMs = clockMs(),
+                                            failureReason = indexed.failureReason ?: existing.failureReason ?: DownloadFailureReason.INTERRUPTED,
+                                        ),
+                                    )
+                                }
+                            }
+                            else -> {
+                                cache.removeDownload(id)
+                                if (existing != null) {
+                                    store.upsert(
+                                        existing.copy(
+                                            status = DownloadState.FAILED.name,
+                                            progressPercent = 0,
+                                            failureReason = existing.failureReason ?: DownloadFailureReason.INTERRUPTED,
+                                        ),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -380,28 +442,38 @@ internal class DownloadStateEngine(
                 }
                 val meta = collectionMeta[videoId]
                 val resolvedPct = if (pct >= 0) pct else (existing?.progressPercent?.coerceIn(0, 99) ?: 0)
+                val resolvedSize = if (sizeBytes > 0L) sizeBytes else existing?.fileSizeBytes ?: 0L
                 val resolvedFailureReason = if (state == DownloadState.FAILED) {
                     snapshot.failureReason ?: existing?.failureReason
                 } else {
                     null
                 }
-                store.upsert(
-                    DownloadEntity(
-                        videoId = videoId,
-                        status = state.name,
-                        progressPercent = resolvedPct,
-                        fileSizeBytes = if (sizeBytes > 0L) sizeBytes else existing?.fileSizeBytes ?: 0L,
-                        qualityKbps = existing?.qualityKbps ?: qualityKbpsProvider().coerceAtMost(320),
-                        updatedAtMs = if (state == DownloadState.COMPLETED || state == DownloadState.FAILED) {
-                            clockMs()
-                        } else {
-                            existing?.updatedAtMs ?: clockMs()
-                        },
-                        collectionId = existing?.collectionId ?: meta?.first,
-                        collectionTitle = existing?.collectionTitle ?: meta?.second,
-                        failureReason = resolvedFailureReason,
-                    ),
-                )
+                // Skip no-op progress ticks so Room does not invalidate all download observers every 700ms.
+                val unchangedInFlight = existing != null &&
+                    (state == DownloadState.QUEUED || state == DownloadState.DOWNLOADING) &&
+                    existing.status == state.name &&
+                    existing.progressPercent == resolvedPct &&
+                    existing.fileSizeBytes == resolvedSize &&
+                    existing.failureReason == resolvedFailureReason
+                if (!unchangedInFlight) {
+                    store.upsert(
+                        DownloadEntity(
+                            videoId = videoId,
+                            status = state.name,
+                            progressPercent = resolvedPct,
+                            fileSizeBytes = resolvedSize,
+                            qualityKbps = existing?.qualityKbps ?: qualityKbpsProvider().coerceAtMost(320),
+                            updatedAtMs = if (state == DownloadState.COMPLETED || state == DownloadState.FAILED) {
+                                clockMs()
+                            } else {
+                                existing?.updatedAtMs ?: clockMs()
+                            },
+                            collectionId = existing?.collectionId ?: meta?.first,
+                            collectionTitle = existing?.collectionTitle ?: meta?.second,
+                            failureReason = resolvedFailureReason,
+                        ),
+                    )
+                }
                 if (state == DownloadState.COMPLETED || state == DownloadState.FAILED) {
                     activeDownloadEpoch.remove(videoId, observedEpoch)
                     collectionMeta.remove(videoId)

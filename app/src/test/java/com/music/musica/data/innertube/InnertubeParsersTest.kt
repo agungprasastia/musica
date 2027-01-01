@@ -1268,4 +1268,129 @@ class InnertubeParsersTest {
         assertEquals("Tech Talks Podcast", ep.artistText)
         assertEquals(4_500_000L, ep.durationMs)
     }
+
+    @Test
+    fun parseDetailPage_classifiesMpadAndChartsAsMoodAndPreservesUntitledGridShelves() {
+        val mpadRaw = """
+        {
+          "header": {
+            "musicHeaderRenderer": {
+              "title": { "runs": [{ "text": "Albums" }] }
+            }
+          },
+          "contents": {
+            "singleColumnBrowseResultsRenderer": {
+              "tabs": [{
+                "tabRenderer": {
+                  "content": {
+                    "sectionListRenderer": {
+                      "contents": [{
+                        "gridRenderer": {
+                          "items": [{
+                            "musicTwoRowItemRenderer": {
+                              "title": { "runs": [{ "text": "Moonlight LP" }] },
+                              "navigationEndpoint": {
+                                "browseEndpoint": {
+                                  "browseId": "MPREb_moon",
+                                  "browseEndpointContextSupportedConfigs": {
+                                    "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ALBUM" }
+                                  }
+                                }
+                              }
+                            }
+                          }]
+                        }
+                      }]
+                    }
+                  }
+                }
+              }]
+            }
+          }
+        }
+        """.trimIndent()
+
+        val mpadPage = InnertubeParsers.parseDetailPage("MPADUC_artist_1", json.parseToJsonElement(mpadRaw).jsonObject)
+        assertEquals(BrowseType.MOOD, mpadPage.type)
+        assertEquals(1, mpadPage.sections.size)
+        assertEquals("Albums", mpadPage.sections[0].title)
+        assertEquals(1, mpadPage.sections[0].items.size)
+
+        val chartsPage = InnertubeParsers.parseDetailPage("FEmusic_charts", json.parseToJsonElement(mpadRaw).jsonObject)
+        assertEquals(BrowseType.MOOD, chartsPage.type)
+        assertEquals(1, chartsPage.sections.size)
+    }
+
+    @Test
+    fun parseResponsiveListItem_handlesBlankDirectVideoIdMultiColumnDurationAndDescendingThumbnails() {
+        val raw = """
+        {
+          "contents": {
+            "singleColumnBrowseResultsRenderer": {
+              "tabs": [{
+                "tabRenderer": {
+                  "content": {
+                    "sectionListRenderer": {
+                      "contents": [{
+                        "musicShelfRenderer": {
+                          "title": { "runs": [{ "text": "Tracks" }] },
+                          "contents": [{
+                            "musicResponsiveListItemRenderer": {
+                              "playlistItemData": { "videoId": "" },
+                              "overlay": {
+                                "musicItemThumbnailOverlayRenderer": {
+                                  "content": {
+                                    "musicPlayButtonRenderer": {
+                                      "playNavigationEndpoint": {
+                                        "watchEndpoint": { "videoId": "vid_overlay_99" }
+                                      }
+                                    }
+                                  }
+                                }
+                              },
+                              "thumbnail": {
+                                "musicThumbnailRenderer": {
+                                  "thumbnail": {
+                                    "thumbnails": [
+                                      { "url": "https://img/high.jpg", "width": 544, "height": 544 },
+                                      { "url": "https://img/low.jpg", "width": 60, "height": 60 },
+                                      { "url": "", "width": 1000, "height": 1000 }
+                                    ]
+                                  }
+                                }
+                              },
+                              "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Fallback Track" }] } } },
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                                  { "text": "Artist A" },
+                                  { "text": " • " },
+                                  { "text": "3:42" },
+                                  { "text": " • " },
+                                  { "text": "1M plays" }
+                                ] } } }
+                              ],
+                              "fixedColumns": [
+                                { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "1.2M" }] } } },
+                                { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "4:15" }] } } }
+                              ]
+                            }
+                          }]
+                        }
+                      }]
+                    }
+                  }
+                }
+              }]
+            }
+          }
+        }
+        """.trimIndent()
+
+        val page = InnertubeParsers.parseBrowseHome(json.parseToJsonElement(raw).jsonObject)
+        assertEquals(1, page.shelves.size)
+        val song = (page.shelves[0].items.single() as ShelfItem.Track).song
+        assertEquals("vid_overlay_99", song.videoId)
+        assertEquals("https://img/high.jpg", song.thumbnailUrl)
+        assertEquals(255_000L, song.durationMs)
+    }
 }

@@ -91,7 +91,6 @@ import com.music.musica.ui.components.SwipeToQueueBox
 import com.music.musica.ui.components.glassCard
 import com.music.musica.ui.components.glassContentColor
 import com.music.musica.ui.components.lightweightGlass
-import dev.chrisbanes.haze.HazeState
 
 /**
  * Musica SearchScreen featuring:
@@ -116,8 +115,6 @@ fun SearchScreen(
     activeVideoId: String?,
     isPlaying: Boolean = false,
     downloadedIds: Set<String>,
-    @Suppress("UNUSED_PARAMETER") hazeState: HazeState,
-    @Suppress("UNUSED_PARAMETER") frostedGlassEnabled: Boolean,
     reduceAnimation: Boolean,
     bottomPadding: Dp,
     listState: LazyListState = rememberLazyListState(),
@@ -171,6 +168,14 @@ fun SearchScreen(
                     latestOnQueryChange(text)
                 }
             }
+    }
+    val isLoadingResults = results is UiState.Loading
+    LaunchedEffect(filter, isLoadingResults) {
+        if (isLoadingResults || results != null) {
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(0)
+            }
+        }
     }
     LaunchedEffect(listState, hasMore, isLoadingMore, loadMoreError, query, filter) {
         if (!hasMore || isLoadingMore || loadMoreError != null) return@LaunchedEffect

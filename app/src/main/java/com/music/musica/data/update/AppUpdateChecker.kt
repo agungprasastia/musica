@@ -22,7 +22,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -195,7 +194,10 @@ class AppUpdateChecker internal constructor(
                         IllegalStateException("HTTP ${response.code}").toFriendlyMessage(context),
                     )
                 }
-                val body = response.body.string()
+                val body = readBoundedBodyText(response.body.byteStream(), MAX_RELEASE_JSON_BYTES)
+                    ?: return@withContext UpdateCheckResult.Failed(
+                        IllegalStateException("Release metadata exceeds size limit").toFriendlyMessage(context),
+                    )
                 val info = parseLatestRelease(
                     body = body,
                     currentVersion = currentVersion,
@@ -386,8 +388,14 @@ class AppUpdateChecker internal constructor(
 
                     if (finalFile.exists()) finalFile.delete()
                     if (!partFile.renameTo(finalFile)) {
-                        partFile.copyTo(finalFile, overwrite = true)
-                        partFile.delete()
+                        try {
+                            partFile.copyTo(finalFile, overwrite = true)
+                        } catch (copyErr: Throwable) {
+                            finalFile.delete()
+                            throw copyErr
+                        } finally {
+                            partFile.delete()
+                        }
                     }
                     _downloadState.value = UpdateDownloadState.Ready(finalFile, actualSha256)
                     finalFile
@@ -444,11 +452,10 @@ class AppUpdateChecker internal constructor(
             cancelledAttemptId = maxOf(cancelledAttemptId, activeAttemptId)
             activeCall
         }
-        runCatching { toCancel?.cancel() }
-    }
-
-    fun resetDownloadState() {
-        _downloadState.value = UpdateDownloadState.Idle
+        try {
+            toCancel?.cancel()
+        } catch (_: Throwable) {
+        }
     }
 
     /**
@@ -461,18 +468,23 @@ class AppUpdateChecker internal constructor(
         expectedSha256: String? = (downloadState.value as? UpdateDownloadState.Ready)
             ?.takeIf { it.file == file }
             ?.sha256,
-    ): InstallLaunchResult {
+    ): InstallLaunchResult = downloadMutex.withLock {
         val verified = withContext(Dispatchers.IO) {
             verifyApkAndPackageForInstall(context, file, expectedSha256)
         }
         if (!verified) {
-            withContext(Dispatchers.IO) { runCatching { file.delete() } }
+            withContext(Dispatchers.IO) {
+                try {
+                    file.delete()
+                } catch (_: Throwable) {
+                }
+            }
             _downloadState.value = UpdateDownloadState.Failed(
                 context.getString(R.string.update_install_failed),
             )
-            return InstallLaunchResult.FAILED
+            return@withLock InstallLaunchResult.FAILED
         }
-        return withContext(Dispatchers.Main.immediate) {
+        withContext(Dispatchers.Main.immediate) {
             launchInstallerIntent(context, file)
         }
     }
@@ -504,9 +516,12 @@ class AppUpdateChecker internal constructor(
         }.getOrDefault(InstallLaunchResult.FAILED)
     }
 
-    suspend fun clearStaleCache(context: Context) = withContext(Dispatchers.IO) {
-        runCatching {
-            File(context.cacheDir, CACHE_SUBDIR).listFiles()?.forEach { it.delete() }
+    suspend fun clearStaleCache(context: Context) = downloadMutex.withLock {
+        withContext(Dispatchers.IO) {
+            try {
+                File(context.cacheDir, CACHE_SUBDIR).listFiles()?.forEach { it.delete() }
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -514,6 +529,9 @@ class AppUpdateChecker internal constructor(
         const val DEFAULT_LATEST_RELEASE_URL =
             "https://api.github.com/repos/agungprasastia/musica/releases/latest"
         private const val CACHE_SUBDIR = "updates"
+        private const val EXPECTED_REPO_PATH_PREFIX = "/agungprasastia/musica/"
+        private const val EXPECTED_API_REPO_PATH_PREFIX = "/repos/agungprasastia/musica/"
+        private const val MAX_RELEASE_JSON_BYTES = 1024 * 1024
         private const val MAX_CHECKSUMS_BYTES = 256 * 1024
         private const val MAX_APK_BYTES = 250L * 1024L * 1024L
         private const val MAX_REDIRECT_HOPS = 5
@@ -528,9 +546,11 @@ class AppUpdateChecker internal constructor(
 
         fun isTrustedReleasePageUrl(url: String?): Boolean {
             val parsed = url?.trim()?.toHttpUrlOrNull() ?: return false
-            if (!parsed.isHttps) return false
+            if (!parsed.isHttps || parsed.port != 443) return false
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
             val host = parsed.host.lowercase(Locale.ROOT)
-            return host == "github.com" || host.endsWith(".github.com")
+            return host == "github.com" &&
+                parsed.encodedPath.startsWith(EXPECTED_REPO_PATH_PREFIX, ignoreCase = true)
         }
 
         internal fun isValidDownloadUrl(
@@ -538,9 +558,15 @@ class AppUpdateChecker internal constructor(
             allowLoopbackHttp: Boolean = false,
         ): Boolean {
             val parsed = url.trim().toHttpUrlOrNull() ?: return false
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
             val host = parsed.host.lowercase(Locale.ROOT)
             if (parsed.isHttps) {
-                return host in ALLOWED_DOWNLOAD_HOSTS
+                if (parsed.port != 443 || host !in ALLOWED_DOWNLOAD_HOSTS) return false
+                return when (host) {
+                    "github.com" -> parsed.encodedPath.startsWith(EXPECTED_REPO_PATH_PREFIX, ignoreCase = true)
+                    "api.github.com" -> parsed.encodedPath.startsWith(EXPECTED_API_REPO_PATH_PREFIX, ignoreCase = true)
+                    else -> true
+                }
             }
             return allowLoopbackHttp && (host == "127.0.0.1" || host == "localhost")
         }

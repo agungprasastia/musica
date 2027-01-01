@@ -158,7 +158,9 @@ class AccessibilityAndLegibilityUiTest {
         val fader60 = composeRule.onNodeWithTag("eq_band_60")
         fader60.assertIsDisplayed()
         fader60.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
-        fader60.performSemanticsAction(SemanticsActions.SetProgress) { it(4.5f) }
+        fader60.performSemanticsAction(SemanticsActions.SetProgress) {
+            assertTrue(it(4.5f))
+        }
         composeRule.waitForIdle()
         assertEquals(4.5f, bands[0], 0.01f)
     }
@@ -181,8 +183,6 @@ class AccessibilityAndLegibilityUiTest {
                 ExploreScreen(
                     state = UiState.Success(feed),
                     isRefreshing = false,
-                    hazeState = HazeState(),
-                    frostedGlassEnabled = true,
                     reduceAnimation = false,
                     bottomPadding = 0.dp,
                     onRefresh = {},
