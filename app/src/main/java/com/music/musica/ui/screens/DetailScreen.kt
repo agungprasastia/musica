@@ -472,8 +472,6 @@ fun DetailScreen(
                                     downloadedIds = downloadedIds,
                                     onTrackClick = { _, idx -> onPlayTracks(detail.tracks, idx, null) },
                                     onSongMore = { song -> onSongMore(song, null) },
-                                    onPlayNext = onPlayNext,
-                                    onAddToQueue = onAddToQueue,
                                     rowsPerPage = 4,
                                 )
                             }

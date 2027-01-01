@@ -306,10 +306,6 @@ class LibraryRepository internal constructor(
         events.map { it.song }.distinctBy { it.videoId }.take(20)
     }.flowOn(Dispatchers.Default)
 
-    val allPlayEvents: Flow<List<PlayEvent>> = store.observeAllHistory().map { rows ->
-        mapHistoryRowsMemoized(rows)
-    }.flowOn(Dispatchers.Default)
-
     val recentSearchEntities: Flow<List<SearchHistoryEntity>> = store.observeRecentSearchEntities()
 
     val subscribedArtistIds: Flow<Set<String>> = store.observeSubscribedArtistIds().map { it.toSet() }
@@ -1365,7 +1361,6 @@ class LibraryRepository internal constructor(
 
     private companion object {
         const val TAG = "MusicaLibrary"
-        const val MAX_SYNC_PAGES = 20
         const val MAX_LIKED_SYNC_PAGES = 150
         const val MAX_SEARCH_HISTORY_ENTRIES = 100
     }

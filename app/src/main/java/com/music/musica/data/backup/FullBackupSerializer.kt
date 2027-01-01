@@ -124,7 +124,6 @@ enum class BackupImportErrorKind {
     INVALID_FORMAT,
     DATABASE_ERROR,
     SETTINGS_ERROR,
-    IO_ERROR,
 }
 
 sealed interface BackupImportResult {

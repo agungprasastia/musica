@@ -22,7 +22,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -453,11 +452,10 @@ class AppUpdateChecker internal constructor(
             cancelledAttemptId = maxOf(cancelledAttemptId, activeAttemptId)
             activeCall
         }
-        runCatching { toCancel?.cancel() }
-    }
-
-    fun resetDownloadState() {
-        _downloadState.value = UpdateDownloadState.Idle
+        try {
+            toCancel?.cancel()
+        } catch (_: Throwable) {
+        }
     }
 
     /**

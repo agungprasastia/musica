@@ -198,12 +198,6 @@ internal object SharedArtworkBitmapCache {
     private val bitmaps = boundedLruMap<Bitmap>(SHARED_BITMAP_LRU_MAX)
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
 
-    fun peek(imageUrl: String?): Bitmap? {
-        if (imageUrl.isNullOrBlank()) return null
-        val key = canonicalKey(imageUrl)
-        return bitmaps[key]?.takeUnless { it.isRecycled }
-    }
-
     suspend fun getOrDecode(context: PlatformContext, imageUrl: String): Bitmap? {
         val key = canonicalKey(imageUrl)
         while (true) {

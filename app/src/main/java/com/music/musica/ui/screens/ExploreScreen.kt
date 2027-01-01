@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -19,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -59,7 +57,6 @@ import com.music.musica.core.model.upsizeArtworkUrl
 import com.music.musica.ui.components.ContinuousCornerShape
 import com.music.musica.ui.components.ShimmerBox
 import com.music.musica.ui.components.tactilePressScale
-import dev.chrisbanes.haze.HazeState
 
 private val PAGE_GUTTER = 16.dp
 private val SLEEVE_GAP = 12.dp
@@ -71,8 +68,6 @@ private const val SLEEVE_ASPECT = 1.72f
 fun ExploreScreen(
     state: UiState<ExploreFeed>,
     isRefreshing: Boolean,
-    @Suppress("UNUSED_PARAMETER") hazeState: HazeState,
-    @Suppress("UNUSED_PARAMETER") frostedGlassEnabled: Boolean,
     reduceAnimation: Boolean,
     bottomPadding: Dp,
     listState: LazyListState = rememberLazyListState(),
