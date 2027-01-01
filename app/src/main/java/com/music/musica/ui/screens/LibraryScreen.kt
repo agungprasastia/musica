@@ -295,6 +295,8 @@ fun LibraryScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                // Room for descenders (g, p, y) inside the clipped card bounds.
+                                Spacer(Modifier.height(3.dp))
                             }
                         }
 
@@ -350,6 +352,8 @@ fun LibraryScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                 )
+                                // Room for descenders (g, p, y) inside the clipped card bounds.
+                                Spacer(Modifier.height(3.dp))
                             }
                         }
                     }
