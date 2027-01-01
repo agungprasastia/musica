@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.2] - 2027-01-01
+
+### Security
+- **Security, WebView, Backup & Updater Hardening (`#103`):**
+  - Hashed `InnerTubeXSource` cache filenames with SHA-256, verified canonical cache directory boundaries, and enforced a 5 MiB read cap with safe `.tmp` cleanup.
+  - Guarded `PlayerDeepLink` and `MusicaMediaButtonReceiver` against `BadParcelableException` from untrusted third-party intents.
+  - Hardened `FullBackupSerializer` with a `KNOWN_V1_SETTINGS_KEYS` allowlist, `https://`-only thumbnail URL checks, bounded ID/text/list/duration sanitization, mutually exclusive like/dislike normalization, `remoteSongCount` preservation, and `importMutex`.
+  - Hardened `PoTokenWebViewProvider`, `BotGuardCodec`, and `YtMusicLoginWebView` with one-shot JS bridge guards, bounded snapshot/body sizes, `60..86400s` TTL clamping, disabled third-party cookies, narrowed HTTPS-only (`:443`) login allowlist, full `WebStorage`/cache/history cleanup on release, and session capture origin re-verification.
+  - Required `FLAG_SYSTEM | FLAG_UPDATED_SYSTEM_APP` for trusted system MediaSession packages, stripped `X-Goog-Visitor-Id` and `Proxy-Authorization` across origins, enforced HTTPS `:443` without userinfo on tracking URLs, and hardened `AppUpdateChecker` with `downloadMutex`, partial APK cleanup on copy failure, 1 MiB release JSON cap, and strict GitHub release URL checks.
+
+### Fixed
+- **Library Card Subtitle Clipping & Remote Playlist Song Count (`#101`, `#102`):** Kept library card subtitle descenders inside clipped bounds and displayed the real synced song count for remote YouTube Music playlists without sync-race corruption.
+- **Playback, Service Lifecycle, Cache & Streaming (`#103`):**
+  - Released `MediaController` via `PlayerController.disconnect()` on task removal so swiping Musica from Recents cleanly clears the playback service and notification.
+  - Replaced `System.nanoTime()` play-history tokens with a monotonic `AtomicLong`, added cancellable OkHttp extraction in `NewPipeFallbackSource`, and added a lock-free `isStreamCached()` key index plus saturation/eviction accounting fixes in `DynamicLruCacheEvictor`.
+  - Threw `EOFException` on exhausted empty `ChunkedDataSource` ranges, respected YouTube `expire=` URL timestamps with a 2-minute margin, and fixed `pendingResumePositionMs`, retry reset, mid-fade crossfade swap, `failedUpcoming`, `clearIfLatest`, `maybeFetchAutoplay`, and `removeQueueItem` edge cases.
+- **Offline Downloads, Settings, Database Scale & Lyrics (`#103`):**
+  - Fixed `DownloadRepository.reconcileFromManager()` reading Media3 `DownloadIndex` off-main so completed and failed resumable downloads are preserved across app kills, with strict cached-byte verification and incremental completion checks.
+  - Hardened `SettingsStore` with transient `IOException` `retryWhen` recovery, synchronized Wi-Fi-only mirror seeding, and `Float.NaN`/`Infinity` guards.
+  - Added lossless Room migration **v5 → v6** (`MIGRATION_5_6`) creating 4 hot-path indices (`songs(isLiked, likedAtMs)`, `songs(isDisliked)`, `playlist_songs(playlistId, position)`, `downloads(status, updatedAtMs)`), serialized library syncs with `syncMutex`, raised Liked Songs pagination to 150 pages, guarded playlist add/remove races, added `fd.sync()` before atomic snapshot renames, and keyed Replay artist aggregation by `browseId`.
+  - Replaced quadratic QRC lyrics regex with a strictly linear O(N) scanner, added LRC `[offset:+/-ms]` support, eliminated duplicate `BiniLyrics.identify()` calls, added 300ms mirror hedging in `LyricsPlusProvider`, added catalog validation to Musixmatch/KuGou, surfaced cached lyrics immediately, and fixed lyric offset persistence across track skips and provider switches.
+- **InnerTube Parsers, Gestures, Controllers & UI (`#103`):**
+  - Fixed Artist "See All" (`MPAD*`) and Charts (`FEmusic_*`) grid drops, blank `directVideoId` masking `overlayVideoId`, multi-column duration extraction, and highest-resolution thumbnail selection.
+  - Fixed `NowPlayingDeck` short vertical drag dismissal & interrupted drag cleanup, guarded controller `finally` loading flags against stale job clobbering, serialized async playback actions, refreshed open remote playlists on song add, fixed `loadMoreDetail` duplicate `setVideoId` handling, guarded cold-start `signOut()`/`ensureExploreLoaded()`, and reset scroll positions on lyrics provider switch and search filter/query changes.
+
+### Changed
+- **Dead-Code & Warning Cleanup (`#103`):** Removed verified unused symbols, unused UI/Composable parameters, redundant modal handlers, unused imports, and unused string resources — verified with **564/564 JVM unit tests**, **0 code/resource Android Lint warnings**, and green Android 13 emulator instrumentation tests.
+
 ## [1.3.1] - 2026-12-30
 
 ### Fixed
@@ -183,7 +211,8 @@ Initial stable release of **Musica** — a fast, lightweight, Liquid Glass YouTu
 - **Zero Kotlin compiler warnings** and **zero actionable Android Lint warnings**.
 - Automated **GitHub Actions CI** (`ci.yml`) and tag-triggered signed **Release APK** workflow (`release.yml`) with SHA-256 `checksums.txt`.
 
-[Unreleased]: https://github.com/agungprasastia/musica/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/agungprasastia/musica/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/agungprasastia/musica/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/agungprasastia/musica/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/agungprasastia/musica/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/agungprasastia/musica/compare/v1.1.0...v1.2.0
