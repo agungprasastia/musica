@@ -39,6 +39,26 @@ class PlayerController(
         }
     }
 
+    /**
+     * Releases the active [MediaController] binding so [MusicaPlaybackService] can cleanly
+     * enter [MusicaPlaybackService.onDestroy] when idle/removed from Recents. Future commands
+     * reconnect lazily via [ensureControllerFuture].
+     */
+    fun disconnect() {
+        val toRelease = synchronized(this) {
+            val existing = controllerFuture
+            controllerFuture = null
+            existing
+        }
+        if (toRelease != null) {
+            try {
+                MediaController.releaseFuture(toRelease)
+            } catch (_: Throwable) {
+                // Ignore if already released/disconnected.
+            }
+        }
+    }
+
     @Synchronized
     private fun ensureControllerFuture(): ListenableFuture<MediaController> {
         val existing = controllerFuture

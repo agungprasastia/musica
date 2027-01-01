@@ -178,4 +178,33 @@ class PlayHistorySessionTrackerTest {
         assertEquals(2L, replayId)
         assertEquals(2, rows.size)
     }
+
+    @Test
+    fun nextSessionToken_allocatesProcessWideUniqueTokensPreventingWarmRestartCollision() = runTest {
+        val rows = mutableListOf<FakeRow>()
+        var nextId = 1L
+        val tracker = PlayHistorySessionTracker(
+            onInsertSession = { song, playedAtMs, initialMs ->
+                FakeRow(nextId++, song.videoId, playedAtMs, initialMs).also { rows += it }.id
+            },
+            onUpdateDuration = { rowId, listenedMs ->
+                rows.first { it.id == rowId }.listenedDurationMs = listenedMs
+            },
+        )
+
+        val tokenA = tracker.nextSessionToken()
+        val tokenB = tracker.nextSessionToken()
+        assertEquals(tokenA + 1L, tokenB)
+
+        // Even if Session A was never finalized before a warm service restart, Session B uses a distinct token
+        tracker.onSessionStarted(sessionToken = tokenA, song = song("songA"), playedAtMs = 1_000L)
+        tracker.onSessionStarted(sessionToken = tokenB, song = song("songB"), playedAtMs = 2_000L)
+        tracker.onSessionProgress(sessionToken = tokenB, song = song("songB"), listenedMs = 30_000L, finalize = true)
+
+        assertEquals(2, rows.size)
+        assertEquals("songA", rows[0].videoId)
+        assertEquals(0L, rows[0].listenedDurationMs)
+        assertEquals("songB", rows[1].videoId)
+        assertEquals(30_000L, rows[1].listenedDurationMs)
+    }
 }

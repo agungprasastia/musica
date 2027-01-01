@@ -314,4 +314,36 @@ class DynamicLruCacheEvictorTest {
         evictor.applyNow(proxy)
         assertEquals(listOf(tailB), removed)
     }
+
+    @Test
+    fun saturatedHeadBudgetDemotesOldestHeadAndTracksLockFreeKeyPresence() {
+        val evictor = DynamicLruCacheEvictor(
+            maxBytes = 30L,
+            headBytes = 100L,
+            headBudgetBytes = 20L,
+        )
+        val removed = mutableListOf<CacheSpan>()
+        val cache = fakeCache(evictor, removed)
+
+        val head1 = span("old_head", position = 0L, length = 10L, touchedAt = 1L)
+        val head2 = span("mid_head", position = 0L, length = 10L, touchedAt = 2L)
+        val head3 = span("new_head", position = 0L, length = 10L, touchedAt = 3L)
+        val head4 = span("newest_head", position = 0L, length = 10L, touchedAt = 4L)
+
+        evictor.onSpanAdded(cache, head1)
+        evictor.onSpanAdded(cache, head2)
+        evictor.onSpanAdded(cache, head3)
+        assertTrue(evictor.containsKey("old_head"))
+        assertTrue(evictor.containsKey("new_head"))
+
+        // Adding head4 exceeds maxBytes=30; old_head (demoted from protectedHeads) must be evicted, NOT new_head
+        evictor.onSpanAdded(cache, head4)
+        assertEquals(listOf(head1), removed)
+        assertTrue(!evictor.containsKey("old_head"))
+        assertTrue(evictor.containsKey("newest_head"))
+
+        // Removing an already-absent span must be a safe no-op
+        evictor.onSpanRemoved(cache, head1)
+        assertTrue(evictor.containsKey("newest_head"))
+    }
 }

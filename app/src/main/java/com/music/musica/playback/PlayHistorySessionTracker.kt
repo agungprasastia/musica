@@ -3,6 +3,7 @@ package com.music.musica.playback
 import com.music.musica.core.model.Song
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
 
 data class LatestHistorySession(
     val rowId: Long,
@@ -31,7 +32,11 @@ class PlayHistorySessionTracker(
     )
 
     private val mutex = Mutex()
+    private val nextTokenCounter = AtomicLong(1L)
     private val activeRows = LinkedHashMap<Long, ActiveRow>()
+
+    /** Allocates a process-wide unique session token so warm service restarts never collide. */
+    fun nextSessionToken(): Long = nextTokenCounter.getAndIncrement()
 
     suspend fun onSessionStarted(
         sessionToken: Long,

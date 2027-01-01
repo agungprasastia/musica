@@ -716,4 +716,52 @@ class StreamResolverTest {
         assertTrue(afterRefusal.url != first.url)
     }
 
+    @Test
+    fun resolve_capsCacheTtlByUrlExpireParameterAndPreventsIndefiniteProbeExtension() = runTest {
+        var monoNow = 10_000L
+        var wallNow = 1_700_000_000_000L
+        var resolveCount = 0
+        // URL expires in 15 minutes wall time -> with 2-min safety margin, effective TTL is 13 minutes (< 45 min default)
+        val primary = FakeSource("ITX") { id, _ ->
+            val expireSec = (wallNow / 1_000L) + 15 * 60L
+            ResolvedStream(
+                videoId = id,
+                url = "https://rr1.googlevideo.com/videoplayback?id=$id&v=${++resolveCount}&expire=$expireSec",
+                sourceClient = "ITX",
+            )
+        }
+        val resolver = StreamResolver(
+            primary = primary,
+            prober = object : StreamProber {
+                override suspend fun isPlayable(stream: ResolvedStream) = true
+                override suspend fun probe(stream: ResolvedStream): ProbeVerdict = ProbeVerdict.PASS
+            },
+            clockMs = { monoNow },
+            wallClockMs = { wallNow },
+            cacheTtlMs = 45 * 60 * 1000L,
+            probeOnFirstResolve = false,
+            staleProbeThresholdMs = 10 * 60 * 1000L,
+            resolverDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        val first = resolver.resolve("vidExp").getOrThrow()
+        assertEquals(1, primary.calls)
+
+        // Advance 11 min (past staleProbeThreshold, still 2 min before margin): probe PASS refreshes,
+        // but must NOT extend expiresAtMs beyond the remaining 2 min before expire - margin.
+        monoNow += 11 * 60 * 1000L
+        wallNow += 11 * 60 * 1000L
+        val probed = resolver.resolve("vidExp").getOrThrow()
+        assertEquals(first.url, probed.url)
+        assertEquals(1, primary.calls)
+
+        // Advance 3 more min (14 min total -> inside 2-min safety margin of 15-min expire=): cache MUST be expired!
+        monoNow += 3 * 60 * 1000L
+        wallNow += 3 * 60 * 1000L
+        assertEquals(null, resolver.peekCached("vidExp"))
+        val refreshed = resolver.resolve("vidExp").getOrThrow()
+        assertEquals(2, primary.calls)
+        assertTrue(refreshed.url != first.url)
+    }
+
 }

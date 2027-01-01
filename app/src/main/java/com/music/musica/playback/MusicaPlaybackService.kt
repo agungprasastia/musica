@@ -144,7 +144,6 @@ class MusicaPlaybackService : MediaSessionService() {
     private var accumulatedPlayMs: Long = 0L
     private var playSegmentStartMs: Long = 0L
     private var lastSampledPositionMs: Long = 0L
-    private var nextHistorySessionToken: Long = 1L
     private var activeHistorySessionToken: Long = 0L
     private var activeHistorySong: Song? = null
     private var lastHistoryCheckpointMs: Long = 0L
@@ -530,6 +529,9 @@ class MusicaPlaybackService : MediaSessionService() {
             mediaItemCount = activePlayer.mediaItemCount,
         )
         if (!keepAlive) {
+            // Release Application-scoped MediaController binding first so Android can actually
+            // destroy MusicaPlaybackService and reclaim ExoPlayer/MediaSession instances.
+            container.playerController.disconnect()
             pauseAllPlayersAndStopSelf()
         }
     }
@@ -975,9 +977,10 @@ class MusicaPlaybackService : MediaSessionService() {
             retryJob?.cancel()
             pendingResumePositionMs = 0L
             if (queueManager.currentSong != null) {
+                val shouldAutoPlay = if (isResolvingCurrent) pendingResolveAutoPlay else activePlayer.playWhenReady
                 queueManager.consumePlayedUserQueue()
                 queueManager.currentSong?.let { container.autoplayController.recordPlayed(it) }
-                loadCurrentFromQueue(autoPlay = activePlayer.playWhenReady)
+                loadCurrentFromQueue(autoPlay = shouldAutoPlay)
             } else {
                 resolveGeneration++
                 resolveJob?.cancel()
@@ -988,8 +991,10 @@ class MusicaPlaybackService : MediaSessionService() {
                 activePlayer.stop()
                 activePlayer.clearMediaItems()
                 _progress.value = PlaybackProgress()
+                saveLastPlayedJob?.cancel()
+                saveLastPlayedJob = null
                 val gen = container.lastPlayedStore.nextGeneration()
-                serviceScope.launch(Dispatchers.IO) {
+                container.appScope.launch(Dispatchers.IO) {
                     container.lastPlayedStore.clearIfLatest(gen)
                 }
             }
@@ -1059,8 +1064,10 @@ class MusicaPlaybackService : MediaSessionService() {
         activePlayer.clearMediaItems()
         standbyPlayer?.stop()
         standbyPlayer?.clearMediaItems()
+        saveLastPlayedJob?.cancel()
+        saveLastPlayedJob = null
         val gen = container.lastPlayedStore.nextGeneration()
-        serviceScope.launch(Dispatchers.IO) {
+        container.appScope.launch(Dispatchers.IO) {
             container.lastPlayedStore.clearIfLatest(gen)
         }
         _progress.value = PlaybackProgress()
@@ -1270,7 +1277,6 @@ class MusicaPlaybackService : MediaSessionService() {
         lastSampledPositionMs = target
         if (isResolvingCurrent) {
             pendingResolveResumeMs = target
-            pendingResumePositionMs = target
         } else if (!isLoadedTrackCurrent() || activePlayer.playbackState == Player.STATE_IDLE) {
             if (queueManager.currentSong != null) {
                 pendingResumePositionMs = target
@@ -1757,6 +1763,7 @@ class MusicaPlaybackService : MediaSessionService() {
     }
 
     private fun createExoPlayer(handleAudioFocus: Boolean): Pair<ExoPlayer, EqualizerProcessor> {
+        val ownerPlayerRef = java.util.concurrent.atomic.AtomicReference<ExoPlayer?>(null)
         val resolvingFactory = ResolvingDataSource.Factory(
             container.audioCacheProvider.chunkedHttpFactory,
             object : ResolvingDataSource.Resolver {
@@ -1776,15 +1783,18 @@ class MusicaPlaybackService : MediaSessionService() {
 
                     // Non-blocking O(1) cache lookup on ExoPlayer's data-loading thread.
                     // Tracks are pre-resolved asynchronously before setMediaItems() or via prefetch.
+                    val isActiveOwner = ::activePlayer.isInitialized && ownerPlayerRef.get() === activePlayer
                     val resolved = container.streamResolver.peekCached(videoId) ?: run {
-                        lastResolveFailedVideoId = videoId
-                        lastResolveFailedAtElapsedMs = SystemClock.elapsedRealtime()
+                        if (isActiveOwner) {
+                            lastResolveFailedVideoId = videoId
+                            lastResolveFailedAtElapsedMs = SystemClock.elapsedRealtime()
+                        }
                         throw StreamException(
                             StreamError.Expired("Stream not yet pre-resolved for $videoId"),
                         )
                     }
 
-                    if (lastResolveFailedVideoId == videoId) lastResolveFailedVideoId = null
+                    if (isActiveOwner && lastResolveFailedVideoId == videoId) lastResolveFailedVideoId = null
                     resolvedMetadata[videoId] = resolved
                     val headers = dataSpec.httpRequestHeaders.toMutableMap().apply {
                         putAll(resolved.headers)
@@ -1827,6 +1837,7 @@ class MusicaPlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(handleAudioFocus)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        ownerPlayerRef.set(player)
         return player to eqProcessor
     }
 
@@ -1930,6 +1941,8 @@ class MusicaPlaybackService : MediaSessionService() {
                     }
                     accumulatedPlayMs = 0L
                     playSegmentStartMs = if (activePlayer.isPlaying) SystemClock.elapsedRealtime() else 0L
+                    lastRetriedVideoId = null
+                    retryCountForCurrent = 0
                     if (activePlayer.isPlaying) {
                         queueManager.currentSong?.let { song ->
                             ensureActiveHistorySessionStarted(song)
@@ -1989,6 +2002,7 @@ class MusicaPlaybackService : MediaSessionService() {
                     failedCrossfadeTargetKey = null
                     lastLoadErrorVideoId = null
                     lastResolveFailedVideoId = null
+                    pendingResumePositionMs = 0L
                     recordCompletedListeningSession(endedPositionMs = lastSampledPositionMs)
                     val transitionedId = mediaItem.mediaId
                     val targetIdx = resolveTransitionedQueueIndex(transitionedId)
@@ -2090,13 +2104,19 @@ class MusicaPlaybackService : MediaSessionService() {
             // Guard: if ExoPlayer failed while pre-buffering an UPCOMING timeline item (whether in
             // resolveDataSpec OR in OkHttp/DataSource load tracked via AnalyticsListener.onLoadError),
             // never blame, evict, or skip the currently playing track — strip upcoming items and continue.
+            val isIoLoadError = error.errorCode in 2000..2999
             val nowElapsed = SystemClock.elapsedRealtime()
-            val failedVid = when {
-                lastLoadErrorVideoId != null && (nowElapsed - lastLoadErrorAtElapsedMs) < UPCOMING_ERROR_WINDOW_MS ->
-                    lastLoadErrorVideoId
-                lastResolveFailedVideoId != null && (nowElapsed - lastResolveFailedAtElapsedMs) < UPCOMING_ERROR_WINDOW_MS ->
-                    lastResolveFailedVideoId
-                else -> null
+            val recentLoadErrorId = lastLoadErrorVideoId
+                ?.takeIf { (nowElapsed - lastLoadErrorAtElapsedMs) < UPCOMING_ERROR_WINDOW_MS }
+            val recentResolveErrorId = lastResolveFailedVideoId
+                ?.takeIf { (nowElapsed - lastResolveFailedAtElapsedMs) < UPCOMING_ERROR_WINDOW_MS }
+            val failedVid = if (!isIoLoadError) {
+                null
+            } else when {
+                recentLoadErrorId != null && recentResolveErrorId != null ->
+                    if (lastResolveFailedAtElapsedMs >= lastLoadErrorAtElapsedMs) recentResolveErrorId else recentLoadErrorId
+                recentLoadErrorId != null -> recentLoadErrorId
+                else -> recentResolveErrorId
             }
             val failedUpcoming = failedVid != null && failedVid != song.videoId
             if (failedUpcoming) {
@@ -2322,6 +2342,9 @@ class MusicaPlaybackService : MediaSessionService() {
         resolveJob = null
         val song = queueManager.currentSong ?: return
         if (resetRetry) {
+            if (activeHistorySessionToken != 0L) {
+                recordCompletedListeningSession()
+            }
             accumulatedPlayMs = 0L
             playSegmentStartMs = 0L
             lastSampledPositionMs = resumeAtMs.coerceAtLeast(0L)
@@ -2413,6 +2436,7 @@ class MusicaPlaybackService : MediaSessionService() {
         autoPlay: Boolean,
         resumeAtMs: Long,
     ) {
+        pendingResumePositionMs = 0L
         val timelineItems = buildTimelineWindowFromCurrent()
         activePlayer.volume = 1f
         activeEqProcessor.setBlendHeadroomTrim(1f)
@@ -2625,10 +2649,12 @@ class MusicaPlaybackService : MediaSessionService() {
                         if (activePlayer.isPlaying) {
                             queueManager.currentSong?.let { song ->
                                 ensureActiveHistorySessionStarted(song)
-                                if (consecutiveAutoSkips > 0 &&
+                                if ((consecutiveAutoSkips > 0 || retryCountForCurrent > 0) &&
                                     PlaybackErrorPolicy.shouldResetAutoSkipBudget(currentSessionListenedMs())
                                 ) {
                                     consecutiveAutoSkips = 0
+                                    retryCountForCurrent = 0
+                                    lastRetriedVideoId = null
                                 }
                                 if (currentSessionListenedMs() - lastHistoryCheckpointMs >= HISTORY_CHECKPOINT_INTERVAL_MS) {
                                     checkpointActiveHistorySession()
@@ -2755,11 +2781,15 @@ class MusicaPlaybackService : MediaSessionService() {
         )
     }
 
-    private fun isStandbyReadyForSwap(player: ExoPlayer? = standbyPlayer): Boolean =
+    private fun isStandbyReadyForSwap(
+        player: ExoPlayer? = standbyPlayer,
+        allowMidFadeBuffering: Boolean = false,
+    ): Boolean =
         player != null &&
             player.mediaItemCount > 0 &&
-            player.playbackState == Player.STATE_READY &&
-            player.playerError == null
+            player.playerError == null &&
+            (player.playbackState == Player.STATE_READY ||
+                (allowMidFadeBuffering && player.playbackState == Player.STATE_BUFFERING && player.currentPosition > 0L))
 
     private fun startDualPlayerCrossfade(
         standby: ExoPlayer,
@@ -2896,7 +2926,7 @@ class MusicaPlaybackService : MediaSessionService() {
             return
         }
         val incoming = standbyPlayer
-        if (!isStandbyReadyForSwap(incoming)) {
+        if (!isStandbyReadyForSwap(incoming, allowMidFadeBuffering = true)) {
             cancelCrossfade()
             return
         }
@@ -2914,6 +2944,7 @@ class MusicaPlaybackService : MediaSessionService() {
         failedCrossfadeTargetKey = null
         lastLoadErrorVideoId = null
         lastResolveFailedVideoId = null
+        pendingResumePositionMs = 0L
         detachStandbyListener(readyIncoming)
         recordCompletedListeningSession()
 
@@ -3045,8 +3076,9 @@ class MusicaPlaybackService : MediaSessionService() {
         autoplayJob?.cancel()
         autoplayJob = serviceScope.launch {
             var appendedAny = false
+            var shouldPlayWhenLoaded = playWhenLoaded
             try {
-                var remaining = needed.coerceAtLeast(if (playWhenLoaded) QueueBuilder.MAX_QUEUED_AUTOPLAY else 0)
+                var remaining = needed.coerceAtLeast(if (shouldPlayWhenLoaded) QueueBuilder.MAX_QUEUED_AUTOPLAY else 0)
                 var emptyRefreshesRemaining = MAX_AUTOPLAY_EMPTY_REFRESHES
                 var seedBack = 0
                 while (isActive) {
@@ -3091,7 +3123,7 @@ class MusicaPlaybackService : MediaSessionService() {
                             appendedAny = true
                             container.autoplayController.recordSuggested(added.map { it.song })
                             autoplayAheadSeen = queueManager.upcomingAutoplayCount
-                            if (playWhenLoaded && wasAtEnd && queueManager.currentIndex + 1 < queueManager.queue.size) {
+                            if (shouldPlayWhenLoaded && wasAtEnd && queueManager.currentIndex + 1 < queueManager.queue.size) {
                                 queueManager.selectIndex(queueManager.currentIndex + 1)
                                 queueManager.currentSong?.let { container.autoplayController.recordPlayed(it) }
                                 loadCurrentFromQueue(autoPlay = true)
@@ -3107,6 +3139,8 @@ class MusicaPlaybackService : MediaSessionService() {
 
                     // Empty/failed response while at the very end of the queue: retry once quickly,
                     // then walk back to earlier seeds on a bounded watchdog while actively playing.
+                    // Never abruptly yank playback minutes later after entering background retries.
+                    shouldPlayWhenLoaded = false
                     val at = queueManager.currentIndex
                     if (at < 0 || at != queueManager.queue.lastIndex) return@launch
                     if (emptyRefreshesRemaining-- > 0) {
@@ -3241,7 +3275,7 @@ class MusicaPlaybackService : MediaSessionService() {
 
     private fun ensureActiveHistorySessionStarted(song: Song) {
         if (activeHistorySessionToken != 0L && activeHistorySong?.videoId == song.videoId) return
-        val token = nextHistorySessionToken++
+        val token = container.playHistorySessionTracker.nextSessionToken()
         activeHistorySessionToken = token
         activeHistorySong = song
         lastHistoryCheckpointMs = 0L

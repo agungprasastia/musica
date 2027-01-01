@@ -4,10 +4,13 @@ import android.util.Log
 import com.music.musica.core.network.HttpClients
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -33,8 +36,11 @@ import org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerMana
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Fallback YouTube stream source using NewPipeExtractor.
@@ -69,8 +75,8 @@ class NewPipeFallbackSource(
     suspend fun signatureTimestamp(videoId: String): Int? {
         cachedSignatureTimestamp?.let { return it }
         return withContext(Dispatchers.IO) {
-            extractionGate.withLock {
-                cachedSignatureTimestamp?.let { return@withLock it }
+            withCancellableExtractionGate {
+                cachedSignatureTimestamp?.let { return@withCancellableExtractionGate it }
                 ensureInitialized(newPipeHttp)
                 try {
                     YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId)
@@ -116,14 +122,19 @@ class NewPipeFallbackSource(
     }
 
     private suspend fun extractOnce(videoId: String, maxKbps: Int): ResolvedStream? = withContext(Dispatchers.IO) {
-        extractionGate.withLock {
+        withCancellableExtractionGate {
             ensureInitialized(newPipeHttp)
 
             val url = "https://www.youtube.com/watch?v=$videoId"
             val extractor = ServiceList.YouTube.getStreamExtractor(url)
             try {
                 extractor.fetchPage()
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
+                if (activeExtractionCancelled.get()) {
+                    throw CancellationException("NewPipe extraction cancelled", e)
+                }
                 throw mapExtractorException(e) ?: e
             }
 
@@ -138,7 +149,7 @@ class NewPipeFallbackSource(
                 .filter { it.averageBitrate <= maxKbps }
                 .maxByOrNull { it.averageBitrate }
                 ?: streams.minByOrNull { it.averageBitrate }
-                ?: return@withLock null
+                ?: return@withCancellableExtractionGate null
 
             ResolvedStream(
                 videoId = videoId,
@@ -152,10 +163,34 @@ class NewPipeFallbackSource(
         }
     }
 
-    private class MusicaNewPipeDownloader(
+    private suspend inline fun <T> withCancellableExtractionGate(
+        crossinline block: () -> T,
+    ): T = extractionGate.withLock {
+        activeExtractionCancelled.set(false)
+        activeExtractionCall.set(null)
+        val job = currentCoroutineContext()[Job]
+        val handle = job?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                activeExtractionCancelled.set(true)
+                activeExtractionCall.getAndSet(null)?.cancel()
+            }
+        }
+        try {
+            block()
+        } finally {
+            handle?.dispose()
+            activeExtractionCancelled.set(false)
+            activeExtractionCall.set(null)
+        }
+    }
+
+    internal class MusicaNewPipeDownloader(
         private val client: OkHttpClient,
     ) : Downloader() {
         override fun execute(request: Request): Response {
+            if (activeExtractionCancelled.get()) {
+                throw InterruptedIOException("NewPipe extraction cancelled")
+            }
             if ("/youtubei/v1/next" in request.url()) {
                 return Response(200, "OK", emptyMap(), EMPTY_NEXT_JSON, request.url())
             }
@@ -183,17 +218,28 @@ class NewPipeFallbackSource(
             if (!hasUserAgent) {
                 builder.header("User-Agent", WEB_USER_AGENT)
             }
-            client.newCall(builder.build()).execute().use { resp ->
-                if (resp.code == 429) {
-                    throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+            val call = client.newCall(builder.build())
+            activeExtractionCall.set(call)
+            if (activeExtractionCancelled.get()) {
+                activeExtractionCall.compareAndSet(call, null)
+                call.cancel()
+                throw InterruptedIOException("NewPipe extraction cancelled")
+            }
+            try {
+                call.execute().use { resp ->
+                    if (resp.code == 429) {
+                        throw ReCaptchaException("reCaptcha Challenge requested", request.url())
+                    }
+                    return Response(
+                        resp.code,
+                        resp.message,
+                        resp.headers.toMultimap(),
+                        resp.body.string(),
+                        resp.request.url.toString(),
+                    )
                 }
-                return Response(
-                    resp.code,
-                    resp.message,
-                    resp.headers.toMultimap(),
-                    resp.body.string(),
-                    resp.request.url.toString(),
-                )
+            } finally {
+                activeExtractionCall.compareAndSet(call, null)
             }
         }
     }
@@ -201,6 +247,8 @@ class NewPipeFallbackSource(
     companion object {
         private const val TAG = "MusicaNewPipe"
         private val extractionGate = Mutex()
+        private val activeExtractionCall = AtomicReference<Call?>(null)
+        private val activeExtractionCancelled = AtomicBoolean(false)
 
         @Volatile
         private var initialized = false

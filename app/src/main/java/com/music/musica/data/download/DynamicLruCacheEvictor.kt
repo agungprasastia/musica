@@ -6,7 +6,9 @@ import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
 import java.util.TreeSet
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 
@@ -29,8 +31,12 @@ class DynamicLruCacheEvictor(
     private val leastRecentlyUsed = TreeSet<CacheSpan>(::compareSpans)
     private val protectedHeads = TreeSet<CacheSpan>(::compareSpans)
     private val liveSpans = HashSet<CacheSpan>()
+    private val spanCountsByKey = ConcurrentHashMap<String, AtomicInteger>()
     private var protectedSize = 0L
     private var currentSize = 0L
+
+    /** Lock-free O(1) presence query safe to call from the Main thread without acquiring SimpleCache's monitor. */
+    fun containsKey(key: String): Boolean = (spanCountsByKey[key]?.get() ?: 0) > 0
 
     private fun isHead(span: CacheSpan): Boolean = span.position < headBytes
 
@@ -46,11 +52,21 @@ class DynamicLruCacheEvictor(
 
     override fun onSpanAdded(cache: Cache, span: CacheSpan) {
         synchronized(lock) {
-            liveSpans.add(span)
+            if (!liveSpans.add(span)) return
+            spanCountsByKey.computeIfAbsent(span.key) { AtomicInteger(0) }.incrementAndGet()
             val effectiveHeadBudget = headBudgetBytes.coerceAtMost(maxBytes.coerceAtLeast(0L))
-            if (isHead(span) && protectedSize + span.length <= effectiveHeadBudget) {
-                protectedHeads.add(span)
-                protectedSize += span.length
+            if (isHead(span) && span.length <= effectiveHeadBudget) {
+                while (protectedSize + span.length > effectiveHeadBudget && protectedHeads.isNotEmpty()) {
+                    val oldestHead = protectedHeads.pollFirst() ?: break
+                    protectedSize = (protectedSize - oldestHead.length).coerceAtLeast(0L)
+                    leastRecentlyUsed.add(oldestHead)
+                }
+                if (protectedSize + span.length <= effectiveHeadBudget) {
+                    protectedHeads.add(span)
+                    protectedSize += span.length
+                } else {
+                    leastRecentlyUsed.add(span)
+                }
             } else {
                 leastRecentlyUsed.add(span)
             }
@@ -61,7 +77,12 @@ class DynamicLruCacheEvictor(
 
     override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
         synchronized(lock) {
-            liveSpans.remove(span)
+            if (!liveSpans.remove(span)) return
+            spanCountsByKey[span.key]?.let { count ->
+                if (count.decrementAndGet() <= 0) {
+                    spanCountsByKey.remove(span.key, count)
+                }
+            }
             if (protectedHeads.remove(span)) {
                 protectedSize = (protectedSize - span.length).coerceAtLeast(0L)
             } else {

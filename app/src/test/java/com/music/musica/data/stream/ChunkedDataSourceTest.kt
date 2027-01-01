@@ -268,4 +268,16 @@ class ChunkedDataSourceTest {
         assertArrayEquals(payload, out.toByteArray())
         assertEquals(listOf("0-999", "400-1399", "1400-1599"), observedRanges)
     }
+
+    @Test(expected = java.io.EOFException::class)
+    fun chunkedEngineThrowsEofWhenRepeatedEmptyRangesLeaveBytesRemaining() {
+        val engine = ChunkedRangeEngine(
+            chunkBytes = 1_000L,
+            openRange = { _, _ -> },
+            readRange = { _, _, _ -> C.RESULT_END_OF_INPUT },
+            closeRange = {},
+        )
+        assertEquals(2_000L, engine.open(startPosition = 0L, requestedLength = null, totalContentLength = 2_000L))
+        engine.read(ByteArray(512), 0, 512)
+    }
 }
