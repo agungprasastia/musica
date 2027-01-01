@@ -46,6 +46,7 @@ class LyricsRepository(
     private val providerTimeoutMs: Long = PROVIDER_TIMEOUT_MS,
     private val priorityGraceWindowMs: Long = DEFAULT_PRIORITY_GRACE_WINDOW_MS,
     private val staggerStepMs: Long = DEFAULT_STAGGER_STEP_MS,
+    private val cacheWriteReplaceOffset: (suspend (String, LyricsResult) -> Unit)? = null,
 ) {
     private val byId = providers.associateBy { it.sourceId }
 
@@ -129,6 +130,7 @@ class LyricsRepository(
         forceSource: LyricsSourceId? = null,
         onProviderStatus: ((LyricsSourceId, LyricsProviderStatus, LyricsResult?) -> Unit)? = null,
         forceRefresh: Boolean = false,
+        persistToCache: Boolean = true,
     ): LyricsFetchOutcome {
         val orderedIds = if (forceSource != null) {
             listOf(forceSource)
@@ -183,6 +185,9 @@ class LyricsRepository(
                 onProviderStatus?.invoke(cachedFallback.source, LyricsProviderStatus.FOUND, cachedFallback)
                 return LyricsFetchOutcome(result = cachedFallback)
             }
+            // Surface cached Room lyrics immediately so UI never blocks behind network timeouts
+            // while checking for higher-priority / word-synced upgrades in the background.
+            onProviderStatus?.invoke(cachedFallback.source, LyricsProviderStatus.FOUND, cachedFallback)
             betterIds
         } else {
             orderedIds
@@ -215,26 +220,8 @@ class LyricsRepository(
             )
         }
 
-        // Pre-identify ISRC via BiniLyrics (capped at 2.5s) when enabled & ISRC unknown
         val biniProvider = activeProviders.firstOrNull { it is BiniLyricsProvider } as? BiniLyricsProvider
-        val biniHit = if (cleanedQuery.isrc == null && biniProvider != null && forceSource == null) {
-            withTimeoutOrNull(IDENTIFY_TIMEOUT_MS) {
-                try {
-                    biniProvider.identify(cleanedQuery)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    null
-                }
-            }
-        } else {
-            null
-        }
-        val resolvedIsrc = cleanedQuery.isrc ?: biniHit?.isrc
-        if (!resolvedIsrc.isNullOrBlank()) {
-            isrcCache[query.videoId] = resolvedIsrc
-        }
-        val enrichedQuery = cleanedQuery.copy(isrc = resolvedIsrc)
+        val shouldPreIdentify = cleanedQuery.isrc == null && biniProvider != null && forceSource == null
 
         var attemptedProviders = 0
         var transportFailures = 0
@@ -246,6 +233,35 @@ class LyricsRepository(
                 sharedScope = this,
                 ioDispatcher = ioDispatcher,
             )
+            // Launch BiniLyrics ISRC identification concurrently instead of blocking all 11 other
+            // providers for up to 2.5s; only ISRC-aware providers await it, and BiniLyrics never
+            // re-invokes identify() a second time on a miss.
+            val biniIdentifyDeferred: Deferred<BiniLyricsProvider.Hit?>? = if (shouldPreIdentify) {
+                async(ioDispatcher) {
+                    val outcome = withTimeoutOrNull(IDENTIFY_TIMEOUT_MS) {
+                        try {
+                            biniProvider.identify(cleanedQuery) to false
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null to true
+                        }
+                    }
+                    if (outcome == null || outcome.second) {
+                        recordFailure(LyricsSourceId.BINI_LYRICS)
+                        null
+                    } else {
+                        outcome.first?.also { hit ->
+                            if (!hit.isrc.isNullOrBlank()) {
+                                isrcCache[query.videoId] = hit.isrc
+                            }
+                        }
+                    }
+                }
+            } else {
+                null
+            }
+
             var nonLazyWaveIndex = 0
             val jobs = activeProviders.mapIndexed { priorityIndex, provider ->
                 val isLazy = forceSource == null && provider.sourceId == LyricsSourceId.GENIUS
@@ -267,14 +283,30 @@ class LyricsRepository(
                     if (isLazy) {
                         onProviderStatus?.invoke(provider.sourceId, LyricsProviderStatus.FETCHING, null)
                     }
-                    val outcome = executeProvider(provider, enrichedQuery, biniHit, sharedDocs)
+                    val needsIsrc = provider is BiniLyricsProvider ||
+                        provider is LrcRedProvider ||
+                        provider is LyricsPlusProvider
+                    val biniHit = if (needsIsrc) biniIdentifyDeferred?.await() else null
+                    val resolvedIsrc = cleanedQuery.isrc ?: biniHit?.isrc ?: isrcCache[query.videoId]
+                    val providerQuery = if (resolvedIsrc != cleanedQuery.isrc) {
+                        cleanedQuery.copy(isrc = resolvedIsrc)
+                    } else {
+                        cleanedQuery
+                    }
+                    val outcome = executeProvider(
+                        provider = provider,
+                        query = providerQuery,
+                        biniHit = biniHit,
+                        identifyAlreadyAttempted = biniIdentifyDeferred != null,
+                        sharedDocs = sharedDocs,
+                    )
                     if (outcome.hadTransportFailure) {
                         recordFailure(provider.sourceId)
                     } else {
                         recordSuccess(provider.sourceId)
                     }
                     val validResult = outcome.result
-                        ?.withoutHeaderCredits(enrichedQuery)
+                        ?.withoutHeaderCredits(providerQuery)
                         ?.takeUnless {
                             it.lines.isEmpty() || SyncedLyricsParser.isInstrumentalNotice(it.lines)
                         }
@@ -389,6 +421,7 @@ class LyricsRepository(
                     lazyWinner
                 }
             } finally {
+                biniIdentifyDeferred?.cancel()
                 jobs.forEach { running ->
                     val wasActive = running.deferred.isActive
                     if (!running.deferred.isCompleted) {
@@ -409,16 +442,18 @@ class LyricsRepository(
                 } else {
                     chosen
                 }
-                val persisted = try {
-                    cacheWrite(query.videoId, effectiveChosen)
-                    true
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    false
-                }
-                if (persisted && forceSource == null) {
-                    resolvedPolicyCache[query.videoId] = policy
+                if (persistToCache) {
+                    val persisted = try {
+                        cacheWrite(query.videoId, effectiveChosen)
+                        true
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (persisted && forceSource == null) {
+                        resolvedPolicyCache[query.videoId] = policy
+                    }
                 }
                 return LyricsFetchOutcome(result = effectiveChosen, allFailedDueToTransport = false)
             }
@@ -471,12 +506,18 @@ class LyricsRepository(
         provider: LyricsProvider,
         query: LyricsQuery,
         biniHit: BiniLyricsProvider.Hit?,
+        identifyAlreadyAttempted: Boolean,
         sharedDocs: SharedDocuments,
     ): ProviderOutcome = try {
         val result = withTimeout(providerTimeoutMs) {
             when (provider) {
                 is LrcRedProvider -> provider.fetchWithShared(query, sharedDocs)
-                is BiniLyricsProvider -> provider.fetchForHit(query, biniHit, sharedDocs)
+                is BiniLyricsProvider -> provider.fetchForHit(
+                    query = query,
+                    preIdentified = biniHit,
+                    shared = sharedDocs,
+                    identifyAlreadyAttempted = identifyAlreadyAttempted,
+                )
                 else -> provider.fetch(query)
             }
         }
@@ -521,18 +562,20 @@ class LyricsRepository(
     suspend fun fetchSingleProvider(
         query: LyricsQuery,
         source: LyricsSourceId,
-    ): LyricsResult? = fetchLyrics(
+    ): LyricsResult? = fetchLyricsDetailed(
         query = query,
         enabledSources = setOf(source),
         priorityOrder = listOf(source),
         preferWordSynced = false,
         forceSource = source,
-    )
+        persistToCache = false,
+    ).result
 
     suspend fun persistSelection(videoId: String, result: LyricsResult) {
         manualSelections[videoId] = result.source
         try {
-            cacheWrite(videoId, result)
+            val writer = cacheWriteReplaceOffset ?: cacheWrite
+            writer(videoId, result)
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {

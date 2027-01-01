@@ -9,6 +9,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -185,7 +186,7 @@ class AudioCacheProvider(
             for (span in spans) {
                 if (!span.isCached) continue
                 val file = span.file
-                if (file != null && (!file.exists() || file.length() <= 0L)) {
+                if (file != null && (!file.exists() || file.length() <= 0L || (span.length > 0L && file.length() < span.length))) {
                     return@runCatching false
                 }
                 if (span.length > 0L) {
@@ -195,7 +196,9 @@ class AudioCacheProvider(
                     totalBytes += span.length
                 }
             }
-            startsAtZero && totalBytes > 0L
+            if (!startsAtZero || totalBytes <= 0L) return@runCatching false
+            val expectedContentLength = ContentMetadata.getContentLength(downloadCache.getContentMetadata(videoId))
+            expectedContentLength <= 0L || totalBytes >= expectedContentLength
         }.getOrDefault(false)
 
     /**

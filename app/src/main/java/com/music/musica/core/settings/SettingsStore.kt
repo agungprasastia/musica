@@ -29,19 +29,26 @@ import com.music.musica.playback.EqualizerPreset
 import com.music.musica.playback.manualCurve
 import com.music.musica.playback.toneCurve
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.IOException
 
+private fun Float.finiteCoerceIn(min: Float, max: Float, fallback: Float): Float =
+    if (isFinite()) coerceIn(min, max) else fallback
+
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "musica_settings",
-    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+    corruptionHandler = ReplaceFileCorruptionHandler {
+        emptyPreferences()
+    },
 )
 
 @Immutable
@@ -123,6 +130,8 @@ private class SharedPrefsWifiOnlyMirror(
 class SettingsStore internal constructor(
     private val dataStore: DataStore<Preferences>,
     private val wifiOnlyMirror: WifiOnlyDownloadsMirror? = null,
+    private val maxIoReadRetries: Int = DEFAULT_IO_READ_RETRIES,
+    private val ioRetryDelayMs: Long = DEFAULT_IO_RETRY_DELAY_MS,
 ) {
     constructor(context: Context) : this(
         dataStore = context.settingsDataStore,
@@ -138,6 +147,16 @@ class SettingsStore internal constructor(
         val mirror = wifiOnlyMirror ?: return
         synchronized(wifiOnlyMirrorLock) {
             if (!mirror.hasValue() || mirror.read(defaultWhenUnset = !enabled) != enabled) {
+                mirror.write(enabled)
+            }
+        }
+    }
+
+    /** Seeds the mirror only if unset so cold Flow.map emissions can never clobber a newer write. */
+    private fun seedWifiOnlyMirrorIfUnset(enabled: Boolean) {
+        val mirror = wifiOnlyMirror ?: return
+        synchronized(wifiOnlyMirrorLock) {
+            if (!mirror.hasValue()) {
                 mirror.write(enabled)
             }
         }
@@ -201,6 +220,15 @@ class SettingsStore internal constructor(
 
     val settings: Flow<UserSettings> = dataStore.data
         .map { prefs -> prefs to true }
+        .retryWhen { cause, attempt ->
+            if (cause is IOException && attempt < maxIoReadRetries) {
+                emit(emptyPreferences() to false)
+                if (ioRetryDelayMs > 0L) delay(ioRetryDelayMs * (attempt + 1))
+                true
+            } else {
+                false
+            }
+        }
         .catch { err ->
             if (err is IOException) {
                 emit(emptyPreferences() to false)
@@ -210,7 +238,14 @@ class SettingsStore internal constructor(
         }
         .map { (prefs, isPersisted) ->
             val wifiOnly = if (isPersisted) {
-                (prefs[Keys.WIFI_ONLY_DOWNLOADS] ?: false).also { syncWifiOnlyMirror(it) }
+                val persisted = prefs[Keys.WIFI_ONLY_DOWNLOADS]
+                if (persisted != null) {
+                    persisted.also { seedWifiOnlyMirrorIfUnset(it) }
+                } else {
+                    // Preserve mirror if DataStore was reset by corruption handler before user toggled again
+                    val mirrored = wifiOnlyMirror?.takeIf { it.hasValue() }?.read(defaultWhenUnset = false)
+                    (mirrored ?: false).also { seedWifiOnlyMirrorIfUnset(it) }
+                }
             } else {
                 wifiOnlyMirror?.takeIf { it.hasValue() }?.read(defaultWhenUnset = true) ?: false
             }
@@ -279,11 +314,11 @@ class SettingsStore internal constructor(
             shuffleEnabled = prefs[Keys.SHUFFLE_ENABLED] ?: false,
             repeatMode = prefs[Keys.REPEAT_MODE]?.let { runCatching { RepeatMode.valueOf(it) }.getOrNull() }
                 ?: RepeatMode.OFF,
-            playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f),
+            playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).finiteCoerceIn(0.5f, 2.0f, 1.0f),
             preferWordSyncedLyrics = prefs[Keys.PREFER_WORD_LYRICS] ?: true,
             enabledLyricsSources = enabledLyrics,
             lyricsSourceOrder = fullOrder,
-            translationLanguage = prefs[Keys.TRANSLATION_LANGUAGE] ?: "",
+            translationLanguage = (prefs[Keys.TRANSLATION_LANGUAGE] ?: "").trim().take(MAX_TRANSLATION_LANGUAGE_LEN),
             showLyricsCardLogo = prefs[Keys.SHOW_LYRICS_CARD_LOGO] ?: true,
             equalizerEnabled = prefs[Keys.EQ_ENABLED] ?: false,
             equalizerMode = prefs[Keys.EQ_MODE]?.let { runCatching { EqualizerMode.valueOf(it) }.getOrNull() }
@@ -291,7 +326,7 @@ class SettingsStore internal constructor(
             equalizerToneX = (prefs[Keys.EQ_TONE_X] ?: 0).coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS),
             equalizerToneY = (prefs[Keys.EQ_TONE_Y] ?: 0).coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS),
             equalizerFocused = prefs[Keys.EQ_FOCUSED] ?: false,
-            equalizerBalance = (prefs[Keys.EQ_BALANCE] ?: 0f).coerceIn(-1f, 1f),
+            equalizerBalance = (prefs[Keys.EQ_BALANCE] ?: 0f).finiteCoerceIn(-1f, 1f, 0f),
             equalizerBands = parseEqualizerBands(prefs[Keys.EQ_BANDS]),
             memberSinceMs = (prefs[Keys.MEMBER_SINCE_MS] ?: 0L).coerceAtLeast(0L),
         )
@@ -422,7 +457,7 @@ class SettingsStore internal constructor(
     }
 
     suspend fun setPlaybackSpeed(speed: Float) {
-        dataStore.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.5f, 2.0f) }
+        dataStore.edit { it[Keys.PLAYBACK_SPEED] = speed.finiteCoerceIn(0.5f, 2.0f, 1.0f) }
     }
 
     suspend fun setPreferWordSyncedLyrics(prefer: Boolean) {
@@ -459,7 +494,7 @@ class SettingsStore internal constructor(
     }
 
     suspend fun setTranslationLanguage(languageCode: String) {
-        dataStore.edit { it[Keys.TRANSLATION_LANGUAGE] = languageCode.trim() }
+        dataStore.edit { it[Keys.TRANSLATION_LANGUAGE] = languageCode.trim().take(MAX_TRANSLATION_LANGUAGE_LEN) }
     }
 
     suspend fun setShowLyricsCardLogo(show: Boolean) {
@@ -488,7 +523,7 @@ class SettingsStore internal constructor(
     }
 
     suspend fun setEqualizerBalance(balance: Float) {
-        dataStore.edit { it[Keys.EQ_BALANCE] = balance.coerceIn(-1f, 1f) }
+        dataStore.edit { it[Keys.EQ_BALANCE] = balance.finiteCoerceIn(-1f, 1f, 0f) }
     }
 
     suspend fun setEqualizerBands(bands: List<Float>) {
@@ -503,7 +538,7 @@ class SettingsStore internal constructor(
 
     private fun parseEqualizerBands(raw: String?): List<Float> {
         if (raw.isNullOrBlank()) return EqualizerPreset.FLAT.bands
-        val parsed = raw.split(",").mapNotNull { it.trim().toFloatOrNull() }
+        val parsed = raw.split(",").mapNotNull { it.trim().toFloatOrNull()?.takeIf { v -> v.isFinite() } }
         return if (parsed.size == EqLayout.MANUAL_COUNT) {
             normalizeEqualizerBands(parsed)
         } else {
@@ -513,7 +548,7 @@ class SettingsStore internal constructor(
 
     private fun normalizeEqualizerBands(bands: List<Float>): List<Float> =
         List(EqLayout.MANUAL_COUNT) { idx ->
-            bands.getOrElse(idx) { 0f }.coerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB)
+            bands.getOrElse(idx) { 0f }.finiteCoerceIn(-EqLayout.MANUAL_RANGE_DB, EqLayout.MANUAL_RANGE_DB, 0f)
         }
 
     suspend fun restoreFrom(
@@ -547,11 +582,11 @@ class SettingsStore internal constructor(
             prefs[Keys.AUTOPLAY] = restored.autoplayEnabled
             prefs[Keys.SHUFFLE_ENABLED] = restored.shuffleEnabled
             prefs[Keys.REPEAT_MODE] = restored.repeatMode.name
-            prefs[Keys.PLAYBACK_SPEED] = restored.playbackSpeed.coerceIn(0.5f, 2.0f)
+            prefs[Keys.PLAYBACK_SPEED] = restored.playbackSpeed.finiteCoerceIn(0.5f, 2.0f, 1.0f)
             prefs[Keys.PREFER_WORD_LYRICS] = restored.preferWordSyncedLyrics
             prefs[Keys.ENABLED_LYRICS] = restored.enabledLyricsSources.joinToString(",") { it.name }
             prefs[Keys.LYRICS_ORDER] = LyricsSourceId.mergeOrder(restored.lyricsSourceOrder).joinToString(",") { it.name }
-            prefs[Keys.TRANSLATION_LANGUAGE] = restored.translationLanguage
+            prefs[Keys.TRANSLATION_LANGUAGE] = restored.translationLanguage.trim().take(MAX_TRANSLATION_LANGUAGE_LEN)
             prefs[Keys.SHOW_LYRICS_CARD_LOGO] = restored.showLyricsCardLogo
             prefs[Keys.LYRICS_SOURCES_MIGRATED_V2] = true
             prefs[Keys.EQ_ENABLED] = restored.equalizerEnabled
@@ -559,7 +594,7 @@ class SettingsStore internal constructor(
             prefs[Keys.EQ_TONE_X] = restored.equalizerToneX.coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS)
             prefs[Keys.EQ_TONE_Y] = restored.equalizerToneY.coerceIn(-EqLayout.TONE_STEPS, EqLayout.TONE_STEPS)
             prefs[Keys.EQ_FOCUSED] = restored.equalizerFocused
-            prefs[Keys.EQ_BALANCE] = restored.equalizerBalance.coerceIn(-1f, 1f)
+            prefs[Keys.EQ_BALANCE] = restored.equalizerBalance.finiteCoerceIn(-1f, 1f, 0f)
             prefs[Keys.EQ_BANDS] = normalizeEqualizerBands(restored.equalizerBands).joinToString(",")
             if (exactMemberSinceOverwrite) {
                 val exact = restored.memberSinceMs.coerceAtLeast(0L)
@@ -586,6 +621,9 @@ class SettingsStore internal constructor(
     companion object {
         internal const val DOWNLOAD_PREFS_NAME = "musica_download_prefs"
         internal const val KEY_WIFI_ONLY_MIRROR = "wifi_only_downloads"
+        private const val MAX_TRANSLATION_LANGUAGE_LEN = 16
+        internal const val DEFAULT_IO_READ_RETRIES = 3
+        internal const val DEFAULT_IO_RETRY_DELAY_MS = 250L
 
         fun hasWifiOnlyDownloadsMirror(context: Context): Boolean =
             context.applicationContext

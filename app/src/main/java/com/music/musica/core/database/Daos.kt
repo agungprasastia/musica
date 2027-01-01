@@ -41,6 +41,15 @@ interface SongDao {
             durationMs = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END,
             thumbnailUrl = COALESCE(:thumbnailUrl, thumbnailUrl), isExplicit = :isExplicit
         WHERE videoId = :videoId
+          AND (
+              title != :title OR
+              artistsJson != :artistsJson OR
+              (:albumName IS NOT NULL AND (albumName IS NULL OR albumName != :albumName)) OR
+              (:albumBrowseId IS NOT NULL AND (albumBrowseId IS NULL OR albumBrowseId != :albumBrowseId)) OR
+              (:durationMs > 0 AND durationMs != :durationMs) OR
+              (:thumbnailUrl IS NOT NULL AND (thumbnailUrl IS NULL OR thumbnailUrl != :thumbnailUrl)) OR
+              isExplicit != :isExplicit
+          )
         """,
     )
     suspend fun updateMetadata(
@@ -241,9 +250,13 @@ interface LyricsCacheDao {
     suspend fun pruneOldest(maxEntries: Int = 500)
 
     @Transaction
-    suspend fun upsertPreservingOffsetAndPrune(entity: CachedLyricsEntity, maxEntries: Int = 500) {
-        val existingOffset = get(entity.videoId)?.offsetMs ?: 0L
-        val effectiveOffset = if (entity.offsetMs != 0L) entity.offsetMs else existingOffset
+    suspend fun upsertPreservingOffsetAndPrune(
+        entity: CachedLyricsEntity,
+        maxEntries: Int = 500,
+        preserveExistingOffset: Boolean = true,
+    ) {
+        val existingOffset = if (preserveExistingOffset) get(entity.videoId)?.offsetMs ?: 0L else 0L
+        val effectiveOffset = if (preserveExistingOffset && entity.offsetMs == 0L) existingOffset else entity.offsetMs
         upsert(entity.copy(offsetMs = effectiveOffset))
         pruneOldest(maxEntries)
     }

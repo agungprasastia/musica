@@ -407,7 +407,7 @@ class AppContainer(context: Context) {
             },
             cacheWrite = { videoId, result ->
                 database.lyricsCacheDao().upsertPreservingOffsetAndPrune(
-                    CachedLyricsEntity(
+                    entity = CachedLyricsEntity(
                         videoId = videoId,
                         sourceName = result.source.name,
                         isSynced = result.isSynced,
@@ -415,6 +415,20 @@ class AppContainer(context: Context) {
                         payloadJson = HttpClients.json.encodeToString(result.lines),
                         offsetMs = result.offsetMs,
                     ),
+                    preserveExistingOffset = true,
+                )
+            },
+            cacheWriteReplaceOffset = { videoId, result ->
+                database.lyricsCacheDao().upsertPreservingOffsetAndPrune(
+                    entity = CachedLyricsEntity(
+                        videoId = videoId,
+                        sourceName = result.source.name,
+                        isSynced = result.isSynced,
+                        isWordSynced = result.isWordSynced,
+                        payloadJson = HttpClients.json.encodeToString(result.lines),
+                        offsetMs = result.offsetMs,
+                    ),
+                    preserveExistingOffset = false,
                 )
             },
             offsetWrite = { videoId, offsetMs ->

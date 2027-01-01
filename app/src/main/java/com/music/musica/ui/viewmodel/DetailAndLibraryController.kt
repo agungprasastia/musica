@@ -117,11 +117,13 @@ class DetailAndLibraryController(
     val replayPeriod: StateFlow<ReplayPeriod> = _replayPeriod.asStateFlow()
     private val _replayLandingSection = MutableStateFlow(ReplayPassSection.MINUTES)
     val replayLandingSection: StateFlow<ReplayPassSection> = _replayLandingSection.asStateFlow()
-    val replaySummary: StateFlow<ReplaySummary> = _replayPeriod
-        .flatMapLatest { library.observeReplay(it) }
-        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), ReplaySummary())
     val allTimeReplaySummary: StateFlow<ReplaySummary> = library
         .observeReplay(ReplayPeriod.ALL_TIME)
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), ReplaySummary())
+    val replaySummary: StateFlow<ReplaySummary> = _replayPeriod
+        .flatMapLatest { period ->
+            if (period == ReplayPeriod.ALL_TIME) allTimeReplaySummary else library.observeReplay(period)
+        }
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), ReplaySummary())
 
     init {

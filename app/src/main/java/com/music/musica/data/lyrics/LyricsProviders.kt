@@ -312,8 +312,10 @@ class BiniLyricsProvider(
         query: LyricsQuery,
         preIdentified: Hit?,
         shared: SharedDocuments?,
+        identifyAlreadyAttempted: Boolean = false,
     ): LyricsResult? = coroutineScope {
-        val hit = preIdentified ?: identify(query) ?: return@coroutineScope null
+        val hit = preIdentified ?: if (identifyAlreadyAttempted) null else identify(query)
+        if (hit == null) return@coroutineScope null
         val doc = if (shared != null) shared.get(this, hit.lyricsUrl) else httpFetch(hit.lyricsUrl)
         if (doc.isNullOrBlank()) return@coroutineScope null
         val lines = SyncedLyricsParser.parseProviderPayload(doc)
@@ -381,9 +383,13 @@ class LyricsPlusProvider(
             if (!query.isrc.isNullOrBlank()) append("&isrc=").append(LyricsHttp.enc(query.isrc))
         }
 
-        val tasks = orderedMirrors.map { host ->
+        val hasPreferred = lastGoodMirror.get() != null
+        val tasks = orderedMirrors.mapIndexed { idx, host ->
             async(Dispatchers.IO) {
                 try {
+                    if (hasPreferred && idx > 0) {
+                        kotlinx.coroutines.delay(300L)
+                    }
                     val body = httpFetch("https://$host$path") ?: return@async MirrorOutcome(null, null)
                     val parsed = parseLyricsPlusJson(body) ?: return@async MirrorOutcome(null, null)
                     MirrorOutcome(host to parsed, null)
@@ -603,6 +609,9 @@ class KuGouProvider(
             info?.mapNotNull { elem ->
                 val obj = elem as? JsonObject ?: return@mapNotNull null
                 val hash = obj.str("hash")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val candTitle = obj.str("songname") ?: obj.str("filename")
+                val candArtist = obj.str("singername")
+                if (!matchesCatalogLyricsCandidate(query, candTitle, candArtist)) return@mapNotNull null
                 val durMs = (obj.lng("duration") ?: 0L) * 1_000L
                 val delta = if (query.durationMs > 0L && durMs > 0L) abs(query.durationMs - durMs) else 0L
                 if (query.durationMs > 0L && durMs > 0L && delta > 8_000L) return@mapNotNull null
@@ -615,7 +624,7 @@ class KuGouProvider(
             val lrcSearch = httpFetch(
                 "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash=${LyricsHttp.enc(hash)}",
             ) ?: continue
-            val hit = firstValidCandidate(lrcSearch)
+            val hit = firstValidCandidate(lrcSearch, query)
             if (hit != null) {
                 cand = hit
                 break
@@ -626,7 +635,7 @@ class KuGouProvider(
                 append("https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=").append(LyricsHttp.enc(keyword))
                 if (query.durationMs > 0L) append("&duration=").append(query.durationMs)
             }
-            cand = httpFetch(keywordSearchUrl)?.let(::firstValidCandidate)
+            cand = httpFetch(keywordSearchUrl)?.let { firstValidCandidate(it, query) }
         }
         val selected = cand ?: return null
         val id = selected.str("id") ?: return null
@@ -647,11 +656,14 @@ class KuGouProvider(
         return buildResult(sourceId, lines)
     }
 
-    private fun firstValidCandidate(lrcSearchJson: String): JsonObject? = runCatching {
+    private fun firstValidCandidate(lrcSearchJson: String, query: LyricsQuery): JsonObject? = runCatching {
         HttpClients.json.parseToJsonElement(lrcSearchJson).jsonObject["candidates"]?.jsonArray
             ?.asSequence()
             ?.mapNotNull { it as? JsonObject }
-            ?.firstOrNull { !it.str("id").isNullOrBlank() && !it.str("accesskey").isNullOrBlank() }
+            ?.filter { !it.str("id").isNullOrBlank() && !it.str("accesskey").isNullOrBlank() }
+            ?.firstOrNull { cand ->
+                matchesCatalogLyricsCandidate(query, cand.str("song"), cand.str("singer"))
+            }
     }.getOrNull()
 
     companion object {
@@ -710,39 +722,12 @@ class LrclibProvider(
         return bestPlain?.let(::parseLrclibObject)
     }
 
-    private fun matchesLrclibCandidate(query: LyricsQuery, obj: JsonObject): Boolean {
-        val candTitle = obj.str("trackName") ?: obj.str("track_name")
-        if (!candTitle.isNullOrBlank()) {
-            val qCore = SyncedLyricsParser.normalizeCore(query.title.substringBefore(" - ").ifBlank { query.title })
-            val cCore = SyncedLyricsParser.normalizeCore(candTitle.substringBefore(" - ").ifBlank { candTitle })
-            if (qCore.isNotEmpty()) {
-                val titleOk = cCore == qCore ||
-                    (qCore.length >= 3 && cCore.length >= 3 && (cCore.contains(qCore) || qCore.contains(cCore)))
-                if (!titleOk) return false
-            }
-            if (SyncedLyricsParser.extractVersionWords(query.title) != SyncedLyricsParser.extractVersionWords(candTitle)) {
-                return false
-            }
-        }
-        val candArtist = obj.str("artistName") ?: obj.str("artist_name")
-        val qArtists = SyncedLyricsParser.splitArtistsNormalized(
-            SyncedLyricsParser.cleanArtistForLyrics(query.artist),
+    private fun matchesLrclibCandidate(query: LyricsQuery, obj: JsonObject): Boolean =
+        matchesCatalogLyricsCandidate(
+            query = query,
+            candTitle = obj.str("trackName") ?: obj.str("track_name"),
+            candArtist = obj.str("artistName") ?: obj.str("artist_name"),
         )
-        if (qArtists.isNotEmpty() && !candArtist.isNullOrBlank()) {
-            val cArtists = SyncedLyricsParser.splitArtistsNormalized(
-                SyncedLyricsParser.cleanArtistForLyrics(candArtist),
-            )
-            if (cArtists.isNotEmpty()) {
-                val shared = qArtists.any { qa ->
-                    cArtists.any { ca ->
-                        qa == ca || (qa.length >= 3 && ca.length >= 3 && (qa.contains(ca) || ca.contains(qa)))
-                    }
-                }
-                if (!shared) return false
-            }
-        }
-        return true
-    }
 
     private fun parseLrclibObject(obj: JsonObject): LyricsResult? {
         val synced = obj.str("syncedLyrics")
@@ -826,6 +811,9 @@ class MusixmatchProvider(
         return list.mapNotNull { elem ->
             val track = (elem as? JsonObject)?.get("track") as? JsonObject ?: return@mapNotNull null
             val cid = track.lng("commontrack_id") ?: return@mapNotNull null
+            if (!matchesCatalogLyricsCandidate(query, track.str("track_name"), track.str("artist_name"))) {
+                return@mapNotNull null
+            }
             val lenSec = track.lng("track_length") ?: 0L
             val rich = (track.int("has_richsync") ?: 0) != 0
             val delta = if (targetSec > 0L && lenSec > 0L) abs(targetSec - lenSec) else 0L
@@ -1185,6 +1173,42 @@ class GeniusProvider(
 }
 
 // ---- Shared Result & JSON Helpers -------------------------------------------
+
+private fun matchesCatalogLyricsCandidate(
+    query: LyricsQuery,
+    candTitle: String?,
+    candArtist: String?,
+): Boolean {
+    if (!candTitle.isNullOrBlank()) {
+        val qCore = SyncedLyricsParser.normalizeCore(query.title.substringBefore(" - ").ifBlank { query.title })
+        val cCore = SyncedLyricsParser.normalizeCore(candTitle.substringBefore(" - ").ifBlank { candTitle })
+        if (qCore.isNotEmpty()) {
+            val titleOk = cCore == qCore ||
+                (qCore.length >= 3 && cCore.length >= 3 && (cCore.contains(qCore) || qCore.contains(cCore)))
+            if (!titleOk) return false
+        }
+        if (SyncedLyricsParser.extractVersionWords(query.title) != SyncedLyricsParser.extractVersionWords(candTitle)) {
+            return false
+        }
+    }
+    val qArtists = SyncedLyricsParser.splitArtistsNormalized(
+        SyncedLyricsParser.cleanArtistForLyrics(query.artist),
+    )
+    if (qArtists.isNotEmpty() && !candArtist.isNullOrBlank()) {
+        val cArtists = SyncedLyricsParser.splitArtistsNormalized(
+            SyncedLyricsParser.cleanArtistForLyrics(candArtist),
+        )
+        if (cArtists.isNotEmpty()) {
+            val shared = qArtists.any { qa ->
+                cArtists.any { ca ->
+                    qa == ca || (qa.length >= 3 && ca.length >= 3 && (qa.contains(ca) || ca.contains(qa)))
+                }
+            }
+            if (!shared) return false
+        }
+    }
+    return true
+}
 
 private fun buildResult(source: LyricsSourceId, rawLines: List<LyricLine>): LyricsResult {
     val withBg = SyncedLyricsParser.withBackgroundVocals(rawLines)

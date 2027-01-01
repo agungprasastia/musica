@@ -84,6 +84,7 @@ object HistoryReplayAggregator {
             .take(limit)
 
         data class ArtistAcc(
+            val displayName: String,
             var browseId: String?,
             var count: Int,
             var listenedMs: Long,
@@ -96,7 +97,9 @@ object HistoryReplayAggregator {
         valid.forEach { event ->
             val primary = event.song.artists.firstOrNull()
             val artistName = primary?.name?.takeIf { it.isNotBlank() } ?: event.song.artistText
-            val acc = artistMap.getOrPut(artistName) { ArtistAcc(primary?.browseId, 0, 0L) }
+            val artistKey = primary?.browseId?.takeIf { it.isNotBlank() }
+                ?: artistName.trim().lowercase(java.util.Locale.ROOT)
+            val acc = artistMap.getOrPut(artistKey) { ArtistAcc(artistName, primary?.browseId, 0, 0L) }
             if (acc.browseId == null) {
                 val bid = primary?.browseId?.takeIf { it.isNotBlank() }
                 if (bid != null) acc.browseId = bid
@@ -111,12 +114,12 @@ object HistoryReplayAggregator {
             }
         }
 
-        val topArtists = artistMap.entries
-            .map { (name, acc) ->
+        val topArtists = artistMap.values
+            .map { acc ->
                 val bestVideoId = acc.songPlays.maxByOrNull { it.value }?.key
                 val thumb = bestVideoId?.let { acc.songThumbs[it] } ?: acc.fallbackThumb
                 RankedArtist(
-                    name = name,
+                    name = acc.displayName,
                     browseId = acc.browseId,
                     playCount = acc.count,
                     totalListenedMs = acc.listenedMs,

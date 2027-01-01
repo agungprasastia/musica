@@ -37,6 +37,7 @@ import com.music.musica.core.settings.SettingsStore
 import com.music.musica.data.stream.ChunkedDataSource
 import com.music.musica.data.stream.StreamResolver
 import com.music.musica.playback.MusicaPlaybackService
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
@@ -60,8 +61,13 @@ class MusicaDownloadService : DownloadService(
     R.string.downloads_notification_channel,
     0,
 ) {
-    override fun getDownloadManager(): DownloadManager =
-        (application as MusicaApplication).container.downloadManager
+    override fun getDownloadManager(): DownloadManager {
+        val container = (application as MusicaApplication).container
+        // Ensure DownloadRepository attaches its listener even when MusicaDownloadService starts
+        // in a background process (e.g. PlatformScheduler / reboot) before any UI opens.
+        container.appScope.launch { container.downloadRepository }
+        return container.downloadManager
+    }
 
     override fun getScheduler(): Scheduler? {
         // Media3 1.11.1 DownloadService only calls getScheduler() on API < 31 where background FGS is allowed.

@@ -13,7 +13,13 @@ import com.music.musica.core.model.UserPlaylist
 import com.music.musica.core.network.HttpClients
 import kotlinx.serialization.encodeToString
 
-@Entity(tableName = "songs")
+@Entity(
+    tableName = "songs",
+    indices = [
+        Index(value = ["isLiked", "likedAtMs"]),
+        Index(value = ["isDisliked"]),
+    ],
+)
 data class SongEntity(
     @PrimaryKey val videoId: String,
     val title: String,
@@ -99,7 +105,10 @@ data class PlaylistEntity(
             onDelete = ForeignKey.CASCADE,
         ),
     ],
-    indices = [Index("videoId")],
+    indices = [
+        Index("videoId"),
+        Index(value = ["playlistId", "position"]),
+    ],
 )
 data class PlaylistSongCrossRef(
     val playlistId: String,
@@ -252,7 +261,12 @@ data class CachedLyricsEntity(
     val cachedAtMs: Long = System.currentTimeMillis(),
 )
 
-@Entity(tableName = "downloads")
+@Entity(
+    tableName = "downloads",
+    indices = [
+        Index(value = ["status", "updatedAtMs"]),
+    ],
+)
 data class DownloadEntity(
     @PrimaryKey val videoId: String,
     val status: String = DownloadState.QUEUED.name,

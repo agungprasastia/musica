@@ -155,12 +155,14 @@ class LyricsController(
         singleProviderGeneration.incrementAndGet()
         lyricsJob?.cancel()
         singleProviderJob?.cancel()
-        offsetSaveJob?.cancel()
         resetTranslationState()
         manuallySelectedSource = null
 
         val trackChanged = activeVideoId != song.videoId
         activeVideoId = song.videoId
+        if (!trackChanged) {
+            offsetSaveJob?.cancel()
+        }
         if (trackChanged || forceRefresh) {
             providerResults.clear()
             _providerStatuses.value = emptyMap()
@@ -187,7 +189,12 @@ class LyricsController(
                 forceSource = forceSource,
                 onProviderStatus = { src, status, res ->
                     if (lyricsGeneration.get() == gen && activeVideoId == song.videoId) {
-                        if (res != null) providerResults[src] = res
+                        if (res != null) {
+                            providerResults[src] = res
+                            if (_lyricsState.value is UiState.Loading && manuallySelectedSource == null) {
+                                _lyricsState.value = UiState.Success(res)
+                            }
+                        }
                         _providerStatuses.update { it + (src to status) }
                     }
                 },
@@ -232,11 +239,16 @@ class LyricsController(
 
         // Keep the background multi-provider race (lyricsJob) alive so all other provider
         // chips keep populating while the user auditions this provider (#19).
+        val currentLoaded = (_lyricsState.value as? UiState.Success)?.data
         val cached = providerResults[source]
         if (cached != null) {
             singleProviderJob?.cancel()
             resetTranslationState()
-            val curOffset = (_lyricsState.value as? UiState.Success)?.data?.offsetMs ?: cached.offsetMs
+            val curOffset = if (currentLoaded != null && currentLoaded.source == source) {
+                currentLoaded.offsetMs
+            } else {
+                0L
+            }
             val applied = cached.copy(offsetMs = curOffset)
             _lyricsState.value = UiState.Success(applied)
             scope.launch {
@@ -268,7 +280,12 @@ class LyricsController(
                     return@launch
                 }
                 if (fetched != null) {
-                    val curOffset = (_lyricsState.value as? UiState.Success)?.data?.offsetMs ?: 0L
+                    val activeNow = (_lyricsState.value as? UiState.Success)?.data
+                    val curOffset = when {
+                        activeNow == null -> fetched.offsetMs
+                        activeNow.source == source -> activeNow.offsetMs
+                        else -> 0L
+                    }
                     val applied = fetched.copy(offsetMs = curOffset)
                     providerResults[source] = applied
                     _providerStatuses.update { it + (source to LyricsProviderStatus.FOUND) }
@@ -394,13 +411,12 @@ class LyricsController(
         val clamped = offsetMs.coerceIn(-5_000L, 5_000L)
         val song = playerState.value.currentSong ?: return
         val current = (_lyricsState.value as? UiState.Success)?.data ?: return
-        val expectedGen = lyricsGeneration.get()
+        val targetVideoId = song.videoId
         _lyricsState.value = UiState.Success(current.copy(offsetMs = clamped))
-        offsetSaveJob?.cancel()
         offsetSaveJob = scope.launch {
             offsetSaveMutex.withLock {
-                if (lyricsGeneration.get() == expectedGen && activeVideoId == song.videoId) {
-                    port.saveOffset(song.videoId, clamped)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    port.saveOffset(targetVideoId, clamped)
                 }
             }
         }

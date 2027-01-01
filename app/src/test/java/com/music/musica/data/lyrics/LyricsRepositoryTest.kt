@@ -800,4 +800,39 @@ class LyricsRepositoryTest {
         }
         assertTrue("saveOffset must propagate CancellationException", offsetCancelled)
     }
+
+    @Test
+    fun biniLyricsIdentifyMiss_doesNotCallIdentifyTwiceAndFetchSingleProviderSkipsCacheWrite() = runTest {
+        var identifyCalls = 0
+        val bini = BiniLyricsProvider { _ ->
+            identifyCalls++
+            """{"results":[]}"""
+        }
+        var cacheWrites = 0
+        val lrclib = object : LyricsProvider {
+            override val sourceId = LyricsSourceId.LRCLIB
+            override suspend fun fetch(query: LyricsQuery): LyricsResult =
+                LyricsResult(LyricsSourceId.LRCLIB, listOf(LyricLine(0L, 1_000L, "Hi")), isSynced = true, isWordSynced = false)
+        }
+        val repo = LyricsRepository(
+            providers = listOf(bini, lrclib),
+            cacheWrite = { _, _ -> cacheWrites++ },
+            staggerStepMs = 0L,
+        )
+
+        val query = LyricsQuery("vid_bini_once", "Song", "Artist")
+        repo.fetchLyrics(
+            query = query,
+            enabledSources = setOf(LyricsSourceId.BINI_LYRICS, LyricsSourceId.LRCLIB),
+            priorityOrder = listOf(LyricsSourceId.BINI_LYRICS, LyricsSourceId.LRCLIB),
+            preferWordSynced = true,
+        )
+        assertEquals("BiniLyrics.identify must only be called once on a miss", 1, identifyCalls)
+        assertEquals(1, cacheWrites)
+
+        // Auditioning via fetchSingleProvider must NOT overwrite Room cache before persistSelection
+        val single = repo.fetchSingleProvider(query, LyricsSourceId.LRCLIB)
+        assertTrue(single != null)
+        assertEquals("fetchSingleProvider must not write directly to Room cache", 1, cacheWrites)
+    }
 }

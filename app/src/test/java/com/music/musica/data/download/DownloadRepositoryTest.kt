@@ -757,6 +757,46 @@ class DownloadRepositoryTest {
             assertTrue("Offline track file must be preserved", savedTrack.exists())
         }
     }
+
+    @Test
+    fun reconcile_promotesCompletedAndPreservesFailedFromDownloadIndexWithoutWipingBytes() = runTest {
+        val store = FakeDownloadStore()
+        val cache = FakeDownloadCache()
+        val dispatcher = FakeDownloadDispatcher()
+        val engine = DownloadStateEngine(
+            ioScope = this,
+            dispatchScope = this,
+            store = store,
+            cache = cache,
+            dispatcher = dispatcher,
+            onWarn = {},
+        )
+
+        // Two tracks were QUEUED/DOWNLOADING in Room when app closed; MusicaDownloadService finished one
+        // and failed one in Media3's DownloadIndex (so currentDownloads is empty on next open).
+        store.rows["done_bg"] = DownloadEntity(videoId = "done_bg", status = DownloadState.DOWNLOADING.name, progressPercent = 50)
+        store.rows["fail_bg"] = DownloadEntity(videoId = "fail_bg", status = DownloadState.DOWNLOADING.name, progressPercent = 40)
+        cache.cachedBytes += "done_bg"
+        cache.cachedBytes += "fail_bg"
+
+        engine.reconcile(
+            currentDownloads = emptyList(),
+            indexedDownloads = listOf(
+                DownloadSnapshot("done_bg", Download.STATE_COMPLETED, 100f, 3_500_000L, 3_500_000L),
+                DownloadSnapshot("fail_bg", Download.STATE_FAILED, 40f, 3_000_000L, 1_200_000L),
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(DownloadState.COMPLETED.name, store.rows["done_bg"]?.status)
+        assertEquals(100, store.rows["done_bg"]?.progressPercent)
+        assertTrue("Background-completed audio file must NEVER be deleted", "done_bg" in cache.cachedBytes)
+        assertTrue("Background-completed track must be marked completed in cache", cache.isDownloadCompleted("done_bg"))
+
+        assertEquals(DownloadState.FAILED.name, store.rows["fail_bg"]?.status)
+        assertEquals(40, store.rows["fail_bg"]?.progressPercent)
+        assertTrue("Failed download partial bytes must be preserved for resume", "fail_bg" in cache.cachedBytes)
+    }
 }
 
 private class FakeDownloadStore : DownloadStorePort {

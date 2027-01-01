@@ -387,4 +387,35 @@ class SyncedLyricsParserTest {
         // not the opening line, so nothing is removed.
         assertEquals(lines.map { it.text }, stripped.map { it.text })
     }
+
+    @Test
+    fun parseLrc_appliesOffsetHeaderTagAndClampsAtZero() {
+        val raw = """
+            [offset:+500]
+            [00:01.00]First line
+            [00:00.20]Very early
+        """.trimIndent()
+        val lines = SyncedLyricsParser.parseLrc(raw)
+        assertEquals(2, lines.size)
+        assertEquals(0L, lines[0].startMs)
+        assertEquals("Very early", lines[0].text)
+        assertEquals(500L, lines[1].startMs)
+        assertEquals("First line", lines[1].text)
+    }
+
+    @Test
+    fun parseQrc_linearScannerAvoidsQuadraticReDoSOnLongMalformedLines() {
+        val payloads = listOf(
+            "[0,1000]" + "a".repeat(60_000),
+            "[0,1000]" + "a".repeat(60_000) + "(notdigits)",
+            "[0,1000]" + "(".repeat(60_000),
+        )
+        for (payload in payloads) {
+            val start = System.currentTimeMillis()
+            val parsed = SyncedLyricsParser.parseProviderPayload(payload)
+            val elapsed = System.currentTimeMillis() - start
+            assertTrue("QRC parsing on 60KB malformed line must stay linear (<500ms), took ${elapsed}ms", elapsed < 500L)
+            assertEquals(1, parsed.size)
+        }
+    }
 }

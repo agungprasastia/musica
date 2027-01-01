@@ -91,12 +91,26 @@ class LastPlayedStore internal constructor(
             storageFile.parentFile?.mkdirs()
             val payload = HttpClients.json.encodeToString(bounded)
             val tmpFile = File(storageFile.parentFile, "${storageFile.name}.tmp")
-            tmpFile.writeText(payload, Charsets.UTF_8)
+            java.io.FileOutputStream(tmpFile).use { fos ->
+                fos.write(payload.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                try {
+                    fos.fd.sync()
+                } catch (_: Throwable) {
+                }
+            }
             if (!tmpFile.renameTo(storageFile)) {
                 // On platforms where renameTo does not overwrite an existing destination
                 if (storageFile.exists()) storageFile.delete()
                 if (!tmpFile.renameTo(storageFile)) {
-                    storageFile.writeText(payload, Charsets.UTF_8)
+                    java.io.FileOutputStream(storageFile).use { fos ->
+                        fos.write(payload.toByteArray(Charsets.UTF_8))
+                        fos.flush()
+                        try {
+                            fos.fd.sync()
+                        } catch (_: Throwable) {
+                        }
+                    }
                     tmpFile.delete()
                 }
             }

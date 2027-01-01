@@ -233,11 +233,17 @@ class DownloadRepository(
                 attachDownloadManagerIfNeeded()
             }
             // Single shared observer keeps AudioCacheProvider and downloadedIds synchronized without
-            // running disk stat() side effects inside every downstream Flow collector.
+            // re-stat'ing hundreds of already-verified files on every incremental completion.
             db.downloadDao().observeCompletedIds()
                 .distinctUntilChanged()
                 .collect { ids ->
-                    val verified = ids.filter { cacheProvider.hasCachedDownloadBytes(it) }.toSet()
+                    val currentVerified = _verifiedDownloadedIds.value
+                    val verified = HashSet<String>(ids.size)
+                    for (id in ids) {
+                        if (id in currentVerified || cacheProvider.hasCachedDownloadBytes(id)) {
+                            verified += id
+                        }
+                    }
                     cacheProvider.syncCompletedIds(verified)
                     _verifiedDownloadedIds.value = verified
                 }
@@ -290,7 +296,22 @@ class DownloadRepository(
     }
 
     private fun reconcileFromManager(manager: DownloadManager) {
-        engine.reconcile(manager.currentDownloads.map { it.toSnapshot() })
+        val currentSnapshots = manager.currentDownloads.map { it.toSnapshot() }
+        scope.launch {
+            val indexedSnapshots = runCatching {
+                val list = mutableListOf<DownloadSnapshot>()
+                manager.downloadIndex.getDownloads().use { cursor ->
+                    while (cursor.moveToNext()) {
+                        list += cursor.download.toSnapshot()
+                    }
+                }
+                list
+            }.getOrDefault(emptyList())
+            engine.reconcile(
+                currentDownloads = currentSnapshots,
+                indexedDownloads = indexedSnapshots,
+            )
+        }
     }
 
     private fun ensureProgressTicker(manager: DownloadManager) {

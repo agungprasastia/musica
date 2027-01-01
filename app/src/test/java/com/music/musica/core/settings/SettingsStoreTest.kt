@@ -251,7 +251,7 @@ class SettingsStoreTest {
                 throw IOException("Read-only")
         }
 
-        val store = SettingsStore(flakyDataStore, wifiOnlyMirror = mirror)
+        val store = SettingsStore(flakyDataStore, wifiOnlyMirror = mirror, maxIoReadRetries = 0)
         val emitted = mutableListOf<UserSettings>()
         store.settings.collect { emitted += it }
 
@@ -259,5 +259,46 @@ class SettingsStoreTest {
         assertTrue("First persisted emission sets mirror = true", emitted[0].wifiOnlyDownloads)
         assertTrue("Transient IOException must keep mirrored wifiOnlyDownloads=true instead of failing open", emitted[1].wifiOnlyDownloads)
         assertTrue("Transient IOException must NOT clobber persisted wifiOnlyMirror with false", store.readWifiOnlyDownloadsSync())
+    }
+
+    @Test
+    fun transientIoException_recoversAutomaticallyWhenSubsequentReadSucceeds() = runTest {
+        val prefsKey = androidx.datastore.preferences.core.booleanPreferencesKey("frosted_glass")
+        var attempt = 0
+        val recoveringDataStore = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = flow {
+                attempt++
+                if (attempt == 1) {
+                    throw IOException("Transient disk error")
+                }
+                emit(androidx.datastore.preferences.core.preferencesOf(prefsKey to false))
+            }
+
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+                throw UnsupportedOperationException()
+        }
+
+        val store = SettingsStore(recoveringDataStore, maxIoReadRetries = 2, ioRetryDelayMs = 0L)
+        val emitted = mutableListOf<UserSettings>()
+        store.settings.collect { emitted += it }
+
+        assertEquals(2, emitted.size)
+        assertTrue("Fallback emitted during transient IOException", emitted[0].frostedGlassEnabled)
+        assertFalse("Recovered emission must restore persisted setting", emitted[1].frostedGlassEnabled)
+    }
+
+    @Test
+    fun floatSettings_sanitizeNaNAndInfinityInsteadOfBypassingClamps() = runTest {
+        val store = SettingsStore(FakePreferencesDataStore())
+        store.setPlaybackSpeed(Float.NaN)
+        store.setEqualizerBalance(Float.POSITIVE_INFINITY)
+        store.setEqualizerBands(listOf(Float.NaN, Float.NEGATIVE_INFINITY, 3f, 0f, 0f, 0f, 0f))
+
+        val loaded = store.settings.first()
+        assertEquals(1.0f, loaded.playbackSpeed, 0.001f)
+        assertEquals(0.0f, loaded.equalizerBalance, 0.001f)
+        assertEquals(0.0f, loaded.equalizerBands[0], 0.001f)
+        assertEquals(0.0f, loaded.equalizerBands[1], 0.001f)
+        assertEquals(3.0f, loaded.equalizerBands[2], 0.001f)
     }
 }

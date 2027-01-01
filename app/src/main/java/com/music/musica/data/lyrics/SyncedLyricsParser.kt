@@ -35,10 +35,10 @@ object SyncedLyricsParser {
     )
 
     private val LINE_TAG_REGEX = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
+    private val LRC_OFFSET_TAG_REGEX = Regex("""(?i)^\[offset:\s*([+-]?\d+)\s*]$""")
     private val WORD_TAG_REGEX = Regex("""<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>([^<]*)""")
     private val QRC_LINE_REGEX = Regex("""^\[(\d+),(\d+)](.+)$""", RegexOption.MULTILINE)
-    private val QRC_PREFIX_TOKEN = Regex("""\((\d+),(\d+)(?:,\d+)?\)([^()\r\n]+)""")
-    private val QRC_SUFFIX_TOKEN = Regex("""([^()\r\n]+)\((\d+),(\d+)(?:,\d+)?\)""")
+    private val QRC_TIMING_TOKEN = Regex("""\((\d+),(\d+)(?:,\d+)?\)""")
     private val QRC_LYRIC_CONTENT_ATTR = Regex("""LyricContent="([^"]+)"""")
 
     private val BRACKET_FEAT_REGEX = Regex("""(?i)\s*[\[(](?:feat\.?|ft\.?|featuring|with)\s+[^)\]]+[)\]]""")
@@ -282,10 +282,16 @@ object SyncedLyricsParser {
         if (raw.isBlank()) return emptyList()
         val pending = mutableListOf<PendingLrcLine>()
         val closingMarks = mutableListOf<Long>()
+        var lrcOffsetMs = 0L
 
         raw.lineSequence().forEach { rawLine ->
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) return@forEach
+
+            LRC_OFFSET_TAG_REGEX.matchEntire(trimmed)?.let { m ->
+                lrcOffsetMs = (m.groupValues[1].toLongOrNull() ?: 0L).coerceIn(-60_000L, 60_000L)
+                return@forEach
+            }
 
             val firstMatch = LINE_TAG_REGEX.find(trimmed) ?: return@forEach
             if (firstMatch.range.first != 0) return@forEach
@@ -301,15 +307,16 @@ object SyncedLyricsParser {
             // Bare timestamp line acts as explicit end-of-phrase / instrumental gap marker
             if (rawBody.isEmpty()) {
                 lineMatches.forEach { m ->
-                    closingMarks += toMillis(m.groupValues[1], m.groupValues[2], m.groupValues[3])
+                    closingMarks += (toMillis(m.groupValues[1], m.groupValues[2], m.groupValues[3]) - lrcOffsetMs)
+                        .coerceAtLeast(0L)
                 }
                 return@forEach
             }
 
-            val lineTimes = lineMatches.map { m ->
+            val rawLineTimes = lineMatches.map { m ->
                 toMillis(m.groupValues[1], m.groupValues[2], m.groupValues[3])
             }
-            val enhanced = parseEnhancedWordsWithEnd(rawBody, lineTimes = lineTimes)
+            val enhanced = parseEnhancedWordsWithEnd(rawBody, lineTimes = rawLineTimes)
             val cleanText = if (enhanced.words.isNotEmpty()) {
                 buildWordText(enhanced.words)
             } else {
@@ -318,17 +325,18 @@ object SyncedLyricsParser {
             if (cleanText.isEmpty()) return@forEach
 
             val firstWordStart = enhanced.words.firstOrNull()?.startMs
-            val anchorMs = if (firstWordStart != null && lineTimes.size > 1) {
-                lineTimes.minByOrNull { abs(it - firstWordStart) } ?: lineTimes.first()
+            val anchorMs = if (firstWordStart != null && rawLineTimes.size > 1) {
+                rawLineTimes.minByOrNull { abs(it - firstWordStart) } ?: rawLineTimes.first()
             } else {
-                lineTimes.first()
+                rawLineTimes.first()
             }
 
-            lineTimes.forEach { startMs ->
+            rawLineTimes.forEach { rawStartMs ->
+                val startMs = (rawStartMs - lrcOffsetMs).coerceAtLeast(0L)
                 val shiftedWords = if (enhanced.words.isEmpty()) {
                     emptyList()
                 } else {
-                    val deltaMs = startMs - anchorMs
+                    val deltaMs = (rawStartMs - anchorMs) - lrcOffsetMs
                     if (deltaMs == 0L) enhanced.words else shiftWords(enhanced.words, deltaMs)
                 }
                 val explicitEnd = if (enhanced.hasExplicitClosingTag) {
@@ -451,28 +459,7 @@ object SyncedLyricsParser {
             val body = decodeHtmlEntities(match.groupValues[3])
             val lineEnd = (lineStart + lineDur).coerceAtLeast(lineStart)
 
-            val prefixMatches = QRC_PREFIX_TOKEN.findAll(body).toList()
-            val suffixMatches = QRC_SUFFIX_TOKEN.findAll(body).toList()
-            val prefixChars = prefixMatches.sumOf { it.groupValues[3].length }
-            val suffixChars = suffixMatches.sumOf { it.groupValues[1].length }
-
-            val runs = if (prefixChars >= suffixChars && prefixMatches.isNotEmpty()) {
-                prefixMatches.mapNotNull { m ->
-                    val s = m.groupValues[1].toLongOrNull() ?: return@mapNotNull null
-                    val d = m.groupValues[2].toLongOrNull() ?: 0L
-                    val t = m.groupValues[3]
-                    if (t.isEmpty()) null else TimedRun(s, (s + d).coerceAtLeast(s), t)
-                }
-            } else if (suffixMatches.isNotEmpty()) {
-                suffixMatches.mapNotNull { m ->
-                    val t = m.groupValues[1]
-                    val s = m.groupValues[2].toLongOrNull() ?: return@mapNotNull null
-                    val d = m.groupValues[3].toLongOrNull() ?: 0L
-                    if (t.isEmpty()) null else TimedRun(s, (s + d).coerceAtLeast(s), t)
-                }
-            } else {
-                emptyList()
-            }
+            val runs = parseQrcRunsLinear(body)
 
             if (runs.isNotEmpty()) {
                 val words = wordsFromRuns(runs, spacingIsExplicit = false)
@@ -499,6 +486,63 @@ object SyncedLyricsParser {
             }
         }
         return normalizeEndTimes(lines.sortedBy { it.startMs })
+    }
+
+    /**
+     * Strictly O(N) QRC/YRC token extractor. Anchoring regex matching on literal `'('`
+     * avoids quadratic start-index scanning on long malformed lines without timing tags.
+     */
+    private fun parseQrcRunsLinear(body: String): List<TimedRun> {
+        if ('(' !in body) return emptyList()
+        val tags = QRC_TIMING_TOKEN.findAll(body).toList()
+        if (tags.isEmpty()) return emptyList()
+
+        val prefixRuns = ArrayList<TimedRun>(tags.size)
+        val suffixRuns = ArrayList<TimedRun>(tags.size)
+        var prefixChars = 0
+        var suffixChars = 0
+
+        for (i in tags.indices) {
+            val tag = tags[i]
+            val start = tag.groupValues[1].toLongOrNull() ?: continue
+            val dur = tag.groupValues[2].toLongOrNull() ?: 0L
+            val end = (start + dur).coerceAtLeast(start)
+
+            // Prefix format: (start,dur)text
+            val afterStart = tag.range.last + 1
+            var afterEnd = afterStart
+            while (afterEnd < body.length) {
+                val c = body[afterEnd]
+                if (c == '(' || c == ')' || c == '\r' || c == '\n') break
+                afterEnd++
+            }
+            if (afterEnd > afterStart) {
+                val t = body.substring(afterStart, afterEnd)
+                prefixChars += t.length
+                prefixRuns += TimedRun(start, end, t)
+            }
+
+            // Suffix format: text(start,dur)
+            val prevLimit = if (i == 0) 0 else tags[i - 1].range.last + 1
+            val beforeEnd = tag.range.first
+            var beforeStart = beforeEnd
+            while (beforeStart > prevLimit) {
+                val c = body[beforeStart - 1]
+                if (c == '(' || c == ')' || c == '\r' || c == '\n') break
+                beforeStart--
+            }
+            if (beforeEnd > beforeStart) {
+                val t = body.substring(beforeStart, beforeEnd)
+                suffixChars += t.length
+                suffixRuns += TimedRun(start, end, t)
+            }
+        }
+
+        return when {
+            prefixChars >= suffixChars && prefixRuns.isNotEmpty() -> prefixRuns
+            suffixRuns.isNotEmpty() -> suffixRuns
+            else -> emptyList()
+        }
     }
 
     // ---- Apple Music TTML Parser (Syllables + x-bg + Duet Agents) -----------

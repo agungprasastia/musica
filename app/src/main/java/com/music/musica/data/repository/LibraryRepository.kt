@@ -25,6 +25,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import java.util.Calendar
 import java.util.UUID
@@ -251,10 +253,12 @@ class LibraryRepository internal constructor(
 
     private val accountGeneration = AtomicLong(0L)
     private val toggleGenSeq = AtomicLong(0L)
+    private val syncMutex = kotlinx.coroutines.sync.Mutex()
     private val songToggleGen = ConcurrentHashMap<String, Long>()
     private val artistToggleGen = ConcurrentHashMap<String, Long>()
     private val collectionToggleGen = ConcurrentHashMap<String, Long>()
     private val playlistMutationGen = ConcurrentHashMap<String, Long>()
+    private val addedCrossRefGen = ConcurrentHashMap<Pair<String, String>, Long>()
 
     // Per-playlist generation of the last sync that replaced the stored
     // remoteSongCount with a server-reported total. Add/remove operations
@@ -587,8 +591,8 @@ class LibraryRepository internal constructor(
      *   [clearSignedInAccountData] / account switch (#10, L-16).
      * - Guarded by per-item optimistic toggle generations so in-flight user taps are never clobbered.
      */
-    suspend fun syncFromYouTubeMusic() {
-        if (!isSignedIn()) return
+    suspend fun syncFromYouTubeMusic() = syncMutex.withLock {
+        if (!isSignedIn()) return@withLock
         val syncAccountGen = accountGeneration.get()
         // Capture baseline once before any remote sync section starts so optimistic user taps
         // (like/dislike/subscribe/save) made while an earlier section is in flight are never clobbered.
@@ -604,8 +608,8 @@ class LibraryRepository internal constructor(
             var cont: String? = null
             var pages = 0
             var reachedEnd = false
-            while (pages < MAX_SYNC_PAGES) {
-                if (!isSyncStillCurrent()) return
+            while (pages < MAX_LIKED_SYNC_PAGES) {
+                if (!isSyncStillCurrent()) return@withLock
                 val batchRes = remote.loadLikedSongs(cont)
                 val pair = batchRes.getOrNull() ?: break
                 liked += pair.first
@@ -622,7 +626,7 @@ class LibraryRepository internal constructor(
                 cont = rawNext
             }
 
-            if (!isSyncStillCurrent()) return
+            if (!isSyncStillCurrent()) return@withLock
             val now = clockMs()
             val remoteLikedIds = liked.mapTo(HashSet(liked.size)) { it.videoId }
             store.withTransaction {
@@ -655,7 +659,7 @@ class LibraryRepository internal constructor(
             Log.w(TAG, "YTM liked songs sync failed: ${err.message}")
         }
 
-        if (!isSyncStillCurrent()) return
+        if (!isSyncStillCurrent()) return@withLock
 
         // 2. Pull Saved Albums
         try {
@@ -697,7 +701,7 @@ class LibraryRepository internal constructor(
             Log.w(TAG, "YTM saved albums sync failed: ${err.message}")
         }
 
-        if (!isSyncStillCurrent()) return
+        if (!isSyncStillCurrent()) return@withLock
 
         // 3. Pull Subscribed Artists
         try {
@@ -737,7 +741,7 @@ class LibraryRepository internal constructor(
             Log.w(TAG, "YTM subscribed artists sync failed: ${err.message}")
         }
 
-        if (!isSyncStillCurrent()) return
+        if (!isSyncStillCurrent()) return@withLock
 
         // 4. Pull Remote YTM Playlists
         try {
@@ -976,13 +980,16 @@ class LibraryRepository internal constructor(
         var addedPosition = 0
         var assignedThumbnail: String? = null
         var countSyncGenAtAdd = 0L
+        var addOpGen = 0L
         val remoteTarget = store.withTransaction {
             val playlist = findPlaylistNormalized(playlistId) ?: return@withTransaction null
             targetId = playlist.playlistId
             // Register the addition like rename/delete/remove do, so a sync
             // already in flight cannot overwrite the incremented count with
             // its stale server total.
-            playlistMutationGen[targetId] = toggleGenSeq.incrementAndGet()
+            addOpGen = toggleGenSeq.incrementAndGet()
+            playlistMutationGen[targetId] = addOpGen
+            addedCrossRefGen[targetId to song.videoId] = addOpGen
             countSyncGenAtAdd = playlistCountSyncGen[targetId] ?: 0L
             previousPlaylist = playlist
             previousRef = store.getCrossRef(targetId, song.videoId)
@@ -1018,9 +1025,16 @@ class LibraryRepository internal constructor(
                 song.videoId,
             )
             if (!remoteOk) {
-                if (accountGeneration.get() == opAccountGen) {
+                if (accountGeneration.get() == opAccountGen &&
+                    addedCrossRefGen[targetId to song.videoId] == addOpGen
+                ) {
                     store.withTransaction {
-                        if (accountGeneration.get() != opAccountGen) return@withTransaction
+                        if (accountGeneration.get() != opAccountGen ||
+                            addedCrossRefGen[targetId to song.videoId] != addOpGen
+                        ) {
+                            return@withTransaction
+                        }
+                        addedCrossRefGen.remove(targetId to song.videoId, addOpGen)
                         // Guard against concurrent playlist deletion (prevents FK crash & resurrection)
                         // and preserve any newer title/pin mutations instead of overwriting with previousPlaylist.
                         val currentPlaylist = store.getPlaylist(targetId) ?: return@withTransaction
@@ -1059,10 +1073,19 @@ class LibraryRepository internal constructor(
                 }
                 return false
             }
-            if (!returnedSetVideoId.isNullOrBlank() && accountGeneration.get() == opAccountGen) {
+            if (!returnedSetVideoId.isNullOrBlank() &&
+                accountGeneration.get() == opAccountGen &&
+                addedCrossRefGen[targetId to song.videoId] == addOpGen
+            ) {
                 store.withTransaction {
-                    if (accountGeneration.get() != opAccountGen) return@withTransaction
+                    if (accountGeneration.get() != opAccountGen ||
+                        addedCrossRefGen[targetId to song.videoId] != addOpGen
+                    ) {
+                        return@withTransaction
+                    }
+                    addedCrossRefGen.remove(targetId to song.videoId, addOpGen)
                     if (store.getPlaylist(targetId) == null) return@withTransaction
+                    if (store.getCrossRef(targetId, song.videoId) == null) return@withTransaction
                     store.addSongToPlaylist(
                         PlaylistSongCrossRef(
                             playlistId = targetId,
@@ -1072,6 +1095,8 @@ class LibraryRepository internal constructor(
                         ),
                     )
                 }
+            } else {
+                addedCrossRefGen.remove(targetId to song.videoId, addOpGen)
             }
         }
         return true
@@ -1136,6 +1161,8 @@ class LibraryRepository internal constructor(
                 inFlightKey = key
                 opMutationGen = toggleGenSeq.incrementAndGet()
                 playlistMutationGen[targetId] = opMutationGen
+                // Removing this song supersedes any in-flight addSongToPlaylist rollback or setVideoId writeback.
+                addedCrossRefGen.remove(targetId to song.videoId)
                 countSyncGenAtRemove = playlistCountSyncGen[targetId] ?: 0L
                 // Delete the local cross-ref only when it describes the
                 // clicked instance. When both ids are known and differ, the
@@ -1339,6 +1366,7 @@ class LibraryRepository internal constructor(
     private companion object {
         const val TAG = "MusicaLibrary"
         const val MAX_SYNC_PAGES = 20
+        const val MAX_LIKED_SYNC_PAGES = 150
         const val MAX_SEARCH_HISTORY_ENTRIES = 100
     }
 }
