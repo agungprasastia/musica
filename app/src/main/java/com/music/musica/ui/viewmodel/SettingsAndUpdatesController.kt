@@ -396,16 +396,6 @@ class SettingsAndUpdatesController(
 
     suspend fun exportFullBackupJson(): String = port.exportFullBackupJson(port.settings.value)
 
-    suspend fun importBackupJson(
-        raw: String,
-        mode: BackupImportMode = BackupImportMode.MERGE,
-    ): BackupImportResult {
-        val prevLanguage = port.settings.value.appLanguage
-        val result = withContext(ioDispatcher) { port.importBackupJson(raw, mode) }
-        handlePostBackupImport(result, mode, prevLanguage)
-        return result
-    }
-
     suspend fun importParsedBackup(
         parsed: ParsedBackup,
         mode: BackupImportMode = BackupImportMode.MERGE,

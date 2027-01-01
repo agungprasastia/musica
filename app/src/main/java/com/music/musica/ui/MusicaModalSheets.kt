@@ -84,6 +84,7 @@ internal fun MusicaModalSheetsHost(
     availableUpdate: UpdateInfo?,
     updateDownloadState: UpdateDownloadState,
     showUpdateDialog: Boolean,
+    pendingBackupImport: ParsedBackup.FullV2?,
     audioOutputSnapshot: AudioOutputSnapshot,
     activeOverlayHazeState: HazeState?,
     onCollapseNowPlaying: () -> Unit,
@@ -97,6 +98,67 @@ internal fun MusicaModalSheetsHost(
     val context = LocalContext.current
     val resources = LocalResources.current
     val navigator = vm.navigator
+
+    fun playBrowseTarget(target: com.music.musica.ui.components.BrowseActionTarget, shuffled: Boolean) {
+        vm.playBrowseTarget(target, shuffled = shuffled) { ok ->
+            if (!ok) onShowSnackbar(resources.getString(R.string.toast_no_tracks_found), null, null)
+        }
+    }
+
+    fun queueBrowseTarget(target: com.music.musica.ui.components.BrowseActionTarget, playNext: Boolean) {
+        vm.queueBrowseTarget(target, playNext = playNext) { ok ->
+            val msg = when {
+                !ok -> R.string.toast_no_tracks_found
+                playNext -> R.string.toast_added_play_next
+                else -> R.string.toast_added_queue
+            }
+            onShowSnackbar(resources.getString(msg), null, null)
+        }
+    }
+
+    fun toggleBrowseSaveOrSubscribe(target: com.music.musica.ui.components.BrowseActionTarget) {
+        if (target.type == BrowseType.ARTIST) {
+            val wasSub = target.browseId in subscribedArtistIds
+            vm.toggleArtistSubscribed(target.browseId, target.title, target.thumbnailUrl)
+            val msg = if (wasSub) R.string.toast_unsubscribed else R.string.toast_subscribed
+            onShowSnackbar(resources.getString(msg), null, null)
+        } else {
+            val wasSaved = target.browseId in savedCollectionIds
+            vm.toggleSaveCollection(
+                target.browseId,
+                target.type,
+                target.title,
+                target.subtitle,
+                target.thumbnailUrl,
+            )
+            val msg = if (wasSaved) R.string.toast_removed_library else R.string.toast_saved_library
+            onShowSnackbar(resources.getString(msg), null, null)
+        }
+    }
+
+    fun downloadBrowseTarget(target: com.music.musica.ui.components.BrowseActionTarget) {
+        onRequestNotificationsOnce()
+        vm.downloadBrowseTarget(target) { ok ->
+            val msg = if (ok) R.string.toast_download_started else R.string.toast_no_tracks_found
+            onShowSnackbar(resources.getString(msg), null, null)
+        }
+    }
+
+    fun shareBrowseTarget(target: com.music.musica.ui.components.BrowseActionTarget) {
+        val shareUrl = when {
+            target.type == BrowseType.PLAYLIST ->
+                "https://music.youtube.com/playlist?list=${target.browseId.removePrefix("VL")}"
+            target.type == BrowseType.ARTIST ->
+                "https://music.youtube.com/channel/${target.browseId}"
+            else ->
+                "https://music.youtube.com/browse/${target.browseId}"
+        }
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "${target.title}\n$shareUrl")
+        }
+        context.startActivity(Intent.createChooser(shareIntent, target.title))
+    }
 
     overlay.actionMenuSong?.let { song ->
         val lyricsStateForBadge by vm.lyricsState.collectAsStateWithLifecycle()
@@ -187,75 +249,15 @@ internal fun MusicaModalSheetsHost(
             isSavedOrSubscribed = isSavedOrSubscribed,
             hazeState = activeOverlayHazeState,
             onDismiss = { overlay.browseActionTarget = null },
-            onPlay = {
-                vm.playBrowseTarget(target, shuffled = false) { ok ->
-                    if (!ok) {
-                        onShowSnackbar(resources.getString(R.string.toast_no_tracks_found), null, null)
-                    }
-                }
-            },
-            onShuffle = {
-                vm.playBrowseTarget(target, shuffled = true) { ok ->
-                    if (!ok) {
-                        onShowSnackbar(resources.getString(R.string.toast_no_tracks_found), null, null)
-                    }
-                }
-            },
-            onPlayNext = {
-                vm.queueBrowseTarget(target, playNext = true) { ok ->
-                    val msg = if (ok) R.string.toast_added_play_next else R.string.toast_no_tracks_found
-                    onShowSnackbar(resources.getString(msg), null, null)
-                }
-            },
-            onAddToQueue = {
-                vm.queueBrowseTarget(target, playNext = false) { ok ->
-                    val msg = if (ok) R.string.toast_added_queue else R.string.toast_no_tracks_found
-                    onShowSnackbar(resources.getString(msg), null, null)
-                }
-            },
-            onToggleSaveOrSubscribe = {
-                if (target.type == BrowseType.ARTIST) {
-                    val wasSub = target.browseId in subscribedArtistIds
-                    vm.toggleArtistSubscribed(target.browseId, target.title, target.thumbnailUrl)
-                    val msg = if (wasSub) R.string.toast_unsubscribed else R.string.toast_subscribed
-                    onShowSnackbar(resources.getString(msg), null, null)
-                } else {
-                    val wasSaved = target.browseId in savedCollectionIds
-                    vm.toggleSaveCollection(
-                        target.browseId,
-                        target.type,
-                        target.title,
-                        target.subtitle,
-                        target.thumbnailUrl,
-                    )
-                    val msg = if (wasSaved) R.string.toast_removed_library else R.string.toast_saved_library
-                    onShowSnackbar(resources.getString(msg), null, null)
-                }
-            },
+            onPlay = { playBrowseTarget(target, shuffled = false) },
+            onShuffle = { playBrowseTarget(target, shuffled = true) },
+            onPlayNext = { queueBrowseTarget(target, playNext = true) },
+            onAddToQueue = { queueBrowseTarget(target, playNext = false) },
+            onToggleSaveOrSubscribe = { toggleBrowseSaveOrSubscribe(target) },
             onDownloadAll = if (target.type != BrowseType.ARTIST) {
-                {
-                    onRequestNotificationsOnce()
-                    vm.downloadBrowseTarget(target) { ok ->
-                        val msg = if (ok) R.string.toast_download_started else R.string.toast_no_tracks_found
-                        onShowSnackbar(resources.getString(msg), null, null)
-                    }
-                }
+                { downloadBrowseTarget(target) }
             } else null,
-            onShare = {
-                val shareUrl = when {
-                    target.type == BrowseType.PLAYLIST ->
-                        "https://music.youtube.com/playlist?list=${target.browseId.removePrefix("VL")}"
-                    target.type == BrowseType.ARTIST ->
-                        "https://music.youtube.com/channel/${target.browseId}"
-                    else ->
-                        "https://music.youtube.com/browse/${target.browseId}"
-                }
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, "${target.title}\n$shareUrl")
-                }
-                context.startActivity(Intent.createChooser(shareIntent, target.title))
-            },
+            onShare = { shareBrowseTarget(target) },
             onTogglePinPlaylist = target.userPlaylist?.let { pl ->
                 { vm.togglePlaylistPin(pl.playlistId) }
             },
@@ -449,7 +451,6 @@ internal fun MusicaModalSheetsHost(
         }
     }
 
-    val pendingBackupImport by vm.pendingBackupImport.collectAsStateWithLifecycle()
     pendingBackupImport?.let { pending ->
         val preview = pending.data
         LiquidGlassDialog(
@@ -526,11 +527,12 @@ internal fun MusicaModalSheetsHost(
             onOpenReleasePage = {
                 vm.dismissUpdateDialog()
                 if (com.music.musica.data.update.AppUpdateChecker.isTrustedReleasePageUrl(availableUpdate.releaseUrl)) {
-                    runCatching {
+                    try {
                         context.startActivity(
                             Intent(Intent.ACTION_VIEW, availableUpdate.releaseUrl.toUri())
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                         )
+                    } catch (_: Throwable) {
                     }
                 }
             },
@@ -694,11 +696,7 @@ internal fun MusicaModalSheetsHost(
                     accent = true,
                     onClick = {
                         overlay.heldMenu.dismiss()
-                        vm.playBrowseTarget(browse, shuffled = false) { ok ->
-                            if (!ok) {
-                                onShowSnackbar(resources.getString(R.string.toast_no_tracks_found), null, null)
-                            }
-                        }
+                        playBrowseTarget(browse, shuffled = false)
                     },
                 )
                 HeldMenuActionRow(
@@ -706,11 +704,7 @@ internal fun MusicaModalSheetsHost(
                     icon = Icons.Rounded.Shuffle,
                     onClick = {
                         overlay.heldMenu.dismiss()
-                        vm.playBrowseTarget(browse, shuffled = true) { ok ->
-                            if (!ok) {
-                                onShowSnackbar(resources.getString(R.string.toast_no_tracks_found), null, null)
-                            }
-                        }
+                        playBrowseTarget(browse, shuffled = true)
                     },
                 )
                 HeldMenuActionRow(
@@ -718,10 +712,7 @@ internal fun MusicaModalSheetsHost(
                     icon = Icons.Rounded.QueuePlayNext,
                     onClick = {
                         overlay.heldMenu.dismiss()
-                        vm.queueBrowseTarget(browse, playNext = true) { ok ->
-                            val msg = if (ok) R.string.toast_added_play_next else R.string.toast_no_tracks_found
-                            onShowSnackbar(resources.getString(msg), null, null)
-                        }
+                        queueBrowseTarget(browse, playNext = true)
                     },
                 )
                 HeldMenuActionRow(
@@ -729,10 +720,7 @@ internal fun MusicaModalSheetsHost(
                     icon = Icons.AutoMirrored.Rounded.QueueMusic,
                     onClick = {
                         overlay.heldMenu.dismiss()
-                        vm.queueBrowseTarget(browse, playNext = false) { ok ->
-                            val msg = if (ok) R.string.toast_added_queue else R.string.toast_no_tracks_found
-                            onShowSnackbar(resources.getString(msg), null, null)
-                        }
+                        queueBrowseTarget(browse, playNext = false)
                     },
                 )
                 HeldMenuDivider()
@@ -755,23 +743,7 @@ internal fun MusicaModalSheetsHost(
                         accent = isSavedOrSub,
                         onClick = {
                             overlay.heldMenu.dismiss()
-                            if (isArtist) {
-                                val wasSub = browse.browseId in subscribedArtistIds
-                                vm.toggleArtistSubscribed(browse.browseId, browse.title, browse.thumbnailUrl)
-                                val msg = if (wasSub) R.string.toast_unsubscribed else R.string.toast_subscribed
-                                onShowSnackbar(resources.getString(msg), null, null)
-                            } else {
-                                val wasSaved = browse.browseId in savedCollectionIds
-                                vm.toggleSaveCollection(
-                                    browse.browseId,
-                                    browse.type,
-                                    browse.title,
-                                    browse.subtitle,
-                                    browse.thumbnailUrl,
-                                )
-                                val msg = if (wasSaved) R.string.toast_removed_library else R.string.toast_saved_library
-                                onShowSnackbar(resources.getString(msg), null, null)
-                            }
+                            toggleBrowseSaveOrSubscribe(browse)
                         },
                     )
                 }
@@ -781,11 +753,7 @@ internal fun MusicaModalSheetsHost(
                         icon = Icons.Rounded.Download,
                         onClick = {
                             overlay.heldMenu.dismiss()
-                            onRequestNotificationsOnce()
-                            vm.downloadBrowseTarget(browse) { ok ->
-                                val msg = if (ok) R.string.toast_download_started else R.string.toast_no_tracks_found
-                                onShowSnackbar(resources.getString(msg), null, null)
-                            }
+                            downloadBrowseTarget(browse)
                         },
                     )
                 }
@@ -794,19 +762,7 @@ internal fun MusicaModalSheetsHost(
                     icon = Icons.Rounded.Share,
                     onClick = {
                         overlay.heldMenu.dismiss()
-                        val shareUrl = when {
-                            browse.type == BrowseType.PLAYLIST ->
-                                "https://music.youtube.com/playlist?list=${browse.browseId.removePrefix("VL")}"
-                            browse.type == BrowseType.ARTIST ->
-                                "https://music.youtube.com/channel/${browse.browseId}"
-                            else ->
-                                "https://music.youtube.com/browse/${browse.browseId}"
-                        }
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "${browse.title}\n$shareUrl")
-                        }
-                        context.startActivity(Intent.createChooser(shareIntent, browse.title))
+                        shareBrowseTarget(browse)
                     },
                 )
             }

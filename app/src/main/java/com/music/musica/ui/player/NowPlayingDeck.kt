@@ -185,6 +185,7 @@ internal fun NowPlayingTopHeader(
                         val velocityTracker = VelocityTracker()
                         var trackedY = 0f
                         var localDragY = 0f
+                        var activeSheetDrag = false
                         try {
                             detectVerticalDragGestures(
                                 onDragStart = {
@@ -192,12 +193,15 @@ internal fun NowPlayingTopHeader(
                                     trackedY = 0f
                                     val motion = currentSheetMotion
                                     if (motion != null) {
+                                        activeSheetDrag = true
                                         motion.beginSheetDrag()
                                     } else {
+                                        activeSheetDrag = false
                                         localDragY = dismissOffsetY.value
                                     }
                                 },
                                 onDragEnd = {
+                                    activeSheetDrag = false
                                     val vy = velocityTracker.calculateVelocity().y
                                     val motion = currentSheetMotion
                                     if (motion != null) {
@@ -219,6 +223,7 @@ internal fun NowPlayingTopHeader(
                                     }
                                 },
                                 onDragCancel = {
+                                    activeSheetDrag = false
                                     val motion = currentSheetMotion
                                     if (motion != null) {
                                         motion.cancelSheetDrag()
@@ -229,6 +234,7 @@ internal fun NowPlayingTopHeader(
                                     }
                                 },
                                 onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
                                     trackedY += dragAmount
                                     velocityTracker.addPosition(change.uptimeMillis, Offset(0f, trackedY))
                                     val motion = currentSheetMotion
@@ -241,6 +247,9 @@ internal fun NowPlayingTopHeader(
                                 },
                             )
                         } finally {
+                            if (activeSheetDrag) {
+                                currentSheetMotion?.cancelSheetDrag()
+                            }
                             if (currentSheetMotion == null) {
                                 scope.launch { dismissOffsetY.snapTo(0f) }
                             }

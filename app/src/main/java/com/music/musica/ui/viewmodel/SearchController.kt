@@ -6,6 +6,7 @@ import com.music.musica.core.model.SearchFilter
 import com.music.musica.core.model.ShelfItem
 import com.music.musica.core.model.UiState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -151,7 +152,7 @@ class SearchController(
         _searchLoadingMore.value = true
         _searchLoadMoreError.value = null
         searchLoadMoreJob?.cancel()
-        searchLoadMoreJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 port.search(currentQuery, currentFilter, continuation = token)
                     .onSuccess { page ->
@@ -176,9 +177,13 @@ class SearchController(
                         _searchLoadMoreError.value = formatError(err)
                     }
             } finally {
-                _searchLoadingMore.value = false
+                if (searchLoadMoreJob === coroutineContext[Job]) {
+                    _searchLoadingMore.value = false
+                }
             }
         }
+        searchLoadMoreJob = job
+        job.start()
     }
 
     companion object {

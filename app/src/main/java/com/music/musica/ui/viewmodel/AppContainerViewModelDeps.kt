@@ -113,8 +113,16 @@ internal class AppContainerViewModelDeps(
             isEnglishLocale = isEnglishLocale,
         )
 
-        override suspend fun resolveTopPickQueue(pick: TopPick, localHistorySongs: List<Song>): Result<List<Song>> =
-            container.topPicksEngine.resolveQueue(pick, localHistorySongs = localHistorySongs)
+        override suspend fun resolveTopPickQueue(
+            pick: TopPick,
+            localHistorySongs: List<Song>,
+            isSignedIn: Boolean,
+        ): Result<List<Song>> =
+            container.topPicksEngine.resolveQueue(
+                pick,
+                localHistorySongs = localHistorySongs,
+                isSignedIn = isSignedIn,
+            )
 
         override fun observeReplay(period: ReplayPeriod): Flow<ReplaySummary> =
             container.libraryRepository.observeReplay(period)
@@ -449,14 +457,6 @@ internal class AppContainerViewModelDeps(
         }
         override suspend fun exportFullBackupJson(currentSettings: UserSettings): String =
             FullBackupSerializer.exportFromDatabase(container.database, currentSettings)
-        override suspend fun importBackupJson(raw: String, mode: BackupImportMode): BackupImportResult {
-            val result = FullBackupSerializer.importIntoDatabase(container.database, container.settingsStore, raw, mode)
-            if (result is BackupImportResult.Success && mode == BackupImportMode.REPLACE) {
-                container.playHistorySessionTracker.clearActiveSessions()
-                container.ytMusicRepository.clearCache()
-            }
-            return result
-        }
         override suspend fun importParsedBackup(parsed: ParsedBackup, mode: BackupImportMode): BackupImportResult {
             val result = FullBackupSerializer.importIntoDatabase(container.database, container.settingsStore, parsed, mode)
             if (result is BackupImportResult.Success && mode == BackupImportMode.REPLACE) {

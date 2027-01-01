@@ -178,7 +178,6 @@ fun QueuePanel(
     onRemoveItem: (Int) -> Unit,
     modifier: Modifier = Modifier,
     queueItems: List<QueueItem> = emptyList(),
-    isPlaying: Boolean = true,
     repeatMode: RepeatMode = RepeatMode.OFF,
     playbackSourceLabel: String? = null,
     onClearUpcoming: () -> Unit = {},

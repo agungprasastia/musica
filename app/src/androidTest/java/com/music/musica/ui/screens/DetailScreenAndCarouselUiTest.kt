@@ -26,7 +26,6 @@ import com.music.musica.core.model.ThemeMode
 import com.music.musica.core.model.UiState
 import com.music.musica.ui.components.PagedTrackCarousel
 import com.music.musica.ui.theme.MusicaTheme
-import dev.chrisbanes.haze.rememberHazeState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -119,7 +118,6 @@ class DetailScreenAndCarouselUiTest {
                     downloadedIds = emptySet(),
                     subscribedArtistIds = emptySet(),
                     savedCollectionIds = emptySet(),
-                    hazeState = rememberHazeState(),
                     fullBleedCoverArt = true,
                     frostedGlassEnabled = false,
                     reduceAnimation = true,

@@ -520,7 +520,6 @@ fun NowPlayingSheet(
                             queue = playerState.queue,
                             queueItems = playerState.queueItems,
                             currentIndex = playerState.currentIndex,
-                            isPlaying = playerState.isPlaying,
                             autoplayEnabled = playerState.autoplayEnabled,
                             repeatMode = playerState.repeatMode,
                             playbackSourceLabel = playerState.playbackSourceLabel,

@@ -172,6 +172,14 @@ fun SearchScreen(
                 }
             }
     }
+    val isLoadingResults = results is UiState.Loading
+    LaunchedEffect(filter, isLoadingResults) {
+        if (isLoadingResults || results != null) {
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(0)
+            }
+        }
+    }
     LaunchedEffect(listState, hasMore, isLoadingMore, loadMoreError, query, filter) {
         if (!hasMore || isLoadingMore || loadMoreError != null) return@LaunchedEffect
         snapshotFlow {

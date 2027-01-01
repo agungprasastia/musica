@@ -259,8 +259,11 @@ object InnertubeParsers {
                 if (isPrimaryTrackShelf) {
                     parsedItems.filterIsInstance<ShelfItem.Track>().forEach { tracks += it.song }
                 }
-                if (parsedItems.any { it !is ShelfItem.Track } && shelfTitle.isNotBlank()) {
-                    sections += HomeShelf(title = shelfTitle, items = parsedItems)
+                if (parsedItems.any { it !is ShelfItem.Track }) {
+                    val resolvedTitle = shelfTitle.ifBlank { title }
+                    if (resolvedTitle.isNotBlank() || tracks.isEmpty()) {
+                        sections += HomeShelf(title = resolvedTitle, items = parsedItems)
+                    }
                 }
             } else {
                 if (parsedItems.isNotEmpty()) {
@@ -1131,15 +1134,15 @@ object InnertubeParsers {
 
         val thumb = extractBestThumbnail(renderer.obj("thumbnail")) ?: fallbackCover
 
-        val directVideoId = renderer.obj("playlistItemData")?.str("videoId")
-            ?: renderer.obj("navigationEndpoint")?.obj("watchEndpoint")?.str("videoId")
-            ?: firstRuns?.firstOrNull()?.asObj()?.obj("navigationEndpoint")?.obj("watchEndpoint")?.str("videoId")
+        val directVideoId = renderer.obj("playlistItemData")?.str("videoId")?.takeIf { it.isNotBlank() }
+            ?: renderer.obj("navigationEndpoint")?.obj("watchEndpoint")?.str("videoId")?.takeIf { it.isNotBlank() }
+            ?: firstRuns?.firstOrNull()?.asObj()?.obj("navigationEndpoint")?.obj("watchEndpoint")?.str("videoId")?.takeIf { it.isNotBlank() }
 
         val navEndpoint = renderer.obj("navigationEndpoint")?.obj("browseEndpoint")
-        val overlayVideoId = if (directVideoId.isNullOrBlank() && navEndpoint == null) {
+        val overlayVideoId = if (directVideoId == null && navEndpoint == null) {
             renderer.obj("overlay")?.obj("musicItemThumbnailOverlayRenderer")
                 ?.obj("content")?.obj("musicPlayButtonRenderer")
-                ?.obj("playNavigationEndpoint")?.obj("watchEndpoint")?.str("videoId")
+                ?.obj("playNavigationEndpoint")?.obj("watchEndpoint")?.str("videoId")?.takeIf { it.isNotBlank() }
         } else {
             null
         }
@@ -1156,11 +1159,14 @@ object InnertubeParsers {
             }
             val album = parsedAlbum ?: albumFromExtraColumns ?: fallbackAlbum
 
-            val fixedDuration = renderer.arr("fixedColumns")?.firstOrNull()?.asObj()
-                ?.obj("musicResponsiveListItemFixedColumnRenderer")?.obj("text")?.runsText()
-            val durationFromFlex = secondRuns?.lastOrNull()?.asObj()?.str("text")
-            val durationMs = parseDurationMs(fixedDuration).takeIf { it > 0L }
-                ?: parseDurationMs(durationFromFlex)
+            val durationFromFixed = renderer.arr("fixedColumns")?.firstNotNullOfOrNull { col ->
+                val text = col.asObj()?.obj("musicResponsiveListItemFixedColumnRenderer")?.obj("text")?.runsText()
+                parseDurationMs(text).takeIf { it > 0L }
+            }
+            val durationFromFlex = secondRuns?.asReversed()?.firstNotNullOfOrNull { run ->
+                parseDurationMs(run.asObj()?.str("text")).takeIf { it > 0L }
+            }
+            val durationMs = durationFromFixed ?: durationFromFlex ?: 0L
 
             val isExplicit = renderer.arr("badges")?.any { badge ->
                 badge.asObj()?.obj("musicInlineBadgeRenderer")?.obj("icon")?.str("iconType") == "MUSIC_EXPLICIT_BADGE"
@@ -1299,7 +1305,7 @@ object InnertubeParsers {
     private fun inferBrowseType(browseId: String): BrowseType = when {
         browseId.startsWith("MPREb_") || browseId.startsWith("OLAK5uy_") -> BrowseType.ALBUM
         browseId.startsWith("UC") || browseId.startsWith("FEmusic_library_corpus_track_artists") -> BrowseType.ARTIST
-        browseId.startsWith("FEmusic_moods") -> BrowseType.MOOD
+        browseId.startsWith("MPAD") || (browseId.startsWith("FEmusic_") && !browseId.startsWith("FEmusic_liked_videos")) -> BrowseType.MOOD
         else -> BrowseType.PLAYLIST
     }
 
@@ -1471,7 +1477,20 @@ object InnertubeParsers {
             ?: container.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
             ?: container.obj("croppedSquareThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
             ?: return null
-        val raw = list.lastOrNull()?.asObj()?.str("url")?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        var bestUrl: String? = null
+        var bestArea = -1L
+        for (entry in list) {
+            val obj = entry.asObj() ?: continue
+            val url = obj.str("url")?.trim()?.takeIf { it.isNotBlank() } ?: continue
+            val w = obj.str("width")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val h = obj.str("height")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val area = w * h
+            if (area >= bestArea) {
+                bestArea = area
+                bestUrl = url
+            }
+        }
+        val raw = bestUrl ?: return null
         return if (raw.startsWith("//")) "https:$raw" else raw
     }
 

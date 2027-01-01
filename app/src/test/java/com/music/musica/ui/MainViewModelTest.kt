@@ -1330,6 +1330,100 @@ class MainViewModelTest {
         assertEquals("Remote library must load once signed-in auth is settled", 1, deps.library.loadRemoteLibraryCalls)
         assertTrue("Top Picks must build after startupReady completes", deps.browse.buildTopPicksCalls >= 1)
     }
+
+    @Test
+    fun coldStart_defersSignOutAndEnsureExploreLoadedUntilStartupReady() = runTest {
+        val startupGate = CompletableDeferred<Unit>()
+        val deps = FakeMainViewModelDeps().apply {
+            settingsPort.startupReadyGate = startupGate
+            settingsPort.authSessionFlow.value = GoogleSession(cookie = "SAPISID=initial")
+            browse.isSignedIn = true
+        }
+        val (vm, _) = createVm(deps)
+        runCurrent()
+
+        vm.ensureExploreLoaded()
+        vm.signOut()
+        runCurrent()
+
+        assertEquals("Explore must wait for startupReady", 0, deps.browse.exploreLoadCount)
+        assertFalse("signOut must wait for startupReady before clearing session", deps.eventLog.contains("clearSession"))
+
+        startupGate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue("Explore should load after startupReady", deps.browse.exploreLoadCount >= 1)
+        assertTrue("signOut should execute after startupReady", deps.eventLog.contains("clearSession"))
+    }
+
+    @Test
+    fun loadMoreDetail_preservesDuplicateSongsWithDistinctSetVideoId() = runTest {
+        val deps = FakeMainViewModelDeps()
+        val firstSong = Song(videoId = "dup_vid", title = "Duplicate", setVideoId = "set_1")
+        val secondOccurrence = Song(videoId = "dup_vid", title = "Duplicate", setVideoId = "set_2")
+        deps.library.detailPages["VLPL_dup"] = Result.success(
+            DetailPage(
+                browseId = "VLPL_dup",
+                type = BrowseType.PLAYLIST,
+                title = "Playlist",
+                tracks = listOf(firstSong),
+                continuation = "CONT_1",
+            ),
+        )
+        deps.library.detailContinuationResults["CONT_1"] = ArrayDeque(
+            listOf(Result.success(listOf(firstSong, secondOccurrence) to null)),
+        )
+
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.openDetail("VLPL_dup")
+        advanceUntilIdle()
+        vm.loadMoreDetail()
+        advanceUntilIdle()
+
+        val top = vm.navigator.currentRoute() as com.music.musica.ui.navigation.AppRoute.Detail
+        val tracks = (vm.detailStates.value[top.entryId] as UiState.Success).data.tracks
+        assertEquals(listOf("set_1", "set_2"), tracks.map { it.setVideoId })
+    }
+
+    @Test
+    fun addSongToPlaylist_updatesOpenRemotePlaylistDetailRoute() = runTest {
+        val deps = FakeMainViewModelDeps()
+        val existing = Song(videoId = "v1", title = "Song 1", setVideoId = "s1")
+        val added = Song(videoId = "v2", title = "Song 2")
+        deps.library.detailPages["VLPL_remote"] = Result.success(
+            DetailPage(
+                browseId = "VLPL_remote",
+                type = BrowseType.PLAYLIST,
+                title = "Remote Playlist",
+                tracks = listOf(existing),
+            ),
+        )
+
+        val (vm, _) = createVm(deps)
+        advanceUntilIdle()
+
+        vm.openDetail("VLPL_remote")
+        advanceUntilIdle()
+
+        // Make next loadDetail return empty so optimistic append must stay intact (or server result when present)
+        deps.library.detailPages["VLPL_remote"] = Result.success(
+            DetailPage(
+                browseId = "VLPL_remote",
+                type = BrowseType.PLAYLIST,
+                title = "Remote Playlist",
+                tracks = listOf(existing, added.copy(setVideoId = "s2")),
+            ),
+        )
+
+        vm.addSongToPlaylist("PL_remote", added)
+        advanceUntilIdle()
+
+        val top = vm.navigator.currentRoute() as com.music.musica.ui.navigation.AppRoute.Detail
+        val tracks = (vm.detailStates.value[top.entryId] as UiState.Success).data.tracks
+        assertEquals(listOf("v1", "v2"), tracks.map { it.videoId })
+    }
 }
 
 private class FakeMainViewModelDeps : MainViewModelDeps {
@@ -1354,6 +1448,7 @@ private class FakeBrowseFeedPort : BrowseFeedPort {
     var exploreResult: Result<ExploreFeed> = Result.success(ExploreFeed())
     var mixesResult: Result<MixesFeed> = Result.success(MixesFeed())
     var homeLoadCount = 0
+    var exploreLoadCount = 0
     var clearTopPicksCacheCount = 0
     var buildTopPicksCalls = 0
     val loadMixesSignedInCalls = mutableListOf<Boolean>()
@@ -1362,7 +1457,10 @@ private class FakeBrowseFeedPort : BrowseFeedPort {
         homeLoadCount++
         return homePages[continuation] ?: Result.success(BrowsePage(emptyList()))
     }
-    override suspend fun loadExploreFeed(): Result<ExploreFeed> = exploreResult
+    override suspend fun loadExploreFeed(): Result<ExploreFeed> {
+        exploreLoadCount++
+        return exploreResult
+    }
     override suspend fun fetchCategoryCover(browseId: String, params: String?): String? = null
     override suspend fun loadMixesFeed(isSignedIn: Boolean, isEnglishLocale: Boolean): Result<MixesFeed> {
         loadMixesSignedInCalls += isSignedIn
@@ -1382,7 +1480,11 @@ private class FakeBrowseFeedPort : BrowseFeedPort {
         buildTopPicksCalls++
         return emptyList()
     }
-    override suspend fun resolveTopPickQueue(pick: TopPick, localHistorySongs: List<Song>): Result<List<Song>> =
+    override suspend fun resolveTopPickQueue(
+        pick: TopPick,
+        localHistorySongs: List<Song>,
+        isSignedIn: Boolean,
+    ): Result<List<Song>> =
         Result.success(emptyList())
     override fun observeReplay(period: ReplayPeriod): Flow<ReplaySummary> = flowOf(ReplaySummary())
 }
@@ -1868,7 +1970,6 @@ private class FakeSettingsAndUpdatesPort(
     override fun clearStreamDiskCache() { clearStreamDiskCacheCount++ }
     override fun clearImageCache() = Unit
     override suspend fun exportFullBackupJson(currentSettings: UserSettings): String = "{}"
-    override suspend fun importBackupJson(raw: String, mode: BackupImportMode): BackupImportResult = parsedImportResult
     override suspend fun importParsedBackup(parsed: ParsedBackup, mode: BackupImportMode): BackupImportResult = parsedImportResult
 
     override suspend fun clearStaleUpdateCache() = Unit
