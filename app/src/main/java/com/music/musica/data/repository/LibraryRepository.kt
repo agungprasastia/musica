@@ -256,6 +256,15 @@ class LibraryRepository internal constructor(
     private val collectionToggleGen = ConcurrentHashMap<String, Long>()
     private val playlistMutationGen = ConcurrentHashMap<String, Long>()
 
+    // Per-playlist generation of the last sync that replaced the stored
+    // remoteSongCount with a server-reported total. Add/remove operations
+    // snapshot it before their remote call; if a sync replaced the count
+    // meanwhile, the sync snapshot wins and the operation must not apply
+    // its own count adjustment on top of it (a failed add would otherwise
+    // roll back an increment the snapshot no longer contains, and a
+    // removal would decrement a total that already excludes the song).
+    private val playlistCountSyncGen = ConcurrentHashMap<String, Long>()
+
     // Per-operation rollback tokens for removeSongFromPlaylist, keyed by
     // (playlistId, videoId) and valued by the generation of the operation
     // that deleted that cross-ref. A failed removal may restore its
@@ -750,6 +759,10 @@ class LibraryRepository internal constructor(
                         val cleanId = pl.browseId.removePrefix("VL")
                         if ((playlistMutationGen[cleanId] ?: 0L) > toggleBaseline) return@forEachIndexed
                         val existing = existingById[cleanId]
+                        val parsedSongCount = parseRemotePlaylistSongCount(pl.subtitle)
+                        if (parsedSongCount != null) {
+                            playlistCountSyncGen[cleanId] = toggleGenSeq.incrementAndGet()
+                        }
                         store.upsertPlaylist(
                             PlaylistEntity(
                                 playlistId = cleanId,
@@ -760,8 +773,7 @@ class LibraryRepository internal constructor(
                                 updatedAtMs = existing?.updatedAtMs ?: (now - idx * 1_000L),
                                 isPinned = existing?.isPinned ?: false,
                                 pinnedAtMs = existing?.pinnedAtMs ?: 0L,
-                                remoteSongCount = parseRemotePlaylistSongCount(pl.subtitle)
-                                    ?: existing?.remoteSongCount,
+                                remoteSongCount = parsedSongCount ?: existing?.remoteSongCount,
                             ),
                         )
                     }
@@ -798,6 +810,7 @@ class LibraryRepository internal constructor(
         artistToggleGen.clear()
         collectionToggleGen.clear()
         playlistMutationGen.clear()
+        playlistCountSyncGen.clear()
         removedCrossRefGen.clear()
         store.withTransaction {
             store.deleteRemoteYtmPlaylists()
@@ -962,9 +975,15 @@ class LibraryRepository internal constructor(
         var targetId = playlistId.removePrefix("VL")
         var addedPosition = 0
         var assignedThumbnail: String? = null
+        var countSyncGenAtAdd = 0L
         val remoteTarget = store.withTransaction {
             val playlist = findPlaylistNormalized(playlistId) ?: return@withTransaction null
             targetId = playlist.playlistId
+            // Register the addition like rename/delete/remove do, so a sync
+            // already in flight cannot overwrite the incremented count with
+            // its stale server total.
+            playlistMutationGen[targetId] = toggleGenSeq.incrementAndGet()
+            countSyncGenAtAdd = playlistCountSyncGen[targetId] ?: 0L
             previousPlaylist = playlist
             previousRef = store.getCrossRef(targetId, song.videoId)
             // A re-add supersedes any pending remove rollback for this song.
@@ -1021,8 +1040,19 @@ class LibraryRepository internal constructor(
                                 } else {
                                     currentPlaylist.thumbnailUrl
                                 },
-                                remoteSongCount = currentPlaylist.remoteSongCount
-                                    ?.minus(1)?.coerceAtLeast(0),
+                                // Undo this add's increment only if no sync
+                                // replaced the count during the remote call;
+                                // a replaced snapshot no longer contains the
+                                // increment, so decrementing it would store
+                                // one less than the server total.
+                                remoteSongCount = if (
+                                    (playlistCountSyncGen[targetId] ?: 0L) == countSyncGenAtAdd
+                                ) {
+                                    currentPlaylist.remoteSongCount
+                                        ?.minus(1)?.coerceAtLeast(0)
+                                } else {
+                                    currentPlaylist.remoteSongCount
+                                },
                             ),
                         )
                     }
@@ -1085,6 +1115,7 @@ class LibraryRepository internal constructor(
         var deletedRef: PlaylistSongCrossRef? = null
         var targetId = cleanId
         var opMutationGen = 0L
+        var countSyncGenAtRemove = 0L
         var effectiveSetVideoId: String? = null
         var inFlightKey: Triple<String, String, String>? = null
         var duplicateInFlight = false
@@ -1105,6 +1136,7 @@ class LibraryRepository internal constructor(
                 inFlightKey = key
                 opMutationGen = toggleGenSeq.incrementAndGet()
                 playlistMutationGen[targetId] = opMutationGen
+                countSyncGenAtRemove = playlistCountSyncGen[targetId] ?: 0L
                 // Delete the local cross-ref only when it describes the
                 // clicked instance. When both ids are known and differ, the
                 // cross-ref belongs to the other duplicate instance, which
@@ -1132,6 +1164,14 @@ class LibraryRepository internal constructor(
             )
             if (remoteOk) {
                 store.withTransaction {
+                    if (accountGeneration.get() != opAccountGen) return@withTransaction
+                    // Decrement only if no sync replaced the count during
+                    // the remote call; a replaced snapshot may already
+                    // exclude the removed song, and decrementing it again
+                    // would store one less than the server total.
+                    if ((playlistCountSyncGen[targetId] ?: 0L) != countSyncGenAtRemove) {
+                        return@withTransaction
+                    }
                     val current = store.getPlaylist(targetId) ?: return@withTransaction
                     if (current.remoteSongCount != null) {
                         store.upsertPlaylist(

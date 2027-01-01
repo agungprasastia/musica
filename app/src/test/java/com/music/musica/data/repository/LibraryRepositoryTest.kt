@@ -148,6 +148,152 @@ class LibraryRepositoryTest {
         )
     }
 
+    private fun remotePlaylistsResultWithCount(subtitle: String) = Result.success(
+        LibraryBrowseResult(
+            shelves = listOf(
+                HomeShelf(
+                    title = "Playlists",
+                    items = listOf(ShelfItem.Playlist("VLPL_mine", "Lagu Saya", subtitle, null)),
+                ),
+            ),
+            reachedEnd = true,
+        ),
+    )
+
+    @Test
+    fun addSongToPlaylist_duringSync_staleSyncDoesNotOverwriteIncrementedCount() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val store = FakeLibraryStoreGateway().apply {
+            playlists["PL_mine"] = PlaylistEntity(
+                "PL_mine", "Lagu Saya", isRemoteYtm = true, remoteSongCount = 24,
+            )
+        }
+        val remote = FakeLibraryRemoteGateway().apply {
+            // Hold the sync in its first section so its playlist snapshot
+            // (taken before the add, still reporting 24) lands afterwards.
+            likedSongsHandler = {
+                gate.await()
+                Result.success(emptyList<Song>() to null)
+            }
+            remotePlaylistsResult = remotePlaylistsResultWithCount("Playlist • 24 lagu")
+        }
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+
+        val syncJob = launch { repo.syncFromYouTubeMusic() }
+        yield()
+
+        assertTrue(repo.addSongToPlaylist("PL_mine", sampleSong("v_new")))
+        assertEquals(25, store.playlists.getValue("PL_mine").remoteSongCount)
+
+        gate.complete(Unit)
+        syncJob.join()
+
+        assertEquals(
+            "Stale sync must not overwrite the count incremented by the add",
+            25,
+            store.playlists.getValue("PL_mine").remoteSongCount,
+        )
+    }
+
+    @Test
+    fun addSongToPlaylist_failedAfterInterleavedSync_keepsServerCount() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val store = FakeLibraryStoreGateway().apply {
+            playlists["PL_mine"] = PlaylistEntity(
+                "PL_mine", "Lagu Saya", isRemoteYtm = true, remoteSongCount = 24,
+            )
+        }
+        val remote = FakeLibraryRemoteGateway().apply {
+            addSongHandler = { _, _ ->
+                gate.await()
+                false to null
+            }
+            remotePlaylistsResult = remotePlaylistsResultWithCount("Playlist • 24 lagu")
+        }
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+
+        val addJob = async { repo.addSongToPlaylist("PL_mine", sampleSong("v_new")) }
+        yield()
+        assertEquals(25, store.playlists.getValue("PL_mine").remoteSongCount)
+
+        // A sync starting during the remote add replaces the optimistic 25
+        // with the server total of 24, which excludes the pending add.
+        repo.syncFromYouTubeMusic()
+        assertEquals(24, store.playlists.getValue("PL_mine").remoteSongCount)
+
+        gate.complete(Unit)
+        assertFalse(addJob.await())
+
+        assertEquals(
+            "Rollback must not decrement a count a sync already replaced",
+            24,
+            store.playlists.getValue("PL_mine").remoteSongCount,
+        )
+        assertTrue(store.crossRefs.isEmpty())
+    }
+
+    @Test
+    fun removeSongFromPlaylist_afterInterleavedSync_doesNotDoubleDecrement() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val store = FakeLibraryStoreGateway().apply {
+            playlists["PL_mine"] = PlaylistEntity(
+                "PL_mine", "Lagu Saya", isRemoteYtm = true, remoteSongCount = 24,
+            )
+            crossRefs += PlaylistSongCrossRef("PL_mine", "s1", position = 0, setVideoId = "SET_1")
+        }
+        val remote = FakeLibraryRemoteGateway().apply {
+            removeSongHandler = { _, _, _ ->
+                gate.await()
+                true
+            }
+            // Sync snapshot taken after the server applied the removal.
+            remotePlaylistsResult = remotePlaylistsResultWithCount("Playlist • 23 lagu")
+        }
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+
+        val removeJob = async {
+            repo.removeSongFromPlaylist("PL_mine", sampleSong("s1").copy(setVideoId = "SET_1"))
+        }
+        yield()
+
+        repo.syncFromYouTubeMusic()
+        assertEquals(23, store.playlists.getValue("PL_mine").remoteSongCount)
+
+        gate.complete(Unit)
+        assertTrue(removeJob.await())
+
+        assertEquals(
+            "Removal must not decrement a count a sync already replaced",
+            23,
+            store.playlists.getValue("PL_mine").remoteSongCount,
+        )
+    }
+
+    @Test
+    fun addAndRemoveSong_withoutInterleavedSync_adjustRemoteCount() = runTest {
+        val store = FakeLibraryStoreGateway().apply {
+            playlists["PL_mine"] = PlaylistEntity(
+                "PL_mine", "Lagu Saya", isRemoteYtm = true, remoteSongCount = 24,
+            )
+        }
+        val remote = FakeLibraryRemoteGateway().apply { removeSongResult = true }
+        val repo = LibraryRepository(store = store, remote = remote, isSignedIn = { true })
+
+        assertTrue(repo.addSongToPlaylist("PL_mine", sampleSong("s1")))
+        assertEquals(25, store.playlists.getValue("PL_mine").remoteSongCount)
+
+        assertTrue(repo.removeSongFromPlaylist("PL_mine", sampleSong("s1")))
+        assertEquals(24, store.playlists.getValue("PL_mine").remoteSongCount)
+
+        remote.addSongHandler = { _, _ -> false to null }
+        assertFalse(repo.addSongToPlaylist("PL_mine", sampleSong("s2")))
+        assertEquals(
+            "Failed add without an interleaved sync still rolls its increment back",
+            24,
+            store.playlists.getValue("PL_mine").remoteSongCount,
+        )
+    }
+
     @Test
     fun syncFromYouTubeMusic_reachedEndTrue_prunesStaleRemoteRowsWhileKeepingLocalPlaylists() = runTest {
         val store = FakeLibraryStoreGateway().apply {
