@@ -280,13 +280,12 @@
     <!-- Settings -->
     <string name="settings_title">Settings</string>
     <string name="settings_section_account">Account</string>
-    <string name="settings_section_playback">Playback</string>
-    <string name="settings_section_audio_quality">Audio Quality</string>
+    <string name="settings_section_playback">Playback &amp; Audio</string>
     <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_section_player">Now Playing</string>
     <string name="settings_section_lyrics">Lyrics</string>
-    <string name="settings_section_storage">Downloads &amp; Storage</string>
-    <string name="settings_section_language">Language</string>
-    <string name="settings_section_about">About Musica</string>
+    <string name="settings_section_storage">Storage &amp; Backup</string>
+    <string name="settings_section_about">General &amp; About</string>
 
     <string name="settings_crossfade">Crossfade</string>
     <string name="settings_crossfade_off">Off</string>
@@ -361,10 +360,16 @@
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
-    <string name="settings_frosted_glass">Frosted Glass Effects</string>
-    <string name="settings_frosted_glass_desc">Translucent blur on bars and sheets</string>
-    <string name="settings_glass_performance">Glass Performance Mode</string>
-    <string name="settings_glass_performance_desc">Use lighter frosted blur instead of optical glass refraction</string>
+    <string name="settings_glass_style">Glass Style</string>
+    <string name="settings_glass_mode_liquid">Liquid</string>
+    <string name="settings_glass_mode_light">Light</string>
+    <string name="settings_glass_mode_off">Off</string>
+    <string name="settings_glass_mode_liquid_desc">Full optical Liquid Glass refraction &amp; prism</string>
+    <string name="settings_glass_mode_light_desc">Lightweight translucent glass for max 90 Hz smoothness</string>
+    <string name="settings_glass_mode_off_desc">Clean solid surfaces without translucency</string>
+    <string name="settings_lyrics_sources">Lyrics Sources</string>
+    <string name="settings_lyrics_sources_summary">Active: %1$d / %2$d</string>
+    <string name="settings_lyrics_sources_desc">Toggle providers or adjust priority order</string>
     <string name="settings_reduce_animation">Reduce Animation</string>
     <string name="settings_reduce_animation_desc">Simplify mesh gradient and transitions</string>
     <string name="settings_hide_top_picks">Hide Top Picks</string>
@@ -458,7 +463,6 @@
     <string name="settings_lyrics_preview">Lyric Preview in Player</string>
     <string name="settings_lyrics_preview_desc">Show live active lyric line above scrubber</string>
     <string name="settings_cache_limit">Audio Cache Limit</string>
-    <string name="settings_section_data">Your Data</string>
     <string name="settings_sync_ytm_history">Sync Play History to YouTube Music</string>
     <string name="settings_sync_ytm_history_desc">Report played songs so your YouTube Music recommendations stay personalized</string>
     <string name="settings_export_backup">Export Full Backup</string>

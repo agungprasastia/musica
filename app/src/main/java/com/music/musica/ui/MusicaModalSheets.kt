@@ -408,6 +408,8 @@ internal fun MusicaModalSheetsHost(
             onSetWifiQuality = vm::setWifiQuality,
             onSetCellularQuality = vm::setCellularQuality,
             onSetTranslationLanguage = vm::setTranslationLanguage,
+            onToggleLyricsSource = vm::toggleLyricsSource,
+            onMoveLyricsSourceUp = vm::moveLyricsSourceUp,
             onDismiss = { overlay.settingsModal = null },
         )
     }

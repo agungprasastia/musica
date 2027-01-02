@@ -185,8 +185,8 @@ fun FloatingGlassNavBar(
     val tabRowExport = rememberAppBackdropLayer()
     val opticalPillEnabled = frostedGlassEnabled &&
         !LocalGlassPerformanceMode.current &&
-        isOpticalGlassSupported() &&
-        LocalAppBackdrop.current != null
+        LocalAppBackdrop.current != null &&
+        isOpticalGlassSupported()
 
     SideEffect {
         pillMotion.reduceMotion = reduceAnimation
@@ -217,7 +217,7 @@ fun FloatingGlassNavBar(
                 .heightIn(min = 62.dp),
             contentAlignment = Alignment.Center,
         ) {
-            // 1. Optical glass capsule shell + resting flat pill + recorded tab row
+            // 1. iOS 26 Liquid Glass capsule shell + resting flat pill + recorded tab row
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

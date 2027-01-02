@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ShaderBrush
@@ -524,7 +525,7 @@ internal fun GlassSelectionPill(
                 val fillAlphaFactor = (1f - motion.material).coerceIn(0f, 1f)
                 val activeFill = fillColor.copy(alpha = fillColor.alpha * fillAlphaFactor)
 
-                // Record the 4-layer stack beneath the magnifying pill: page -> barGlass -> fill -> tabRow
+                // Record the 4-layer stack beneath the magnifying pill: pageBackdrop -> barGlass -> fill -> tabRow
                 lensLayer.record(size = IntSize(wPx, hPx)) {
                     val pageCoords = pageBackdrop.coordinates
                     if (pageBackdrop.hasRecorded && pageCoords != null && pageCoords.isAttached) {
@@ -575,7 +576,7 @@ internal fun GlassSelectionPill(
                         bl = r,
                         refractionHeight = refrHeight,
                         refractionAmount = refrAmount,
-                        depthEffect = 0.65f,
+                        depthEffect = 0.75f,
                         chromaticAberration = 1f,
                     ).asComposeRenderEffect()
                 } else {
@@ -595,7 +596,7 @@ internal fun GlassSelectionPill(
 
                 val rimAlpha = (motion.material * pillRimPresence(motion.glassPresence)).coerceIn(0f, 1f)
                 if (rimAlpha > 0.02f && highlightShader != null && highlightBrush != null) {
-                    val rimColor = Color.White.copy(alpha = (if (isDark) 0.55f else 0.90f) * rimAlpha)
+                    val rimColor = Color.White.copy(alpha = (if (isDark) 0.62f else 0.92f) * rimAlpha)
                     Api33Shaders.updateHighlightUniforms(
                         shader = highlightShader,
                         width = size.width,
@@ -609,7 +610,8 @@ internal fun GlassSelectionPill(
                     drawPath(
                         path = clipPathObj,
                         brush = highlightBrush,
-                        style = Stroke(width = 1.25.dp.toPx()),
+                        style = Stroke(width = 1.4.dp.toPx()),
+                        blendMode = BlendMode.Plus,
                     )
                 }
             },
