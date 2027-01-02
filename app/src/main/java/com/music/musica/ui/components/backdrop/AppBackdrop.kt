@@ -22,8 +22,8 @@ import androidx.compose.ui.platform.InspectorInfo
 
 /**
  * Shared offscreen [GraphicsLayer] capturing the live underlying UI once per frame so floating
- * optical Liquid Glass surfaces (MiniPlayer, FloatingGlassNavBar) can sample and refract it
- * without redundant scene re-rendering.
+ * optical Liquid Glass surfaces (MiniPlayer, FloatingGlassNavBar, Folded Orbs) can sample and
+ * refract it without redundant scene re-rendering.
  */
 @Stable
 class AppBackdropLayer(

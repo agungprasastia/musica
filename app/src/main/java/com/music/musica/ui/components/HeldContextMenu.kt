@@ -82,12 +82,12 @@ import com.music.musica.ui.haptics.LocalMusicaHaptics
 import com.music.musica.ui.haptics.MusicaHaptic
 import com.music.musica.ui.theme.MusicaAccentRed
 import com.music.musica.ui.theme.MusicaAccentRedLight
-import dev.chrisbanes.haze.ExperimentalHazeApi
-import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -247,7 +247,6 @@ internal fun Modifier.heldCaptureSource(controller: HeldCaptureController): Modi
  * - Frosted `ContinuousCornerShape(28.dp)` action popover anchors below or above the lifted card,
  *   growing smoothly from the nearest corner and reversing back to rest on dismiss
  */
-@OptIn(ExperimentalHazeApi::class)
 @Composable
 fun HeldContextMenuOverlay(
     target: HeldMenuTarget?,
@@ -324,19 +323,25 @@ fun HeldContextMenuOverlay(
     val cardShape = remember { ContinuousCornerShape(HELD_CARD_RADIUS) }
     val pictureShape = remember { ContinuousCornerShape(HELD_CARD_RADIUS - 8.dp) }
     val menuShape = remember { ContinuousCornerShape(HELD_MENU_RADIUS) }
-    val rimBrush = rememberGlassRimBrush(isDark)
     val platePadding = 8.dp
     val insets = WindowInsets.safeDrawing
     var overlayOffset by remember { mutableStateOf(Offset.Zero) }
 
-    val backdropHazeStyle = remember(isDark) {
-        HazeStyle(
-            backgroundColor = if (isDark) Color(0xFF0B0B0F) else Color(0xFFF4F4F8),
-            tint = HazeTint(if (isDark) Color.Black.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.18f)),
-            blurRadius = 22.dp,
-            noiseFactor = 0f,
-        )
+    val backdropBlurStyle = remember(isDark) {
+        HazeBlurStyle {
+            backgroundColor(if (isDark) Color(0xFF0B0B0F) else Color(0xFFF4F4F8))
+            colorEffects(
+                listOf(
+                    HazeColorEffect.tint(
+                        if (isDark) Color.Black.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.18f),
+                    ),
+                ),
+            )
+            blurRadius(22.dp)
+            noiseFactor(0f)
+        }
     }
+    val backdropInput = remember(blurHazeState) { blurHazeState?.let { HazeInput.Sources(it) } }
 
     Layout(
         modifier = Modifier
@@ -351,10 +356,12 @@ fun HeldContextMenuOverlay(
                     .fillMaxSize()
                     .graphicsLayer { alpha = backdropAlpha() }
                     .then(
-                        if (blurHazeState != null) {
-                            Modifier.hazeEffect(state = blurHazeState, style = backdropHazeStyle) {
-                                inputScale = HazeInputScale.Fixed(0.25f)
-                            }
+                        if (backdropInput != null) {
+                            Modifier.hazeBlur(
+                                input = backdropInput,
+                                style = backdropBlurStyle,
+                                performanceMode = HazePerformanceMode.Performance,
+                            )
                         } else {
                             Modifier
                         },
@@ -400,14 +407,17 @@ fun HeldContextMenuOverlay(
                 }
             }
 
-            // 2: Anchored frosted iOS popover action menu
+            // 2: Anchored iOS 26 Liquid Glass popover action menu
             Column(
                 modifier = Modifier
                     .pointerInput(Unit) {}
                     .then(if (reduceMotion) Modifier else Modifier.shadow(24.dp, RoundedCornerShape(HELD_MENU_RADIUS), clip = false))
-                    .clip(menuShape)
-                    .background(plateColor)
-                    .border(0.75.dp, rimBrush, menuShape)
+                    .frostedOverlayPanel(
+                        hazeState = blurHazeState,
+                        shape = menuShape,
+                        enabled = frostedGlassEnabled,
+                        motionInvalidator = { progress.value },
+                    )
                     .verticalScroll(rememberScrollState())
                     .padding(vertical = 6.dp),
             ) {

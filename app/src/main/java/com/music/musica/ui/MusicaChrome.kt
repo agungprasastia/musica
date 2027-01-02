@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -482,6 +483,7 @@ private fun GlassOrbButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val pressSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .size(48.dp)
@@ -502,8 +504,16 @@ private fun GlassOrbButton(
                 hazeState = hazeState,
                 enabled = frostedGlassEnabled,
                 onDarkBackdrop = onDarkBackdrop,
+                interactive = true,
+                interactionSource = pressSource,
             )
-            .clickable(role = Role.Button, onClickLabel = contentDescription, onClick = onClick),
+            .clickable(
+                interactionSource = pressSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = contentDescription,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

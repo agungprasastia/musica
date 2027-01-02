@@ -1,12 +1,9 @@
 package com.music.musica.ui.components
 
-import android.graphics.RenderEffect as AndroidRenderEffect
-import android.graphics.Shader as AndroidShader
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInCubic
-import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -16,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,8 +38,8 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -66,28 +64,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -98,27 +85,26 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.music.musica.R
 import com.music.musica.ui.components.backdrop.LocalAppBackdrop
 import com.music.musica.ui.components.backdrop.LocalGlassPerformanceMode
+import com.music.musica.ui.components.backdrop.OpticalGlassVariant
+import com.music.musica.ui.components.backdrop.isOpticalGlassSupported
 import com.music.musica.ui.components.backdrop.isRenderEffectGlassSupported
+import com.music.musica.ui.components.backdrop.opticalLiquidGlass
 import com.music.musica.ui.theme.MusicaAccentRed
 import com.music.musica.ui.theme.MusicaAccentRedLight
-import dev.chrisbanes.haze.ExperimentalHazeApi
-import dev.chrisbanes.haze.HazeInputScale
-import dev.chrisbanes.haze.HazeProgressive
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 private val GESTURE_BAR_FLOOR = 15.dp
 private const val SCRIM_STOPS = 16
-private const val GLASS_INPUT_SCALE = 0.25f
 
 /**
  * App-wide Liquid Glass toggle provided at [com.music.musica.MusicaAppRoot] so every
@@ -280,9 +266,8 @@ fun Modifier.glassCard(
 }
 
 /**
- * Live Haze blur requires an active root/player [HazeSource], which is intentionally disabled on
- * API 26–30 to prevent per-frame software blur jank. Falling back to translucent solid fills on
- * API 26–30 ensures Haze 1.7.3 never skips drawing the surface background when `areas.isEmpty()`.
+ * Live Haze blur requires an active root/player [hazeSource], which is intentionally
+ * disabled on API 26–30 to prevent per-frame software blur jank.
  */
 internal fun isLiveHazeGlassEnabled(
     enabled: Boolean,
@@ -290,10 +275,11 @@ internal fun isLiveHazeGlassEnabled(
 ): Boolean = enabled && isRenderEffectGlassSupported(sdkInt)
 
 /**
- * Tier 1A — Live Refractive Liquid Glass backed by downscaled Haze blur (`0.25x` scale):
- * used on persistent floating chrome (Bottom Nav Bar, MiniPlayer, Detail floating top buttons/title).
+ * Tier 1A — Live frosted glass backed by Haze 2.3.0 [hazeBlur] (used on wide Nav Rail,
+ * standalone top bar buttons, and fallback surfaces without [LocalAppBackdrop]).
+ * Automatically downgrades to zero-blur [lightweightGlass] in Glass Performance Mode
+ * and crisp translucent fills on API 26–30.
  */
-@OptIn(ExperimentalHazeApi::class)
 @Composable
 fun Modifier.frostedGlass(
     hazeState: HazeState,
@@ -301,36 +287,47 @@ fun Modifier.frostedGlass(
     enabled: Boolean = LocalLiquidGlassEnabled.current,
     tintAlpha: Float = 0.88f,
     onDarkBackdrop: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") interactive: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") interactionSource: InteractionSource? = null,
 ): Modifier {
+    val performanceMode = LocalGlassPerformanceMode.current
+    if (enabled && performanceMode) {
+        return lightweightGlass(
+            shape = shape,
+            enabled = true,
+            onDarkBackdrop = onDarkBackdrop,
+            floatingChrome = true,
+        )
+    }
     val isDark = onDarkBackdrop || MaterialTheme.colorScheme.background.luminance() < 0.5f
     val specularRim = rememberGlassRimBrush(isDark)
-    val topSheen = rememberGlassSheenBrush(isDark, subtle = false)
-
+    val sheen = rememberGlassSheenBrush(isDark)
     val base = this.clip(shape)
+
     return if (isLiveHazeGlassEnabled(enabled)) {
-        val style = remember(isDark, onDarkBackdrop) {
-            if (isDark) {
-                HazeStyle(
-                    backgroundColor = Color(0xFF0E0E10),
-                    tint = HazeTint(Color(0xFF121215).copy(alpha = if (onDarkBackdrop) 0.56f else 0.46f)),
-                    blurRadius = 11.dp,
-                    noiseFactor = 0f,
-                )
-            } else {
-                HazeStyle(
-                    backgroundColor = Color(0xFFF6F6F9),
-                    tint = HazeTint(Color(0xFFFAFAFA).copy(alpha = 0.68f)),
-                    blurRadius = 12.dp,
-                    noiseFactor = 0f,
-                )
+        val bgColor = if (isDark) Color(0xFF101016) else Color(0xFFF6F6FA)
+        val tintColor = when {
+            onDarkBackdrop -> Color(0xFF14141C).copy(alpha = 0.36f)
+            isDark -> Color(0xFF14141C).copy(alpha = 0.32f)
+            else -> Color(0xFFFAFAFE).copy(alpha = 0.40f)
+        }
+        val blurStyle = remember(bgColor, tintColor) {
+            HazeBlurStyle {
+                backgroundColor(bgColor)
+                colorEffects(listOf(HazeColorEffect.tint(tintColor)))
+                blurRadius(16.dp)
+                noiseFactor(0f)
             }
         }
+        val input = remember(hazeState) { HazeInput.Sources(hazeState) }
         base
-            .hazeEffect(state = hazeState, style = style) {
-                inputScale = HazeInputScale.Fixed(GLASS_INPUT_SCALE)
-            }
-            .background(topSheen)
-            .border(0.8.dp, specularRim, shape)
+            .hazeBlur(
+                input = input,
+                style = blurStyle,
+                performanceMode = HazePerformanceMode.Performance,
+            )
+            .background(sheen)
+            .border(0.75.dp, specularRim, shape)
     } else {
         val fallbackBg = if (onDarkBackdrop) {
             Color(0xFF1C1C21).copy(alpha = tintAlpha.coerceAtLeast(0.92f))
@@ -344,46 +341,77 @@ fun Modifier.frostedGlass(
 }
 
 /**
- * Tier 1B — Live Refractive Liquid Glass tuned specifically for modal overlays (Sheets, Dialogs,
- * Popover Menus): richer blur radius (`18.dp` at `0.25x` input scale) and balanced smoked tint
- * so multi-row menu text stays crisp and legible over vibrant album artwork.
+ * Tier 1B — Live Regular iOS 26 Liquid Glass panel for detached modal overlays (Sheets, Dialogs,
+ * Popover Menus, Snackbars, Held Context Menus):
+ * - On API 33+ when root [LocalAppBackdrop] is live, uses Musica's native AGSL convex lens +
+ *   7-band corner prism + additive `BlendMode.Plus` specular rim ([OpticalGlassVariant.OVERLAY])
+ *   with balanced smoked/frosted legibility tint.
+ * - Over NowPlayingSheet (where root backdrop is paused) or API 31–32, falls back cleanly to
+ *   Haze 2.3.0 [hazeBlur] + specular rim.
+ * - In Glass Performance Mode, downgrades to zero-blur [lightweightGlass].
  */
-@OptIn(ExperimentalHazeApi::class)
 @Composable
 fun Modifier.frostedOverlayPanel(
     hazeState: HazeState?,
-    shape: Shape,
+    shape: CornerBasedShape,
     enabled: Boolean = LocalLiquidGlassEnabled.current,
+    motionInvalidator: (() -> Unit)? = null,
 ): Modifier {
+    val performanceMode = LocalGlassPerformanceMode.current
+    if (enabled && performanceMode) {
+        return lightweightGlass(
+            shape = shape,
+            enabled = true,
+            floatingChrome = true,
+        )
+    }
+
+    val backdrop = LocalAppBackdrop.current
+    if (
+        enabled &&
+        hazeState != null &&
+        backdrop != null &&
+        backdrop.hasRecorded &&
+        isOpticalGlassSupported()
+    ) {
+        return opticalLiquidGlass(
+            shape = shape,
+            hazeState = hazeState,
+            enabled = true,
+            variant = OpticalGlassVariant.OVERLAY,
+            motionInvalidator = motionInvalidator,
+        )
+    }
+
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val specularRim = rememberGlassRimBrush(isDark)
-    val topSheen = rememberGlassSheenBrush(isDark, subtle = false)
-
+    val sheen = rememberGlassSheenBrush(isDark, subtle = true)
     val base = this.clip(shape)
+
     return if (isLiveHazeGlassEnabled(enabled) && hazeState != null) {
-        val style = remember(isDark) {
-            if (isDark) {
-                HazeStyle(
-                    backgroundColor = Color(0xFF101014),
-                    tint = HazeTint(Color(0xFF14141A).copy(alpha = 0.62f)),
-                    blurRadius = 18.dp,
-                    noiseFactor = 0f,
-                )
-            } else {
-                HazeStyle(
-                    backgroundColor = Color(0xFFF6F6FA),
-                    tint = HazeTint(Color(0xFFFAFAFD).copy(alpha = 0.76f)),
-                    blurRadius = 18.dp,
-                    noiseFactor = 0f,
-                )
+        val bgColor = if (isDark) Color(0xFF101016) else Color(0xFFF6F6FA)
+        val tintColor = if (isDark) {
+            Color(0xFF121218).copy(alpha = 0.62f)
+        } else {
+            Color(0xFFFAFAFE).copy(alpha = 0.72f)
+        }
+        val blurStyle = remember(bgColor, tintColor) {
+            HazeBlurStyle {
+                backgroundColor(bgColor)
+                colorEffects(listOf(HazeColorEffect.tint(tintColor)))
+                blurRadius(20.dp)
+                noiseFactor(0f)
             }
         }
+        val input = remember(hazeState) { HazeInput.Sources(hazeState) }
         base
-            .hazeEffect(state = hazeState, style = style) {
-                inputScale = HazeInputScale.Fixed(GLASS_INPUT_SCALE)
-            }
-            .background(topSheen)
-            .border(0.85.dp, specularRim, shape)
+            .hazeBlur(
+                input = input,
+                style = blurStyle,
+                performanceMode = HazePerformanceMode.Performance,
+            )
+            .background(sheen)
+            .border(0.8.dp, specularRim, shape)
     } else {
         base
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
@@ -510,7 +538,14 @@ fun LiquidGlassSheet(
                     val enterShift = (1f - progress.value) * sheetHeightPx.coerceAtLeast(fallbackTravelPx)
                     translationY = (enterShift + activeDrag).coerceAtLeast(0f)
                 }
-                .frostedOverlayPanel(hazeState = hazeState, shape = shape)
+                .frostedOverlayPanel(
+                    hazeState = hazeState,
+                    shape = shape,
+                    motionInvalidator = {
+                        progress.value
+                        if (isDragging) dragOffsetPx else settleDrag.value
+                    },
+                )
                 .semantics { isTraversalGroup = true }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -681,7 +716,11 @@ fun LiquidGlassDialog(
                     scaleY = s
                     alpha = progress.value.coerceIn(0f, 1f)
                 }
-                .frostedOverlayPanel(hazeState = hazeState, shape = shape)
+                .frostedOverlayPanel(
+                    hazeState = hazeState,
+                    shape = shape,
+                    motionInvalidator = { progress.value },
+                )
                 .semantics { isTraversalGroup = true }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -847,7 +886,11 @@ fun LiquidGlassPopoverMenu(
                     alpha = progress.value.coerceIn(0f, 1f)
                     transformOrigin = TransformOrigin(pivotX, 0.06f)
                 }
-                .frostedOverlayPanel(hazeState = hazeState, shape = shape)
+                .frostedOverlayPanel(
+                    hazeState = hazeState,
+                    shape = shape,
+                    motionInvalidator = { progress.value },
+                )
                 .semantics { isTraversalGroup = true }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -1044,140 +1087,39 @@ fun FloatingBarsTapGuard(
     )
 }
 
-private val TopFadeFootMask: Brush = Brush.verticalGradient(
-    colorStops = Array(9) { idx ->
-        val t = idx / 8f
-        val pos = 0.42f + 0.58f * t
-        pos to Color.Black.copy(alpha = 1f - EaseInOut.transform(t))
-    },
-)
-
 /**
- * Apple iOS 26 progressive scroll-edge status-bar blur:
- * - On API 31+ when Frosted Glass is enabled and Glass Performance Mode is off, samples the
- *   already-recorded [LocalAppBackdrop] strip at `0.25x` with a single cached [AndroidRenderEffect]
- *   blur (`18.dp`) + 9-stop `DstIn` foot fade (eliminating Haze's multi-pass tiled blur and
- *   redundant full-screen offscreen capture on every scroll frame).
- * - Falls back to Haze if rendered outside a [LocalAppBackdrop] host, or to a clean zero-blur
- *   vertical gradient scrim on API 26–30 or Performance Mode.
+ * Smooth single-pass exponential status-bar fade scrim for scrolling feeds.
+ * Fades cleanly from top edge to 0% transparent before the `statusBars + 12.dp` header controls
+ * so the Home/Explore/Mix/Library top action pills are never clipped or dimmed, at ~0 ms GPU cost.
  */
-@OptIn(ExperimentalHazeApi::class)
 @Composable
 fun TopFadeBlur(
-    hazeState: HazeState,
-    frostedGlassEnabled: Boolean,
+    @Suppress("UNUSED_PARAMETER") hazeState: HazeState,
+    @Suppress("UNUSED_PARAMETER") frostedGlassEnabled: Boolean,
     modifier: Modifier = Modifier,
-    extraHeight: Dp = 22.dp,
+    extraHeight: Dp = 10.dp,
 ) {
     val bg = MaterialTheme.colorScheme.background
-    val performanceMode = LocalGlassPerformanceMode.current
-    val backdrop = LocalAppBackdrop.current
-    val useProgressiveBlur = frostedGlassEnabled &&
-        !performanceMode &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-
-    if (useProgressiveBlur && backdrop != null) {
-        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val density = LocalDensity.current
-        val stripLayer = rememberGraphicsLayer()
-        var selfCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-        val blurEffect = remember(density) {
-            val blurPx = with(density) { (18.dp.toPx() * GLASS_INPUT_SCALE).coerceAtLeast(0.5f) }
-            AndroidRenderEffect.createBlurEffect(
-                blurPx,
-                blurPx,
-                AndroidShader.TileMode.CLAMP,
-            ).asComposeRenderEffect()
-        }
-        SideEffect {
-            if (stripLayer.renderEffect !== blurEffect) {
-                stripLayer.renderEffect = blurEffect
-            }
-        }
-        Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .height(statusTop + extraHeight + 16.dp)
-                .onGloballyPositioned { selfCoords = it }
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawBehind {
-                    val bgCoords = backdrop.coordinates
-                    val myCoords = selfCoords
-                    if (
-                        backdrop.hasRecorded &&
-                        bgCoords != null &&
-                        bgCoords.isAttached &&
-                        myCoords != null &&
-                        myCoords.isAttached &&
-                        size.width >= 2f &&
-                        size.height >= 2f
-                    ) {
-                        val myRoot = myCoords.positionInRoot()
-                        val bgRoot = bgCoords.positionInRoot()
-                        val dx = myRoot.x - bgRoot.x
-                        val dy = myRoot.y - bgRoot.y
-                        val scaledW = (size.width * GLASS_INPUT_SCALE).roundToInt().coerceAtLeast(1)
-                        val scaledH = (size.height * GLASS_INPUT_SCALE).roundToInt().coerceAtLeast(1)
-                        stripLayer.record(size = IntSize(scaledW, scaledH)) {
-                            scale(scaleX = GLASS_INPUT_SCALE, scaleY = GLASS_INPUT_SCALE, pivot = Offset.Zero) {
-                                translate(left = -dx, top = -dy) {
-                                    drawLayer(backdrop.graphicsLayer)
-                                }
-                            }
-                        }
-                        scale(scaleX = 1f / GLASS_INPUT_SCALE, scaleY = 1f / GLASS_INPUT_SCALE, pivot = Offset.Zero) {
-                            drawLayer(stripLayer)
-                        }
-                        drawRect(brush = TopFadeFootMask, blendMode = BlendMode.DstIn)
-                    }
-                },
-        )
-    } else if (useProgressiveBlur) {
-        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        Box(
-            modifier = modifier
-                .fillMaxWidth()
-                .height(statusTop + extraHeight + 16.dp)
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(brush = TopFadeFootMask, blendMode = BlendMode.DstIn)
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val totalHeight = statusTop + extraHeight
+    val gradient = remember(bg) {
+        Brush.verticalGradient(
+            colorStops = Array(SCRIM_STOPS) { i ->
+                val t = i / (SCRIM_STOPS - 1f)
+                val alpha = if (t < 0.45f) {
+                    0.96f - 0.10f * (t / 0.45f)
+                } else {
+                    val u = (t - 0.45f) / 0.55f
+                    0.86f * (1f - EaseInCubic.transform(u))
                 }
-                .hazeEffect(state = hazeState) {
-                    backgroundColor = bg
-                    tints = emptyList()
-                    blurRadius = 22.dp
-                    noiseFactor = 0f
-                    inputScale = HazeInputScale.Fixed(0.33f)
-                    progressive = HazeProgressive.verticalGradient(
-                        easing = EaseInOut,
-                        startIntensity = 1f,
-                        endIntensity = 0f,
-                    )
-                },
+                t to bg.copy(alpha = alpha)
+            },
         )
-    } else {
-        val gradient = remember(bg) {
-            Brush.verticalGradient(
-                0.00f to bg.copy(alpha = 0.94f),
-                0.55f to bg.copy(alpha = 0.42f),
-                1.00f to Color.Transparent,
-            )
-        }
-        Box(modifier = modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .height(extraHeight)
-                    .background(gradient),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .windowInsetsTopHeight(WindowInsets.statusBars)
-                    .background(bg.copy(alpha = 0.96f)),
-            )
-        }
     }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(totalHeight)
+            .background(gradient),
+    )
 }

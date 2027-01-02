@@ -136,7 +136,7 @@ class GlassSelectionPillTest {
     }
 
     @Test
-    fun shouldActivateRootHazeSource_skipsRedundantCaptureOnApi31PhonesDuringNormalBrowsing() {
+    fun shouldActivateRootHazeSource_skipsRedundantPhoneCaptureWhenNoOverlay() {
         assertFalse(
             shouldActivateRootHazeSource(
                 appHazeSourceActive = true,
@@ -144,6 +144,7 @@ class GlassSelectionPillTest {
                 showWideRail = false,
                 hasModalOverlay = false,
                 hasActiveSnackbar = false,
+                performanceMode = false,
             ),
         )
         assertTrue(
@@ -153,6 +154,7 @@ class GlassSelectionPillTest {
                 showWideRail = false,
                 hasModalOverlay = true,
                 hasActiveSnackbar = false,
+                performanceMode = false,
             ),
         )
         assertTrue(
@@ -162,6 +164,7 @@ class GlassSelectionPillTest {
                 showWideRail = false,
                 hasModalOverlay = false,
                 hasActiveSnackbar = true,
+                performanceMode = false,
             ),
         )
         assertTrue(
@@ -171,6 +174,7 @@ class GlassSelectionPillTest {
                 showWideRail = true,
                 hasModalOverlay = false,
                 hasActiveSnackbar = false,
+                performanceMode = false,
             ),
         )
         assertFalse(
@@ -187,18 +191,20 @@ class GlassSelectionPillTest {
             shouldActivateRootHazeSource(
                 appHazeSourceActive = true,
                 renderEffectSupported = false,
-                showWideRail = false,
-                hasModalOverlay = false,
-                hasActiveSnackbar = false,
+                showWideRail = true,
+                hasModalOverlay = true,
+                hasActiveSnackbar = true,
+                performanceMode = false,
             ),
         )
         assertFalse(
             shouldActivateRootHazeSource(
                 appHazeSourceActive = false,
-                renderEffectSupported = false,
+                renderEffectSupported = true,
                 showWideRail = true,
                 hasModalOverlay = true,
                 hasActiveSnackbar = true,
+                performanceMode = false,
             ),
         )
     }

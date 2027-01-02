@@ -139,4 +139,16 @@ half4 main(float2 coord) {
     float intensity = pow(abs(d), falloff);
     return color * intensity;
 }"""
+
+    @Language("AGSL")
+    const val INTERACTIVE_GLOW_AGSL = """
+layout(color) uniform half4 color;
+uniform float radius;
+uniform float2 position;
+
+half4 main(float2 coord) {
+    float dist = distance(coord, position);
+    float intensity = smoothstep(radius, radius * 0.45, dist);
+    return color * intensity;
+}"""
 }

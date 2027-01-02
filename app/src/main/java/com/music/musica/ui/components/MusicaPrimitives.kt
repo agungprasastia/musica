@@ -96,6 +96,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.music.musica.R
+import com.music.musica.ui.components.backdrop.interactiveGlassPress
 import com.music.musica.ui.haptics.LocalMusicaHaptics
 import com.music.musica.ui.haptics.MusicaHaptic
 import com.music.musica.ui.theme.OnboardingMeshColors
@@ -839,11 +840,18 @@ fun FrostedCircleButton(
     onDarkBackdrop: Boolean = false,
     tint: Color = if (onDarkBackdrop) Color.White else if (frostedGlassEnabled) glassContentColor() else MaterialTheme.colorScheme.onSurface,
 ) {
+    val isDark = onDarkBackdrop || MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val pressSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .size(48.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = pressSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -851,7 +859,13 @@ fun FrostedCircleButton(
                 .size(44.dp)
                 .then(
                     if (liveBlur && hazeState != null && frostedGlassEnabled) {
-                        Modifier.frostedGlass(hazeState = hazeState, shape = CircleShape, enabled = true)
+                        Modifier.frostedGlass(
+                            hazeState = hazeState,
+                            shape = CircleShape,
+                            enabled = true,
+                            interactive = true,
+                            interactionSource = pressSource,
+                        )
                     } else {
                         Modifier.lightweightGlass(
                             shape = CircleShape,
@@ -859,6 +873,11 @@ fun FrostedCircleButton(
                             onDarkBackdrop = onDarkBackdrop,
                         )
                     },
+                )
+                .interactiveGlassPress(
+                    enabled = frostedGlassEnabled,
+                    interactionSource = pressSource,
+                    isDark = isDark,
                 ),
             contentAlignment = Alignment.Center,
         ) {

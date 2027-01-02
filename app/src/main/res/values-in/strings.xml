@@ -274,13 +274,12 @@
     <!-- Settings -->
     <string name="settings_title">Pengaturan</string>
     <string name="settings_section_account">Akun</string>
-    <string name="settings_section_playback">Pemutaran</string>
-    <string name="settings_section_audio_quality">Kualitas Audio</string>
+    <string name="settings_section_playback">Pemutaran &amp; Audio</string>
     <string name="settings_section_appearance">Tampilan</string>
+    <string name="settings_section_player">Pemutar</string>
     <string name="settings_section_lyrics">Lirik</string>
-    <string name="settings_section_storage">Unduhan &amp; Penyimpanan</string>
-    <string name="settings_section_language">Bahasa</string>
-    <string name="settings_section_about">Tentang Musica</string>
+    <string name="settings_section_storage">Penyimpanan &amp; Cadangan</string>
+    <string name="settings_section_about">Umum &amp; Tentang</string>
 
     <string name="settings_crossfade">Crossfade</string>
     <string name="settings_crossfade_off">Mati</string>
@@ -355,10 +354,16 @@
     <string name="theme_system">Sistem</string>
     <string name="theme_light">Terang</string>
     <string name="theme_dark">Gelap</string>
-    <string name="settings_frosted_glass">Efek Kaca Buram</string>
-    <string name="settings_frosted_glass_desc">Blur transparan pada bar dan lembaran menu</string>
-    <string name="settings_glass_performance">Mode Performa Kaca</string>
-    <string name="settings_glass_performance_desc">Gunakan blur kaca lebih ringan tanpa refraksi lensa optik</string>
+    <string name="settings_glass_style">Gaya Kaca</string>
+    <string name="settings_glass_mode_liquid">Liquid</string>
+    <string name="settings_glass_mode_light">Ringan</string>
+    <string name="settings_glass_mode_off">Mati</string>
+    <string name="settings_glass_mode_liquid_desc">Refraksi optik Liquid Glass penuh &amp; kilau prisma</string>
+    <string name="settings_glass_mode_light_desc">Kaca transparan ringan untuk performa 90 Hz maksimal</string>
+    <string name="settings_glass_mode_off_desc">Permukaan solid bersih tanpa transparansi</string>
+    <string name="settings_lyrics_sources">Sumber Lirik</string>
+    <string name="settings_lyrics_sources_summary">Aktif: %1$d / %2$d</string>
+    <string name="settings_lyrics_sources_desc">Aktifkan penyedia atau atur urutan prioritas</string>
     <string name="settings_reduce_animation">Kurangi Animasi</string>
     <string name="settings_reduce_animation_desc">Sederhanakan mesh gradient dan transisi</string>
     <string name="settings_hide_top_picks">Sembunyikan Pilihan Utama</string>
@@ -452,7 +457,6 @@
     <string name="settings_lyrics_preview">Pratinjau Lirik di Pemutar</string>
     <string name="settings_lyrics_preview_desc">Tampilkan baris lirik aktif di atas scrubber</string>
     <string name="settings_cache_limit">Batas Cache Audio</string>
-    <string name="settings_section_data">Data Kamu</string>
     <string name="settings_sync_ytm_history">Sinkronkan Riwayat ke YouTube Music</string>
     <string name="settings_sync_ytm_history_desc">Laporkan lagu yang diputar agar rekomendasi YouTube Music tetap sesuai selera</string>
     <string name="settings_export_backup">Ekspor Cadangan Lengkap</string>

@@ -192,6 +192,8 @@ fun MiniPlayer(
                     hazeState = hazeState,
                     enabled = frostedGlassEnabled,
                     onDarkBackdrop = onDarkBackdrop,
+                    interactive = true,
+                    interactionSource = pressSource,
                 )
                 .pointerInput(reduceAnimation) {
                     val velocityTracker = VelocityTracker()

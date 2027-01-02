@@ -117,7 +117,9 @@ import com.music.musica.ui.screens.EqualizerPresetScreen
 import com.music.musica.ui.screens.EqualizerScreen
 import com.music.musica.ui.theme.DarkStatusBarEffect
 import com.music.musica.ui.theme.rememberSystemReduceAnimation
+import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.LocalHazePerformanceMode
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -570,6 +572,7 @@ internal fun MusicaAppRoot(
         LocalLiquidGlassEnabled provides settings.frostedGlassEnabled,
         LocalGlassPerformanceMode provides settings.glassPerformanceMode,
         LocalAppBackdrop provides appBackdrop,
+        LocalHazePerformanceMode provides HazePerformanceMode.Performance,
         LocalReduceAnimation provides effectiveReduceAnimation,
         LocalMusicaHaptics provides musicaHaptics,
         LocalOverscrollFactory provides iosOverscrollFactory,
@@ -642,6 +645,7 @@ internal fun MusicaAppRoot(
             val playerHazeSourceActive = nowPlayingMounted &&
                 isRenderEffectGlassSupported() &&
                 settings.frostedGlassEnabled &&
+                !settings.glassPerformanceMode &&
                 (hasModalOverlay || snackbarHostState.currentSnackbarData != null)
 
             val backgroundOccluded by remember(nowPlayingMounted, effectiveReduceAnimation, playerDock) {
@@ -964,7 +968,13 @@ internal fun MusicaAppRoot(
                                 enabled = opticalBackdropActive,
                                 opaqueFloorColor = backdropFloor,
                             )
-                            .then(if (rootHazeSourceActive) Modifier.hazeSource(state = hazeState) else Modifier),
+                            .then(
+                                if (rootHazeSourceActive && firstFramePainted) {
+                                    Modifier.hazeSource(state = hazeState)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
                         if (predictiveBackBackdropVisible && previousDestination != null && !isRouteTransitionRunning) {
                             Box(
